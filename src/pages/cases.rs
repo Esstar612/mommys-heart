@@ -8,6 +8,7 @@ use crate::components::case_overview::CaseOverview;
 use crate::components::case_questionnaires::{intake_status, CaseIntakeTaskSummary};
 use crate::components::case_tabs::{CaseTab, CaseTabBar};
 use crate::components::change_log::ChangeLog;
+use crate::components::closing_notes::ClosingTab;
 use crate::components::guard::require_login;
 use crate::components::layout::Layout;
 use crate::components::legal_memos::LegalTab;
@@ -695,6 +696,7 @@ pub fn CaseDetail(
     let saving = RwSignal::new(false);
     let edit_name = RwSignal::new(String::new());
     let edit_status = RwSignal::new(String::new());
+    let edit_loaded_status = RwSignal::new(String::new());
     let edit_owner = RwSignal::new(String::new());
     let edit_error = RwSignal::new(String::new());
     let case_name_input_id = StoredValue::new(format!("case-name-{case_id}"));
@@ -780,6 +782,7 @@ pub fn CaseDetail(
             }
             edit_name.set(c.name.clone());
             edit_status.set(c.status.slug().to_string());
+            edit_loaded_status.set(c.status.slug().to_string());
             edit_owner.set(c.owner_id.clone());
             owner_label.set(owner_name.get_value());
             owner_query.set(String::new());
@@ -814,6 +817,7 @@ pub fn CaseDetail(
         let case_id = case_sv.get_value();
         let name = edit_name.get_untracked();
         let status_slug = edit_status.get_untracked();
+        let status_changed = status_slug != edit_loaded_status.get_untracked();
         let owner = edit_owner.get_untracked();
         let can_see_restricted = state.is_volunteer_or_admin();
         let properties = edit_props.get_untracked();
@@ -828,7 +832,7 @@ pub fn CaseDetail(
                         edit_error.set(err_text(e));
                         return false;
                     }
-                    if can_see_restricted {
+                    if can_see_restricted && status_changed {
                         if let Some(s) = CaseStatus::from_slug(&status_slug) {
                             if let Err(e) = cases::set_case_status(case_id.clone(), s).await {
                                 edit_error.set(err_text(e));
@@ -1981,6 +1985,14 @@ pub fn CaseDetail(
                                 class=input_class
                                 on:change=move |ev| edit_status.set(event_target_value(&ev))
                             >
+                                <Show when=move || edit_loaded_status.get() == CaseStatus::Closed.slug()>
+                                    <option
+                                        value=CaseStatus::Closed.slug()
+                                        selected=move || edit_status.get() == CaseStatus::Closed.slug()
+                                    >
+                                        {CaseStatus::Closed.label()}
+                                    </option>
+                                </Show>
                                 {CaseStatus::STAFF_SELECTABLE
                                     .into_iter()
                                     .map(|s| {
@@ -2182,6 +2194,7 @@ pub fn CaseDetail(
             open_folder.set(String::new());
         }
         let shows_legal = tabs.contains(&CaseTab::Legal);
+        let shows_closing = tabs.contains(&CaseTab::Closing);
         let select_tab = Callback::new(move |t: CaseTab| {
             tab.set(t);
             if let Some(folder) = t.folder() {
@@ -2229,10 +2242,6 @@ pub fn CaseDetail(
             CaseTab::CareerBuilding => {
                 tab_note("Career building work isn't tracked here yet.").into_any()
             }
-            CaseTab::Closing => {
-                tab_note("Closing work isn't tracked here yet. Closing documents are below.")
-                    .into_any()
-            }
             CaseTab::ClientCommunications => view! {
                 <p class="px-1 text-sm text-slate-400">
                     "Messages with the client happen in "
@@ -2272,6 +2281,11 @@ pub fn CaseDetail(
                 {shows_legal.then(|| view! {
                     <div class=shown_on(&[CaseTab::Legal])>
                         <LegalTab case_id=case_sv.get_value() can_create=can_note />
+                    </div>
+                })}
+                {shows_closing.then(|| view! {
+                    <div class=shown_on(&[CaseTab::Closing])>
+                        <ClosingTab case_id=case_sv.get_value() />
                     </div>
                 })}
                 {tab_note_view}

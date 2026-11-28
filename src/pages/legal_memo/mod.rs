@@ -94,13 +94,13 @@ pub(super) fn section_card(anchor: &str, body: AnyView) -> AnyView {
     }
 }
 
-pub(super) fn date_long(stamp: &str) -> String {
+pub(crate) fn date_long(stamp: &str) -> String {
     date_parts(stamp)
         .map(|(m, d, y)| format!("{m} {d}, {y}"))
         .unwrap_or_else(|| stamp.to_string())
 }
 
-pub(super) fn clock(hhmm: &str) -> Option<String> {
+pub(crate) fn clock(hhmm: &str) -> Option<String> {
     let (h, min) = hhmm.get(..5)?.split_once(':')?;
     let h = h.parse::<u32>().ok()?;
     let suffix = if h >= 12 { "PM" } else { "AM" };

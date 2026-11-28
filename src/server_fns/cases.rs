@@ -40,8 +40,7 @@ impl CaseStatus {
         CaseStatus::Withdrawn,
     ];
 
-    pub const STAFF_SELECTABLE: [CaseStatus; 3] =
-        [CaseStatus::Open, CaseStatus::Monitor, CaseStatus::Closed];
+    pub const STAFF_SELECTABLE: [CaseStatus; 2] = [CaseStatus::Open, CaseStatus::Monitor];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -359,6 +358,9 @@ pub async fn create_case(name: String, status: CaseStatus) -> Result<String, Ser
     // A new case starts with only its standing paperwork; everything else is
     // recorded through the intake questionnaires.
     let properties = Vec::new();
+    if !CaseStatus::STAFF_SELECTABLE.contains(&status) {
+        return Err(ServerFnError::new("A new case starts as Open or Monitor."));
+    }
     // Staff creating a case *is* the acceptance; a client's still needs a decision.
     let status = if has_volunteer_access(&user) {
         status
@@ -428,21 +430,9 @@ pub async fn set_case_review_decision(
         CaseStatus::Declined
     };
 
-    let current = cases::status(&case_id)
+    cases::set_status_with_reason(&case_id, next, &reason, &user.id, &user.full_name())
         .await
-        .map_err(ServerFnError::new)?
-        .ok_or_else(|| ServerFnError::new("Case not found."))?;
-    // Only a case awaiting review can be decided, so a decision cannot hit live work.
-    if current != CaseStatus::PendingReview {
-        return Err(ServerFnError::new(format!(
-            "This case is already {} and is not awaiting review.",
-            current.label().to_lowercase()
-        )));
-    }
-
-    cases::set_status_with_reason(&case_id, next, &reason, &user.full_name())
-        .await
-        .map_err(ServerFnError::new)?;
+        .map_err(decision_error)?;
 
     crate::server::notifications::notify_case_decision(
         case_id,
@@ -484,6 +474,14 @@ pub async fn set_case_status(case_id: String, status: CaseStatus) -> Result<(), 
             current.label().to_lowercase()
         )));
     }
+    if status == current {
+        return Ok(());
+    }
+    if status == CaseStatus::Closed {
+        return Err(ServerFnError::new(
+            "Close a case by finalizing its closing note on the Closing tab.",
+        ));
+    }
     cases::set_status(&case_id, status, &user.full_name())
         .await
         .map_err(ServerFnError::new)?;
@@ -496,6 +494,17 @@ pub async fn set_case_status(case_id: String, status: CaseStatus) -> Result<(), 
         crate::server::notifications::Audience::Everyone,
     );
     Ok(())
+}
+
+#[cfg(feature = "ssr")]
+fn decision_error(error: sqlx::Error) -> ServerFnError {
+    match error {
+        sqlx::Error::Protocol(message) => ServerFnError::new(message),
+        other => {
+            tracing::warn!("case review decision failed: {other}");
+            ServerFnError::new("The decision couldn't be saved. Try again.")
+        }
+    }
 }
 
 /// The longest withdrawal reason we store, matching the other free-text boxes.

@@ -21,6 +21,7 @@ pub mod channel_notifications;
 pub mod channels;
 pub mod client_agreements;
 pub mod clients;
+pub mod closing_notes;
 pub mod contact_directory;
 pub mod contact_mail;
 pub mod contact_properties;
