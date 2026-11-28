@@ -944,11 +944,22 @@ pub async fn set_status_with_reason(
     case_id: &str,
     status: CaseStatus,
     reason: &str,
+    actor_id: &str,
     actor: &str,
 ) -> Result<(), sqlx::Error> {
-    let Some(current) = current_field(case_id, "status").await? else {
-        return Ok(());
+    let mut tx = pool().begin().await?;
+    audit::set_actor_in_transaction(&mut tx, actor_id).await?;
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT status FROM cases WHERE id = $1 FOR UPDATE")
+            .bind(case_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(current) = current else {
+        return Err(domain_error("Case not found."));
     };
+    if CaseStatus::from_slug(&current) != Some(CaseStatus::PendingReview) {
+        return Err(domain_error("This case was already decided."));
+    }
     sqlx::query(
         "UPDATE cases
             SET status = $1, review_reason = $2, reviewed_by = $3, reviewed_at = $4
@@ -959,10 +970,10 @@ pub async fn set_status_with_reason(
     .bind(actor)
     .bind(now_stamp())
     .bind(case_id)
-    .execute(pool())
+    .execute(&mut *tx)
     .await?;
-    audit::record(
-        pool(),
+    audit::record_in_transaction(
+        &mut tx,
         audit::Entity::Case,
         case_id,
         actor,
@@ -970,7 +981,11 @@ pub async fn set_status_with_reason(
         &current,
         status.slug(),
     )
-    .await
+    .await?;
+    if status == CaseStatus::Declined {
+        super::closing_notes::delete_draft_on_decline(&mut tx, case_id, actor).await?;
+    }
+    tx.commit().await
 }
 
 /// Rename a case, auditing the change.

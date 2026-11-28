@@ -19,6 +19,29 @@ pub fn parse_iso(value: &str) -> Option<(i32, u32, u32)> {
     Some((year, month, day))
 }
 
+pub fn parse_strict_iso(value: &str) -> Option<(i32, u32, u32)> {
+    let bytes = value.as_bytes();
+    let shape_ok = bytes.len() == 10
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            4 | 7 => *b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+    if !shape_ok {
+        return None;
+    }
+    let (year, month, day) = parse_iso(value)?;
+    (year >= 1 && day <= days_in_month(year, month)).then_some((year, month, day))
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
 /// An ISO `YYYY-MM-DD` date as `MM-DD-YYYY`, the format the Foundation's forms
 /// use. Anything unparseable is passed through.
 pub fn to_us(value: &str) -> String {
@@ -55,4 +78,40 @@ pub fn is_minor(value: &str) -> bool {
         age -= 1;
     }
     age < 18
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_dates_need_the_exact_shape() {
+        assert_eq!(parse_strict_iso("2026-11-28"), Some((2026, 11, 28)));
+        for bad in [
+            "0-1-1",
+            "02099-12-31",
+            "2026-1-05",
+            "2026-01-5",
+            "2026/01/05",
+            "+026-01-05",
+            "2026-01-05 ",
+            "0000-01-01",
+            "",
+        ] {
+            assert_eq!(parse_strict_iso(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn strict_dates_need_a_real_day() {
+        assert_eq!(parse_strict_iso("2026-02-31"), None);
+        assert_eq!(parse_strict_iso("2026-04-31"), None);
+        assert_eq!(parse_strict_iso("2026-13-01"), None);
+        assert_eq!(parse_strict_iso("2026-00-10"), None);
+        assert_eq!(parse_strict_iso("2026-02-29"), None);
+        assert_eq!(parse_strict_iso("1900-02-29"), None);
+        assert_eq!(parse_strict_iso("2024-02-29"), Some((2024, 2, 29)));
+        assert_eq!(parse_strict_iso("2000-02-29"), Some((2000, 2, 29)));
+        assert_eq!(parse_strict_iso("2026-12-31"), Some((2026, 12, 31)));
+    }
 }
