@@ -313,8 +313,11 @@ pub async fn complete_plan(
     }
     for (index, action) in actions.iter().enumerate() {
         let action_id = ids::opaque("apa");
-        let prior = prior_decision_for(&mut tx, &run.case_id, &action.match_key).await?;
-        let carried = prior.as_ref().map(|(id, _)| id.clone());
+        let team_assignments = to_json(&action.team_assignments)?;
+        let prior =
+            prior_decision_for(&mut tx, &run.case_id, &action.match_key, &action.step, &team_assignments)
+                .await?;
+        let carried = prior.as_ref().map(|(id, _, _)| id.clone());
         sqlx::query(
             "INSERT INTO ai_plan_actions
                  (id, plan_id, ord, match_key, title, client_need_quote, need_source, step,
@@ -341,13 +344,15 @@ pub async fn complete_plan(
         .bind(&action.deadline_note)
         .bind(to_json(&action.clarify)?)
         .bind(to_json(&action.documents)?)
-        .bind(to_json(&action.team_assignments)?)
+        .bind(&team_assignments)
         .bind(carried.as_deref())
         .bind(to_json(&action.eligibility)?)
         .bind(&action.eligibility_note)
         .execute(&mut *tx)
         .await?;
-        if let Some((prior_id, _)) = prior.filter(|(_, decision)| decision != "deferred") {
+        let unchanged_decision =
+            prior.filter(|(_, decision, unchanged)| *unchanged && decision != "deferred");
+        if let Some((prior_id, _, _)) = unchanged_decision {
             sqlx::query(
                 "INSERT INTO ai_plan_action_decisions
                      (id, action_id, decision, reason, decided_by_id, decided_by_name,
@@ -398,9 +403,12 @@ async fn prior_decision_for(
     tx: &mut Tx<'_>,
     case_id: &str,
     match_key: &str,
-) -> Result<Option<(String, String)>, sqlx::Error> {
+    step: &str,
+    team_assignments: &str,
+) -> Result<Option<(String, String, bool)>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT a.id, d.decision
+        "SELECT a.id, d.decision,
+                btrim(a.step) = btrim($3) AND a.team_assignments = $4::jsonb AS unchanged
          FROM ai_plan_actions a
          JOIN ai_action_plans p ON p.id = a.plan_id
          JOIN ai_plan_action_decisions d ON d.action_id = a.id
@@ -410,6 +418,8 @@ async fn prior_decision_for(
     )
     .bind(case_id)
     .bind(match_key)
+    .bind(step)
+    .bind(team_assignments)
     .fetch_optional(&mut **tx)
     .await
 }
@@ -1033,35 +1043,57 @@ pub async fn decide(decision: NewDecision<'_>) -> Result<(), sqlx::Error> {
             .collect::<Vec<_>>()
             .join(", ");
         let source_label = format!("From AI plan version {plan_version}");
-        Some(
-            case_plan::add_action_in(
-                &mut tx,
-                NewPlanAction {
-                    case_id: decision.case_id,
-                    title: &title,
-                    source: PlanSource::AiPlan,
-                    source_id: Some(decision.action_id),
-                    source_label: &source_label,
-                    tasks: decision
-                        .tasks
-                        .iter()
-                        .map(|task| NewPlanTask {
-                            assignee: crate::server_fns::case_plan::PlanAssignee {
-                                id: task.assignee_id.clone(),
-                                name: task.assignee_name.clone(),
-                            },
-                            follow_up_on: task.follow_up_on.clone(),
-                        })
-                        .collect(),
-                    audit_text: format!(
-                        "added action {ord} of AI plan version {plan_version}, assigned to {assigned}"
-                    ),
-                    actor_user_id: decision.actor_user_id,
-                    actor: decision.actor,
+        let tasks: Vec<NewPlanTask> = decision
+            .tasks
+            .iter()
+            .map(|task| NewPlanTask {
+                assignee: crate::server_fns::case_plan::PlanAssignee {
+                    id: task.assignee_id.clone(),
+                    name: task.assignee_name.clone(),
                 },
-            )
-            .await?,
-        )
+                follow_up_on: task.follow_up_on.clone(),
+            })
+            .collect();
+        let existing = approved_plan_entry(&mut tx, decision.case_id, decision.action_id).await?;
+        Some(match existing {
+            Some(entry_id) => {
+                update_plan_entry(&mut tx, &entry_id, &title, decision.action_id, &source_label, &tasks)
+                    .await?;
+                audit::record_in_transaction_with_visibility(
+                    &mut tx,
+                    audit::Entity::Case,
+                    decision.case_id,
+                    decision.actor,
+                    "case plan",
+                    "",
+                    &format!(
+                        "updated an action from action {ord} of AI plan version {plan_version}, assigned to {assigned}"
+                    ),
+                    Visibility::VolunteerOnly,
+                )
+                .await?;
+                entry_id
+            }
+            None => {
+                case_plan::add_action_in(
+                    &mut tx,
+                    NewPlanAction {
+                        case_id: decision.case_id,
+                        title: &title,
+                        source: PlanSource::AiPlan,
+                        source_id: Some(decision.action_id),
+                        source_label: &source_label,
+                        tasks,
+                        audit_text: format!(
+                            "added action {ord} of AI plan version {plan_version}, assigned to {assigned}"
+                        ),
+                        actor_user_id: decision.actor_user_id,
+                        actor: decision.actor,
+                    },
+                )
+                .await?
+            }
+        })
     } else {
         None
     };
@@ -1104,6 +1136,64 @@ pub async fn decide(decision: NewDecision<'_>) -> Result<(), sqlx::Error> {
     )
     .await?;
     tx.commit().await
+}
+
+async fn approved_plan_entry(
+    tx: &mut Tx<'_>,
+    case_id: &str,
+    action_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT d.case_plan_action_id
+         FROM ai_plan_action_decisions d
+         JOIN ai_plan_actions a ON a.id = d.action_id
+         JOIN ai_action_plans p ON p.id = a.plan_id
+         JOIN case_plan_actions c ON c.id = d.case_plan_action_id
+         WHERE p.case_id = $1
+           AND a.match_key = (SELECT match_key FROM ai_plan_actions WHERE id = $2)
+         ORDER BY p.version_no DESC, d.decided_at DESC
+         LIMIT 1",
+    )
+    .bind(case_id)
+    .bind(action_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+async fn update_plan_entry(
+    tx: &mut Tx<'_>,
+    entry_id: &str,
+    title: &str,
+    source_id: &str,
+    source_label: &str,
+    tasks: &[NewPlanTask],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE case_plan_actions SET title = $2, source_id = $3, source_label = $4 WHERE id = $1",
+    )
+    .bind(entry_id)
+    .bind(title)
+    .bind(source_id)
+    .bind(source_label)
+    .execute(&mut **tx)
+    .await?;
+    for task in tasks {
+        let task_id = ids::next(&mut **tx, "pt").await?;
+        sqlx::query(
+            "INSERT INTO case_tasks (id, action_id, assignee_id, assignee_name, follow_up_on)
+             SELECT $1, $2, $3, $4, NULLIF($5, '')::date
+             WHERE NOT EXISTS (SELECT 1 FROM case_tasks
+                               WHERE action_id = $2 AND assignee_id = $3 AND outcome = '')",
+        )
+        .bind(&task_id)
+        .bind(entry_id)
+        .bind(&task.assignee.id)
+        .bind(&task.assignee.name)
+        .bind(&task.follow_up_on)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
 }
 
 pub async fn prior_decided_actions(case_id: &str) -> Result<Vec<PriorDecided>, sqlx::Error> {

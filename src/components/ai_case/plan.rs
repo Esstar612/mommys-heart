@@ -6,7 +6,7 @@ use super::{
     action_href, card_header, copy_with_status, CardMenu, eligibility_label, has_deadline, loading_card,
     month_day, newer_breakdown, newer_fact, pill, plan_badge, previous_decision_note,
     priority_tone, quoted, restricted_notice, source_label,
-    status_pill, when, when_long, ActionStatus, AiOverview, CardHeader, MenuItem,
+    status_pill, when, when_long, with_role, ActionStatus, AiOverview, CardHeader, MenuItem,
     AI_BODY, AI_CARD, AI_FOOT, BTN_BLUE, NOTICE, NOTICE_RED, NOTICE_YELLOW,
 };
 use crate::components::design::{icon, Icon, Tone};
@@ -73,9 +73,6 @@ fn changed_parts(action: &ActionView, before: &ActionView) -> Vec<&'static str> 
     if action.step.trim() != before.step.trim() {
         parts.push("the step");
     }
-    if action.why != before.why {
-        parts.push("why");
-    }
     if action.team_assignments != before.team_assignments {
         parts.push("team assignments");
     }
@@ -101,7 +98,15 @@ pub fn plan_changes(current: &PlanView, previous: &PlanView) -> Vec<PlanChange> 
             (Some(d), _) => format!("Decided in this version: {} {}", d.decision.label(), month_day(&d.decided_at)),
             (None, ChangeKind::New) => format!("New in version {}.", current.version_no.unwrap_or_default()),
             (None, ChangeKind::Changed) => {
-                format!("Changed since version {previous_version}: {}.", super::join_and(&parts.iter().map(|p| p.to_string()).collect::<Vec<_>>()))
+                let changed = format!("Changed since version {previous_version}: {}.", super::join_and(&parts.iter().map(|p| p.to_string()).collect::<Vec<_>>()));
+                match &action.previous_decision {
+                    Some(d) => format!(
+                        "{changed} Previously {} by {}. Needs a new decision.",
+                        d.decision.label().to_lowercase(),
+                        with_role(&d.decided_by_name, &d.decided_by_role)
+                    ),
+                    None => changed,
+                }
             }
             (None, _) => match &action.previous_decision {
                 Some(d) => format!(
