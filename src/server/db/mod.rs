@@ -45,7 +45,6 @@ pub mod reports;
 pub mod seed;
 pub mod sessions;
 pub mod settings;
-pub mod signup_referrals;
 pub mod terms_acceptances;
 pub mod throttle;
 pub mod trusted_devices;

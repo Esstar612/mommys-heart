@@ -490,8 +490,7 @@ pub async fn verify_registration(code: String) -> Result<User, ServerFnError> {
     use crate::server::auth::{build_session_cookie, clear_register_cookie, REGISTER_COOKIE_NAME};
     use crate::server::db::pending_registrations::{self, Verify};
     use crate::server::db::{
-        case_contacts, cases, client_agreements, clients, contacts, pool, sessions,
-        signup_referrals, throttle, users,
+        case_contacts, cases, client_agreements, clients, contacts, pool, sessions, throttle, users,
     };
     use crate::server_fns::case_contacts::CaseContactRole;
     use crate::server_fns::contacts::{ContactInput, ContactType};
@@ -643,17 +642,6 @@ pub async fn verify_registration(code: String) -> Result<User, ServerFnError> {
         )
         .await
         .map_err(signup_failed)?;
-        if !agreement.heard_about.is_empty() || !agreement.heard_about_detail.is_empty() {
-            signup_referrals::insert_in(
-                &mut tx,
-                &id,
-                &signup.case_id,
-                &agreement.heard_about,
-                &agreement.heard_about_detail,
-            )
-            .await
-            .map_err(signup_failed)?;
-        }
         case_contacts::add_in(
             &mut tx,
             &signup.case_id,
