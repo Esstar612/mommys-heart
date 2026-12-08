@@ -485,7 +485,12 @@ fn summary_card(
     let footer = shown.clone().map(|s| {
         let can_review = ov.can_edit && !restricted && s.review_status == SummaryReviewStatus::NotReviewed;
         let reviewed_line = (!restricted && s.review_status != SummaryReviewStatus::NotReviewed).then(|| {
-            let edits = s.edits.len();
+            let line_count = |text: &str| text.lines().filter(|l| !l.trim().is_empty()).count();
+            let edits: usize = s
+                .edits
+                .iter()
+                .map(|e| line_count(&e.removed).max(line_count(&e.added)))
+                .sum();
             let detail = if edits == 0 {
                 "No edits were made during review.".to_string()
             } else {
