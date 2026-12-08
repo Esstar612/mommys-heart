@@ -309,7 +309,7 @@ pub fn MoreMenu(
     let open_menu = move |slot_from_end: bool| {
         open.set(true);
         request_animation_frame(move || {
-            let count = enabled_sv.with_value(Vec::len);
+            let count = enabled_sv.try_with_value(Vec::len).unwrap_or(0);
             if count > 0 {
                 focus_nth(if slot_from_end { count - 1 } else { 0 });
             }
@@ -348,6 +348,9 @@ pub fn MoreMenu(
     };
     let on_focus_out = move |ev: leptos::ev::FocusEvent| {
         use leptos::wasm_bindgen::JsCast;
+        if open.try_get_untracked().is_none() {
+            return;
+        }
         let inside = match (ev.related_target(), wrapper.get_untracked()) {
             (Some(target), Some(root)) => target
                 .dyn_ref::<leptos::web_sys::Node>()
