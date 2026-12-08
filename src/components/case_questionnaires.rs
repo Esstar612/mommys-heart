@@ -1103,7 +1103,19 @@ pub(crate) fn answer_control(
                         type="button"
                         class="min-h-10 px-1.5 text-[13.5px] font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-800"
                         aria-label=format!("Clear the answer to {}", question.label)
-                        on:click=move |_| set_answer(String::new())
+                        on:click=move |event| {
+                            use leptos::wasm_bindgen::JsCast;
+                            let first_radio = event
+                                .current_target()
+                                .and_then(|target| target.dyn_into::<leptos::web_sys::Element>().ok())
+                                .and_then(|button| button.parent_element())
+                                .and_then(|group| group.query_selector("input[type=radio]").ok().flatten())
+                                .and_then(|radio| radio.dyn_into::<leptos::web_sys::HtmlElement>().ok());
+                            set_answer(String::new());
+                            if let Some(radio) = first_radio {
+                                let _ = radio.focus();
+                            }
+                        }
                     >
                         "Clear"
                     </button>
