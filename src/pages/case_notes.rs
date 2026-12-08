@@ -998,6 +998,42 @@ fn focus_after_render(id: &'static str) {
     set_timeout(move || focus_field(id), Duration::ZERO);
 }
 
+fn changed_fields(old: &CaseNoteDraftInput, new: &CaseNoteDraftInput) -> Vec<String> {
+    let mut changed = Vec::new();
+    let mut check = |different: bool, fields: &[&str]| {
+        if different {
+            changed.extend(fields.iter().map(|field| field.to_string()));
+        }
+    };
+    check(
+        old.activity_date != new.activity_date || old.start_time != new.start_time,
+        &["activity_date", "start_time"],
+    );
+    check(old.total_minutes != new.total_minutes, &["total_minutes"]);
+    check(old.delayed_entry_reason != new.delayed_entry_reason, &["delayed_entry_reason"]);
+    check(old.primary_interaction != new.primary_interaction, &["primary_interaction"]);
+    check(old.contact_status != new.contact_status, &["contact_status"]);
+    check(old.narrative != new.narrative, &["narrative"]);
+    for (index, row) in new.follow_ups.iter().enumerate() {
+        let before = old.follow_ups.get(index);
+        for (field, value) in [
+            ("title", &row.title),
+            ("assignee_id", &row.assignee_id),
+            ("due_on", &row.due_on),
+        ] {
+            let previous = before.map(|b| match field {
+                "title" => &b.title,
+                "assignee_id" => &b.assignee_id,
+                _ => &b.due_on,
+            });
+            if previous != Some(value) {
+                changed.push(follow_up_field(index, field));
+            }
+        }
+    }
+    changed
+}
+
 fn error_id(field: &str) -> String {
     format!("n-err-{}", field.replace('.', "-"))
 }
@@ -1407,9 +1443,16 @@ fn CaseNoteEditor(
         saver.flush_on_leave();
     });
 
+    let last_draft = StoredValue::new(draft.get_untracked());
     Effect::new(move |previous: Option<()>| {
         draft.track();
         if previous.is_some() {
+            let current = draft.get_untracked();
+            let changed = last_draft.with_value(|old| changed_fields(old, &current));
+            last_draft.set_value(current);
+            if !changed.is_empty() {
+                errors.update(|all| all.retain(|err| !changed.contains(&err.field)));
+            }
             saver.schedule();
         }
     });
@@ -1879,6 +1922,7 @@ fn CaseNoteEditor(
 
             {error_summary}
 
+            <fieldset class="m-0 min-w-0 border-0 p-0" prop:disabled=move || busy.get()>
             <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
                 <section id="n-contact" class=format!("{CARD} flex flex-col gap-[18px] px-[22px] pt-[18px] pb-[22px]") aria-labelledby="n-contact-h">
                     <div class=CARD_HEAD>
@@ -2018,6 +2062,8 @@ fn CaseNoteEditor(
                 </div>
             </div>
 
+            </fieldset>
+
             <div class="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-white px-5 py-3.5 shadow-[0_-2px_12px_rgba(80,60,30,.05)]">
                 <div class="flex flex-wrap items-center justify-between gap-3">
                     <SaveStatusLine status=saver.status />
@@ -2043,7 +2089,11 @@ fn CaseNoteEditor(
                                 aria-invalid=move || has_error(errors, "accuracy_confirmed").then_some("true")
                                 aria-describedby=move || described(errors, "accuracy_confirmed", None)
                                 prop:checked=move || accuracy.get()
-                                on:change=move |ev| accuracy.set(event_target_checked(&ev))
+                                prop:disabled=move || busy.get()
+                                on:change=move |ev| {
+                                    accuracy.set(event_target_checked(&ev));
+                                    errors.update(|all| all.retain(|err| err.field != "accuracy_confirmed"));
+                                }
                             />
                             <span>"I confirm this note is accurate and complete to the best of my knowledge."</span>
                         </label>
@@ -2059,7 +2109,11 @@ fn CaseNoteEditor(
                                 aria-invalid=move || has_error(errors, "signature_name").then_some("true")
                                 aria-describedby=move || described(errors, "signature_name", None)
                                 prop:value=move || signature.get()
-                                on:input=move |ev| signature.set(event_target_value(&ev))
+                                prop:disabled=move || busy.get()
+                                on:input=move |ev| {
+                                    signature.set(event_target_value(&ev));
+                                    errors.update(|all| all.retain(|err| err.field != "signature_name"));
+                                }
                             />
                             <FieldMessage errors=errors field="signature_name" />
                         </div>
