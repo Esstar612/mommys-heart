@@ -2185,6 +2185,10 @@ fn NoteSummary(
     let late = (!draft.delayed_entry_reason.is_empty()).then(|| draft.delayed_entry_reason.clone());
     let follow_ups = draft.follow_ups.clone();
     let has_follow_ups = !hide_follow_ups && !follow_ups.is_empty();
+    let mut byline = format!("By {} · Entered {}.", detail.author, long_date(&detail.created_at));
+    if detail.state == CaseNoteState::Finalized {
+        byline.push_str(" To correct it, add an addendum.");
+    }
     view! {
         <section class=format!("{CARD} px-[22px] pt-[18px] pb-[22px]") aria-labelledby="s-note">
             <div class=CARD_HEAD>
@@ -2221,7 +2225,7 @@ fn NoteSummary(
                 </div>
             </Show>
             <p class=format!("mt-3.5 text-[13.5px] {MUTED}")>
-                {format!("By {} · Entered {}. To correct it, add an addendum.", detail.author, long_date(&detail.created_at))}
+                {byline}
             </p>
         </section>
     }
@@ -2297,6 +2301,7 @@ fn CaseNoteRecord(
     reload: RwSignal<u32>,
     #[prop(into)] client_name: String,
     #[prop(into)] case_name: String,
+    accepts_changes: bool,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let client_name = StoredValue::new(client_name);
@@ -2435,6 +2440,22 @@ fn CaseNoteRecord(
                 </section>
             }
             .into_any()
+        } else if detail.state == CaseNoteState::Draft
+            && detail.content_revealed
+            && current_user_id().as_deref() == Some(detail.author_user_id.as_str())
+        {
+            let reason = if accepts_changes {
+                "You can no longer add notes on this case, so this draft can't be finished."
+            } else {
+                "This case no longer accepts changes, so this draft can't be finished."
+            };
+            view! {
+                <div class="flex flex-col gap-[18px]">
+                    <p role="note" class="rounded-2xl border border-caution-300 bg-caution-50 px-[18px] py-3 text-[14.5px] text-caution-800">{reason}</p>
+                    <NoteContent detail=detail.clone() client_name=client_name.get_value() />
+                </div>
+            }
+            .into_any()
         } else if detail.state == CaseNoteState::Draft {
             view! {
                 <section class=PANEL_CLASS>
@@ -2513,6 +2534,7 @@ pub fn CaseNotePage() -> impl IntoView {
     let note = RwSignal::new(None::<CaseNoteDetail>);
     let context = RwSignal::new(CaseNoteContext::default());
     let can_add = RwSignal::new(false);
+    let accepts_changes = RwSignal::new(true);
     let reload = RwSignal::new(0u32);
 
     Effect::new(move |_| {
@@ -2535,6 +2557,7 @@ pub fn CaseNotePage() -> impl IntoView {
             }
             let writable = access.can_add && access.accepts_changes;
             can_add.set(writable);
+            accepts_changes.set(access.accepts_changes);
             if let Ok(found) = load_case_note_context(route_case.clone()).await {
                 context.set(found);
             }
@@ -2576,7 +2599,7 @@ pub fn CaseNotePage() -> impl IntoView {
             view! { <p class="text-sm text-slate-400">"Case note not found."</p> }.into_any()
         }
         Phase::Closed => view! {
-            <p class="text-sm text-slate-400">"This case is closed, so new case notes can't be added."</p>
+            <p class="text-sm text-slate-400">"This case no longer accepts changes, so new case notes can't be added."</p>
         }
         .into_any(),
         Phase::Edit(initial) => view! {
@@ -2595,6 +2618,7 @@ pub fn CaseNotePage() -> impl IntoView {
                 reload=reload
                 client_name=context.get_untracked().client_name
                 case_name=context.get_untracked().case_name
+                accepts_changes=accepts_changes.get_untracked()
             />
         }
         .into_any(),
