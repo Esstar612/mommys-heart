@@ -186,6 +186,10 @@ pub fn summary_text(summary: &SummaryView) -> String {
     out
 }
 
+fn clock_of(stamp: &str) -> String {
+    when(stamp).split_once(", ").map(|(_, t)| t.to_string()).unwrap_or_default()
+}
+
 fn review_fact(summary: &SummaryView) -> String {
     match summary.review_status {
         SummaryReviewStatus::NotReviewed => "Not reviewed".to_string(),
@@ -359,9 +363,12 @@ fn summary_card(
         )
     } else if failed {
         let run_at = latest.as_ref().map(|r| r.started_at.clone()).unwrap_or_default();
-        let (date, time) = (month_day(&run_at), when(&run_at));
-        let time = time.split_once(", ").map(|(_, t)| t.to_string()).unwrap_or_default();
+        let (date, time) = (month_day(&run_at), clock_of(&run_at));
         let message = match &shown {
+            Some(s) if s.finished_at.get(..10) == run_at.get(..10) => format!(
+                "The refresh on {date} at {time} didn't finish. Nothing was lost. Below is the earlier version from {}.",
+                clock_of(&s.finished_at)
+            ),
             Some(s) => format!(
                 "The refresh on {date} at {time} didn't finish. Nothing was lost. Below is the {} version.",
                 month_day(&s.finished_at)
