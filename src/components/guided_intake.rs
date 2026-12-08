@@ -14,7 +14,7 @@ use crate::components::design::{
 };
 use crate::components::questionnaire_draft::DraftSaver;
 use crate::helpers::case_questionnaires::{
-    american_separator, answers_for, open_markers, validate_answers, QuestionnaireBlock, QuestionnaireInput,
+    american_separator, answers_for, open_markers, validate_answers, SUPPORT_NEEDED_KEY, QuestionnaireBlock, QuestionnaireInput,
     QuestionnaireQuestion, ANSWER_MARKERS, GENERAL_QUESTIONNAIRE, GUIDED_REVIEW_MINUTES,
     GUIDED_STEPS,
 };
@@ -638,6 +638,20 @@ fn court_case_filed_in(
 }
 
 fn support_needs(answers: &BTreeMap<String, String>) -> Vec<String> {
+    let chosen = answers
+        .get(SUPPORT_NEEDED_KEY)
+        .map(|value| {
+            value
+                .split(american_separator())
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !chosen.is_empty() {
+        return chosen;
+    }
     let yes = |key: &str| answers.get(key).is_some_and(|value| value.trim() == "Yes");
     let mut needs = Vec::new();
     for (key, label) in [

@@ -8,7 +8,7 @@ use crate::components::design::{StatusPill, Tone};
 use crate::components::questionnaire_draft::DraftSaver;
 use crate::helpers::case_questionnaires::{
     american_separator, answered_but_not_required, answers_for, followups_for_answers, is_complete,
-    required_followups, first_answer_error, open_markers, CaseQuestionnaire, QuestionnaireBlock,
+    required_followups, first_answer_error, open_markers, CaseQuestionnaire, OptionHelp, QuestionnaireBlock,
     QuestionnaireInput, QuestionnaireQuestion, GENERAL_QUESTIONNAIRE,
 };
 use crate::server_fns::case_properties::{self, CaseProperty};
@@ -761,6 +761,7 @@ fn MultiSelectControl(
     #[prop(default = None)] labelled_by: Option<String>,
     #[prop(default = None)] error_id: Option<String>,
     #[prop(optional, into)] invalid: MaybeProp<bool>,
+    #[prop(default = &[])] option_help: &'static [OptionHelp],
 ) -> impl IntoView {
     let key = StoredValue::new(storage_key);
     let error_id = StoredValue::new(error_id);
@@ -790,6 +791,73 @@ fn MultiSelectControl(
         });
     };
 
+    let checkbox = move |option: &'static str, class: &'static str| {
+        view! {
+            <input
+                type="checkbox"
+                class=class
+                aria-invalid=move || is_invalid().then_some("true")
+                aria-describedby=move || is_invalid().then(|| error_id.get_value()).flatten()
+                prop:checked=move || selected().iter().any(|value| value == option)
+                on:change=move |event| toggle(option, event_target_checked(&event))
+            />
+        }
+    };
+
+    if !option_help.is_empty() {
+        let helped = |option: &str| option_help.iter().find(|help| help.option == option);
+        return view! {
+            <div class="mt-1 flex flex-col gap-2.5" role="group" aria-labelledby=labelled_by>
+                <ul class="grid gap-2.5 sm:grid-cols-2">
+                    {options
+                        .iter()
+                        .filter_map(|option| helped(option))
+                        .map(|help| {
+                            let option = help.option;
+                            let on = move || selected().iter().any(|value| value == option);
+                            view! {
+                                <li>
+                                    <label class=move || {
+                                        if on() {
+                                            "flex min-h-11 items-start gap-3 rounded-[14px] border border-peach-300 bg-peach-100 px-4 py-3.5"
+                                        } else {
+                                            "flex min-h-11 items-start gap-3 rounded-[14px] border border-slate-700 bg-white px-4 py-3.5"
+                                        }
+                                    }>
+                                        {checkbox(option, "mt-px h-[22px] w-[22px] flex-none accent-primary-600")}
+                                        <span>
+                                            <span class="block font-bold">{option}</span>
+                                            <span class="block text-[13.5px] text-slate-500">{help.description}</span>
+                                            {help.note.map(|note| view! {
+                                                <span class="mt-1.5 flex items-start gap-1.5 rounded-lg border border-caution-300 bg-caution-50 px-2.5 py-2 text-[13.5px] text-caution-700">
+                                                    {note}
+                                                </span>
+                                            })}
+                                        </span>
+                                    </label>
+                                </li>
+                            }
+                        })
+                        .collect_view()}
+                </ul>
+                {options
+                    .iter()
+                    .filter(|option| helped(option).is_none())
+                    .map(|option| {
+                        let option = *option;
+                        view! {
+                            <label class="flex items-center gap-2.5">
+                                {checkbox(option, "h-5 w-5 flex-none accent-primary-600")}
+                                {option}
+                            </label>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+        }
+        .into_any();
+    }
+
     view! {
         <div class="mt-1 grid gap-1.5 sm:grid-cols-2" role="group" aria-labelledby=labelled_by>
             {options
@@ -798,14 +866,7 @@ fn MultiSelectControl(
                     let option = *option;
                     view! {
                         <label class="flex items-center gap-2 text-sm text-slate-300">
-                            <input
-                                type="checkbox"
-                                class="h-4 w-4 rounded border-slate-700 bg-slate-950 text-primary-500"
-                                aria-invalid=move || is_invalid().then_some("true")
-                                aria-describedby=move || is_invalid().then(|| error_id.get_value()).flatten()
-                                prop:checked=move || selected().iter().any(|value| value == option)
-                                on:change=move |event| toggle(option, event_target_checked(&event))
-                            />
+                            {checkbox(option, "h-4 w-4 rounded border-slate-700 bg-slate-950 text-primary-500")}
                             {option}
                         </label>
                     }
@@ -813,6 +874,7 @@ fn MultiSelectControl(
                 .collect_view()}
         </div>
     }
+    .into_any()
 }
 
 /// A dropdown that reveals a free-text box when "Other" (or an unlisted stored
@@ -1076,6 +1138,7 @@ pub(crate) fn answer_control(
                 labelled_by=labelled_by.clone()
                 error_id=described_by.get_value()
                 invalid=invalid
+                option_help=question.option_help
             />
         }
         .into_any(),

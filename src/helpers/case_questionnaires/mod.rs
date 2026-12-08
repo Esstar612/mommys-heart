@@ -18,7 +18,10 @@ use crate::server_fns::case_properties::CaseProperty;
 mod general;
 mod specialized;
 
-pub use general::{GENERAL_QUESTIONNAIRE, REFERRAL_SOURCE_KEY, GUIDED_REVIEW_MINUTES, GUIDED_STEPS};
+pub use general::{
+    GENERAL_QUESTIONNAIRE, GUIDED_REVIEW_MINUTES, GUIDED_STEPS, NOT_SURE_YET, REFERRAL_SOURCE_KEY,
+    SUPERVISED_VISITATION, SUPPORT_NEEDED_KEY,
+};
 pub use specialized::{
     EMPLOYMENT_QUESTIONNAIRE, FAMILY_QUESTIONNAIRE, IMMIGRATION_QUESTIONNAIRE,
     LEGAL_CONFLICT_QUESTIONNAIRE, MENTAL_HEALTH_QUESTIONNAIRE, RESOURCE_QUESTIONNAIRE,
@@ -76,6 +79,7 @@ pub enum ShowWhen {
     /// Shown when any of the nested conditions hold.
     Any(&'static [ShowWhen]),
     All(&'static [ShowWhen]),
+    Unanswered(&'static str),
 }
 
 impl ShowWhen {
@@ -110,6 +114,7 @@ impl ShowWhen {
             ShowWhen::All(conditions) => {
                 conditions.iter().all(|condition| condition.holds(answers))
             }
+            ShowWhen::Unanswered(key) => answer(key).is_empty(),
         }
     }
 }
@@ -134,6 +139,14 @@ pub struct QuestionnaireQuestion {
     pub script: Option<&'static str>,
     pub deeper: &'static [&'static str],
     pub added_because: Option<&'static str>,
+    pub option_help: &'static [OptionHelp],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct OptionHelp {
+    pub option: &'static str,
+    pub description: &'static str,
+    pub note: Option<&'static str>,
 }
 
 impl QuestionnaireQuestion {
@@ -153,6 +166,7 @@ impl QuestionnaireQuestion {
             script: None,
             deeper: &[],
             added_because: None,
+            option_help: &[],
         }
     }
 
@@ -183,6 +197,11 @@ impl QuestionnaireQuestion {
 
     pub const fn added_because(mut self, reason: &'static str) -> Self {
         self.added_because = Some(reason);
+        self
+    }
+
+    pub const fn option_help(mut self, help: &'static [OptionHelp]) -> Self {
+        self.option_help = help;
         self
     }
 }
@@ -362,6 +381,20 @@ impl CaseQuestionnaire {
     }
 }
 
+pub fn supervised_visitation_conflict(answers: &BTreeMap<String, String>) -> bool {
+    let chosen = answers
+        .get(SUPPORT_NEEDED_KEY)
+        .map(|value| {
+            value
+                .split(american_separator())
+                .map(str::trim)
+                .filter(|part| !part.is_empty() && *part != NOT_SURE_YET)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    chosen.contains(&SUPERVISED_VISITATION) && chosen.len() > 1
+}
+
 pub fn is_field_key(questionnaire: &CaseQuestionnaire, key: &str) -> bool {
     questionnaire.blocks.iter().any(|block| {
         block.questions.iter().any(|question| question.key == key)
@@ -458,8 +491,9 @@ pub fn followups_for_answers(answers: &BTreeMap<String, String>) -> Vec<Required
         })
     };
 
-    let family = answer_is("Family or matrimonial legal help needed", &["Yes"]);
-    let immigration = answer_is("Immigration help needed", &["Yes"]);
+    let needs = |expected: &[&str]| answer_includes(SUPPORT_NEEDED_KEY, expected);
+    let family = answer_is("Family or matrimonial legal help needed", &["Yes"]) || needs(&["Legal"]);
+    let immigration = answer_is("Immigration help needed", &["Yes"]) || needs(&["Immigration"]);
 
     let mut required = Vec::new();
 
@@ -482,19 +516,19 @@ pub fn followups_for_answers(answers: &BTreeMap<String, String>) -> Vec<Required
             reason: "Required because immigration help was requested.",
         });
     }
-    if answer_is("Mental health support wanted", &["Yes"]) {
+    if answer_is("Mental health support wanted", &["Yes"]) || needs(&["Mental health support"]) {
         required.push(RequiredQuestionnaire {
             questionnaire: &MENTAL_HEALTH_QUESTIONNAIRE,
             reason: "Required because counseling support was requested or functioning is affected.",
         });
     }
-    if answer_is("Employment help wanted", &["Yes"]) {
+    if answer_is("Employment help wanted", &["Yes"]) || needs(&["Career development"]) {
         required.push(RequiredQuestionnaire {
             questionnaire: &EMPLOYMENT_QUESTIONNAIRE,
             reason: "Required because employment, career, or training help was requested.",
         });
     }
-    if answer_is("Supervised visitation needed", &["Yes"]) {
+    if answer_is("Supervised visitation needed", &["Yes"]) || needs(&[SUPERVISED_VISITATION]) {
         required.push(RequiredQuestionnaire {
             questionnaire: &SUPERVISED_VISITATION_QUESTIONNAIRE,
             reason: "Required because supervised visitation or safe exchange is involved.",
@@ -515,7 +549,7 @@ pub fn followups_for_answers(answers: &BTreeMap<String, String>) -> Vec<Required
             "Documents",
             "Other",
         ],
-    );
+    ) || needs(&["Social services", "Community referrals"]);
     let out_of_state = answer_is("Is the client located in New York State", &["No"]);
     if wants_resources || out_of_state {
         required.push(RequiredQuestionnaire {
