@@ -299,6 +299,7 @@ pub(crate) struct Guided {
     pub show_errors: Signal<bool>,
     pub marker_error: RwSignal<String>,
     pub pending_markers: RwSignal<BTreeSet<String>>,
+    pub draft: DraftSaver,
 }
 
 impl Guided {
@@ -330,9 +331,27 @@ impl Guided {
             pending.insert(key.clone());
         });
         self.marker_error.set(String::new());
+        let flush = (next.is_some() && self.draft.dirty.get_untracked())
+            .then(|| self.answers.get_untracked());
         spawn_local(async move {
-            let result =
-                case_intakes::set_intake_marker(self.case_id.get_value(), key.clone(), next).await;
+            let flushed = match flush {
+                Some(answers) => {
+                    case_properties::save_questionnaire_draft(
+                        self.case_id.get_value(),
+                        GENERAL_QUESTIONNAIRE.slug.to_string(),
+                        answers,
+                    )
+                    .await
+                }
+                None => Ok(()),
+            };
+            let result = match flushed {
+                Ok(()) => {
+                    case_intakes::set_intake_marker(self.case_id.get_value(), key.clone(), next)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
             let _ = self.pending_markers.try_update(|pending| pending.remove(&key));
             if let Err(e) = result {
                 apply(&previous);
@@ -395,6 +414,11 @@ fn guided_question(
         }
     });
     let marked = move || guided.markers.with(|marked| marked.get(&key.get_value()).cloned());
+    let answered = move || {
+        guided
+            .answers
+            .with(|answers| answers.get(&key.get_value()).is_some_and(|value| !value.trim().is_empty()))
+    };
     let marker_pending =
         move || guided.pending_markers.with(|pending| pending.contains(&key.get_value()));
 
@@ -458,7 +482,7 @@ fn guided_question(
                                 <button
                                     type="button"
                                     aria-pressed=move || if pressed() { "true" } else { "false" }
-                                    prop:disabled=marker_pending
+                                    prop:disabled=move || marker_pending() || answered()
                                     class=move || {
                                         if pressed() {
                                             "inline-flex min-h-[30px] items-center rounded-full border border-peach-300 bg-peach-100 px-3 text-[13px] font-semibold text-peach-900"
@@ -1107,11 +1131,13 @@ pub fn GuidedIntake(
         show_errors: Signal::derive(move || checked(step.get())),
         marker_error,
         pending_markers,
+        draft,
     };
 
     Effect::new(move |_| {
+        pending_markers.track();
         let answered = answers.with(|answers| {
-            markers.with_untracked(|marked| {
+            markers.with(|marked| {
                 marked
                     .keys()
                     .filter(|key| answers.get(*key).is_some_and(|value| !value.trim().is_empty()))
