@@ -1724,12 +1724,14 @@ fn CaseNoteEditor(
                         saver.dirty.set(false);
                         on_finalized.run(*detail);
                     }
-                    Ok(FinalizeOutcome::Invalid { errors: found, version }) => {
+                    Ok(FinalizeOutcome::Invalid { errors: found, version, saved }) => {
                         saver.set_version(version);
-                        if saver.generation.get_untracked() == started_at {
-                            saver.dirty.set(false);
+                        if saved {
+                            if saver.generation.get_untracked() == started_at {
+                                saver.dirty.set(false);
+                            }
+                            saver.mark_saved();
                         }
-                        saver.mark_saved();
                         errors.set(found);
                         saver.resume_after_busy();
                         focus_after_render("n-errors");
