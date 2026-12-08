@@ -503,16 +503,85 @@ pub async fn save_draft(
     expected_version: &str,
 ) -> Result<SavedDraft, sqlx::Error> {
     let mut tx = pool().begin().await?;
-    let case_id = note_case_id_unlocked(&mut tx, note_id).await?;
-    lock_writable_case(&mut tx, &case_id).await?;
-    let locked = lock_note(&mut tx, note_id).await?;
+    let (_, version) = save_in(&mut tx, note_id, author, draft, expected_version).await?;
+    tx.commit().await?;
+    Ok(SavedDraft { id: note_id.to_string(), version })
+}
+
+pub enum SaveAndFinalize {
+    Finalized(Box<CaseNoteDetail>),
+    Invalid { errors: Vec<CaseNoteValidationError>, version: String },
+}
+
+pub async fn save_and_finalize(
+    note_id: &str,
+    author: &User,
+    draft: &CaseNoteDraftInput,
+    expected_version: &str,
+    finalization: Result<ValidatedCaseNoteFinalization, Vec<CaseNoteValidationError>>,
+) -> Result<SaveAndFinalize, sqlx::Error> {
+    let mut tx = pool().begin().await?;
+    let (case_id, version) = save_in(&mut tx, note_id, author, draft, expected_version).await?;
+    let finalization = match finalization {
+        Ok(finalization) => finalization,
+        Err(errors) => {
+            tx.commit().await?;
+            return Ok(SaveAndFinalize::Invalid { errors, version });
+        }
+    };
+    let mut assigned = Vec::new();
+    let mut errors = Vec::new();
+    for (index, follow_up) in finalization.input.follow_ups.iter().enumerate() {
+        if follow_up.is_blank() {
+            continue;
+        }
+        match case_assignee_in(&mut tx, &case_id, &follow_up.assignee_id).await? {
+            Some(assignee) => assigned.push((follow_up.clone(), assignee)),
+            None => errors.push(CaseNoteValidationError {
+                field: follow_up_field(index, "assignee_id"),
+                message: "Choose someone who is on this case.".to_string(),
+            }),
+        }
+    }
+    if !errors.is_empty() {
+        tx.commit().await?;
+        return Ok(SaveAndFinalize::Invalid { errors, version });
+    }
+    let now = now_stamp();
+    finalize_in(
+        &mut tx,
+        note_id,
+        &case_id,
+        author,
+        &finalization,
+        &assigned,
+        &now,
+    )
+    .await?;
+    tx.commit().await?;
+    detail(note_id)
+        .await?
+        .map(|detail| SaveAndFinalize::Finalized(Box::new(detail)))
+        .ok_or_else(|| domain_error("Finalized note was not found."))
+}
+
+async fn save_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    note_id: &str,
+    author: &User,
+    draft: &CaseNoteDraftInput,
+    expected_version: &str,
+) -> Result<(String, String), sqlx::Error> {
+    let case_id = note_case_id_unlocked(tx, note_id).await?;
+    lock_writable_case(tx, &case_id).await?;
+    let locked = lock_note(tx, note_id).await?;
     require_author_draft(&locked, author)?;
     if locked.version != expected_version {
         return Err(domain_error(DRAFT_CHANGED_ELSEWHERE));
     }
     let now = now_stamp();
-    let version = write_update(&mut tx, note_id, draft, &now).await?;
-    replace_follow_ups(&mut tx, note_id, &draft.follow_ups).await?;
+    let version = write_update(tx, note_id, draft, &now).await?;
+    replace_follow_ups(tx, note_id, &draft.follow_ups).await?;
     let audited_recently: bool = sqlx::query_scalar(
         "SELECT EXISTS(
              SELECT 1 FROM case_note_audit_log
@@ -522,11 +591,11 @@ pub async fn save_draft(
     )
     .bind(note_id)
     .bind(SAVE_AUDIT_INTERVAL_MINUTES)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if !audited_recently {
         record_audit(
-            &mut tx,
+            tx,
             note_id,
             &locked.case_id,
             "",
@@ -536,53 +605,7 @@ pub async fn save_draft(
         )
         .await?;
     }
-    tx.commit().await?;
-    Ok(SavedDraft { id: note_id.to_string(), version })
-}
-
-pub async fn finalize_draft(
-    note_id: &str,
-    author: &User,
-    finalization: &ValidatedCaseNoteFinalization,
-) -> Result<Result<CaseNoteDetail, Vec<CaseNoteValidationError>>, sqlx::Error> {
-    let mut tx = pool().begin().await?;
-    let case_id = note_case_id_unlocked(&mut tx, note_id).await?;
-    lock_writable_case(&mut tx, &case_id).await?;
-    let locked = lock_note(&mut tx, note_id).await?;
-    require_author_draft(&locked, author)?;
-    let mut assigned = Vec::new();
-    let mut errors = Vec::new();
-    for (index, follow_up) in finalization.input.follow_ups.iter().enumerate() {
-        if follow_up.is_blank() {
-            continue;
-        }
-        match case_assignee_in(&mut tx, &locked.case_id, &follow_up.assignee_id).await? {
-            Some(assignee) => assigned.push((follow_up.clone(), assignee)),
-            None => errors.push(CaseNoteValidationError {
-                field: follow_up_field(index, "assignee_id"),
-                message: "Choose someone who is on this case.".to_string(),
-            }),
-        }
-    }
-    if !errors.is_empty() {
-        return Ok(Err(errors));
-    }
-    let now = now_stamp();
-    finalize_in(
-        &mut tx,
-        note_id,
-        &locked.case_id,
-        author,
-        finalization,
-        &assigned,
-        &now,
-    )
-    .await?;
-    tx.commit().await?;
-    detail(note_id)
-        .await?
-        .map(Ok)
-        .ok_or_else(|| domain_error("Finalized note was not found."))
+    Ok((locked.case_id, version))
 }
 
 pub async fn discard_draft(note_id: &str, author: &User) -> Result<(), sqlx::Error> {

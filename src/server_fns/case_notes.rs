@@ -1153,32 +1153,29 @@ pub async fn finalize_case_note_draft(
     if let Err(errors) = saved.validate_draft() {
         return Ok(FinalizeOutcome::Invalid { errors, version });
     }
-    let version = case_notes::save_draft(&note_id, &user, &saved, &version)
-        .await
-        .map_err(note_error)?
-        .version;
     let assignee_ids = case_plan::assignees(&case_id)
         .await
         .map_err(note_error)?
         .into_iter()
         .map(|assignee| assignee.id)
         .collect::<Vec<_>>();
-    let finalization = match saved.validate_for_finalization(
+    let finalization = saved.validate_for_finalization(
         &now,
         &signature_name,
         &user.full_name(),
         accuracy_confirmed,
         Some(&assignee_ids),
-    ) {
-        Ok(finalization) => finalization,
-        Err(errors) => return Ok(FinalizeOutcome::Invalid { errors, version }),
-    };
-    match case_notes::finalize_draft(&note_id, &user, &finalization)
+    );
+    match case_notes::save_and_finalize(&note_id, &user, &saved, &version, finalization)
         .await
         .map_err(note_error)?
     {
-        Ok(detail) => Ok(FinalizeOutcome::Finalized(Box::new(file_after_finalizing(detail)))),
-        Err(errors) => Ok(FinalizeOutcome::Invalid { errors, version }),
+        case_notes::SaveAndFinalize::Finalized(detail) => {
+            Ok(FinalizeOutcome::Finalized(Box::new(file_after_finalizing(*detail))))
+        }
+        case_notes::SaveAndFinalize::Invalid { errors, version } => {
+            Ok(FinalizeOutcome::Invalid { errors, version })
+        }
     }
 }
 

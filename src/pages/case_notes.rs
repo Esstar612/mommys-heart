@@ -1282,12 +1282,13 @@ impl NoteSaver {
         }
     }
 
-    fn resume_after_busy(self, started_at: u32) {
+    fn resume_after_busy(self) {
         let _ = self.busy.try_set(false);
-        if let Some(latest) = self.generation.try_get_untracked() {
-            if latest != started_at {
-                self.save(latest, false);
-            }
+        if let (Some(latest), Some(true)) = (
+            self.generation.try_get_untracked(),
+            self.dirty.try_get_untracked(),
+        ) {
+            self.save(latest, false);
         }
     }
 
@@ -1578,7 +1579,6 @@ fn CaseNoteEditor(
         }
         saver.busy.set(true);
         saver.generation.update(|value| *value += 1);
-        let started_at = saver.generation.get_untracked();
         let navigate = close_nav.clone();
         saver.when_idle(move || {
             if saver.dirty.try_get_untracked() != Some(true) {
@@ -1605,7 +1605,7 @@ fn CaseNoteEditor(
                     }
                     Err(e) => {
                         saver.status.set(SaveStatus::Failed(err_text(e)));
-                        saver.resume_after_busy(started_at);
+                        saver.resume_after_busy();
                     }
                 }
             });
@@ -1621,7 +1621,6 @@ fn CaseNoteEditor(
         }
         saver.busy.set(true);
         saver.generation.update(|value| *value += 1);
-        let started_at = saver.generation.get_untracked();
         let navigate = discard_nav.clone();
         saver.when_idle(move || {
             let Some(note_id) = saver.note_id.try_get_untracked() else {
@@ -1644,7 +1643,7 @@ fn CaseNoteEditor(
                     }
                     Err(e) => {
                         message.set(Some(err_text(e)));
-                        saver.resume_after_busy(started_at);
+                        saver.resume_after_busy();
                     }
                 }
             });
@@ -1701,7 +1700,7 @@ fn CaseNoteEditor(
                                 return;
                             }
                             message.set(Some(err_text(e)));
-                            saver.resume_after_busy(started_at);
+                            saver.resume_after_busy();
                             return;
                         }
                     },
@@ -1732,7 +1731,7 @@ fn CaseNoteEditor(
                         }
                         saver.mark_saved();
                         errors.set(found);
-                        saver.resume_after_busy(started_at);
+                        saver.resume_after_busy();
                         focus_after_render("n-errors");
                     }
                     Err(e) => {
@@ -1741,7 +1740,7 @@ fn CaseNoteEditor(
                             lock_chain(&chain).stale = true;
                         }
                         message.set(Some(text));
-                        saver.resume_after_busy(started_at);
+                        saver.resume_after_busy();
                     }
                 }
             });
