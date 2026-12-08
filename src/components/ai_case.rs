@@ -139,6 +139,16 @@ pub fn previous_decision_note(decision: &DecisionView, version: Option<i32>) -> 
     }
 }
 
+pub fn focus_by_id(id: &str) {
+    use leptos::wasm_bindgen::JsCast;
+    if let Some(el) = document()
+        .get_element_by_id(id)
+        .and_then(|el| el.dyn_into::<leptos::web_sys::HtmlElement>().ok())
+    {
+        let _ = el.focus();
+    }
+}
+
 pub fn with_role(name: &str, role: &str) -> String {
     if role.is_empty() {
         name.to_string()
@@ -226,6 +236,12 @@ pub fn source_chips(case_id: &str, refs: &[String], sources: &[SourceRecordView]
         .into_any()
 }
 
+pub struct CardMenu {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub items: Vec<MenuItem>,
+}
+
 pub struct CardHeader {
     pub heading_id: &'static str,
     pub title: &'static str,
@@ -233,37 +249,115 @@ pub struct CardHeader {
     pub state: (String, Tone, Option<Icon>),
     pub facts: Vec<(&'static str, String)>,
     pub facts_label: &'static str,
-    pub actions: Option<AnyView>,
+    pub sources_href: Option<String>,
+    pub menu: Option<CardMenu>,
+}
+
+fn compact_fact(label: &str, value: &str) -> (Icon, String) {
+    match label {
+        "Covered" | "Covering" => (Icon::Document, value.to_string()),
+        "Review" => {
+            let text = match value {
+                "Not yet" | "Not reviewed" => "Not reviewed yet".to_string(),
+                "Not applicable" => "Review not applicable".to_string(),
+                other => other.to_string(),
+            };
+            (Icon::Clock, text)
+        }
+        "Newer info" => match value {
+            "None waiting" => (Icon::Check, "Nothing newer".to_string()),
+            "Included" => (Icon::Check, "Newer info included".to_string()),
+            "Not applicable" => (Icon::Check, "Nothing newer".to_string()),
+            other => (Icon::Warning, other.to_string()),
+        },
+        _ if value == "Never" => (Icon::Calendar, format!("{label} never")),
+        _ => {
+            let date = value.split_once(", ").map(|(d, _)| d).unwrap_or(value);
+            (Icon::Calendar, format!("{label} {date}"))
+        }
+    }
 }
 
 pub fn card_header(h: CardHeader) -> AnyView {
     let (state, tone, kind) = h.state;
+    let compact = h
+        .facts
+        .iter()
+        .map(|(label, value)| {
+            let (kind, text) = compact_fact(label, value);
+            view! {
+                <li class="flex min-w-0 items-start gap-1.5">
+                    {icon(kind, "mt-0.5 h-3.5 w-3.5 flex-none text-slate-500")}
+                    <span>{text}</span>
+                </li>
+            }
+        })
+        .collect_view();
+    let sources_link = h.sources_href.clone();
+    let wide_actions = (h.sources_href.is_some() || h.menu.is_some()).then(|| {
+        let sources = h.sources_href.clone().map(|href| {
+            view! {
+                <A href=href attr:class=BTN_SOFT>
+                    {icon(Icon::Link, "h-4 w-4 flex-none")}
+                    "View sources"
+                </A>
+            }
+        });
+        let menu = h.menu.as_ref().map(|m| view! { <MoreMenu id=m.id label=m.label items=m.items.clone() /> });
+        view! { <div class="hidden flex-none items-center gap-2 sm:flex">{sources}{menu}</div> }
+    });
+    let phone_menu = h.menu.map(|m| {
+        let mut items = m.items;
+        if let Some(href) = h.sources_href {
+            let navigate = leptos_router::hooks::use_navigate();
+            items.insert(
+                0,
+                MenuItem {
+                    label: "View sources".to_string(),
+                    disabled: false,
+                    run: Callback::new(move |_| navigate(&href, Default::default())),
+                },
+            );
+        }
+        view! { <div class="sm:hidden"><MoreMenu id=format!("{}-phone", m.id) label=m.label items=items /></div> }
+    });
     view! {
         <div class=AI_HEAD>
             <div class="flex flex-wrap items-start justify-between gap-3">
-                <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                        <AiBadge label=h.badge />
-                        <VolunteersOnlyBadge />
-                    </div>
-                    <div class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                        <h2 id=h.heading_id class="font-serif text-[22px] font-semibold text-slate-200 sm:text-2xl">{h.title}</h2>
-                        <span role="status">{pill(state, tone, kind)}</span>
-                    </div>
+                <div class="flex min-w-0 flex-wrap items-center gap-2">
+                    <AiBadge label=h.badge />
+                    <VolunteersOnlyBadge />
                 </div>
-                {h.actions.map(|actions| view! { <div class="flex flex-wrap items-center gap-2">{actions}</div> })}
+                {wide_actions}
             </div>
-            <dl aria-label=h.facts_label class="mt-3 grid gap-x-[18px] gap-y-1 text-[13.5px] text-[#4b5563] sm:grid-cols-2">
+            <div class="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+                <h2 id=h.heading_id class="min-w-0 font-serif text-[21px] font-semibold text-slate-200 sm:text-2xl">{h.title}</h2>
+                <div class="flex items-center gap-2">
+                    <span role="status" id=format!("{}-status", h.heading_id) tabindex="-1" class="rounded-full focus:outline-2 focus:outline-offset-2 focus:outline-info-600">{pill(state, tone, kind)}</span>
+                    {phone_menu}
+                </div>
+            </div>
+            <dl aria-label=h.facts_label class="mt-3 hidden gap-x-[18px] gap-y-1 text-[13.5px] text-[#4b5563] sm:grid sm:grid-cols-2">
                 {h.facts
                     .into_iter()
-                    .map(|(label, value)| view! {
-                        <div class="flex flex-wrap gap-x-1.5">
-                            <dt class="font-bold text-slate-200">{label}</dt>
-                            <dd>{value}</dd>
-                        </div>
+                    .map(|(label, value)| {
+                        let link = sources_link.clone().filter(|_| label == "Covered");
+                        view! {
+                            <div class="flex flex-wrap gap-x-1.5">
+                                <dt class="font-bold text-slate-200">{label}</dt>
+                                <dd>
+                                    {value}
+                                    {link.map(|href| view! {
+                                        " \u{b7} "
+                                        <A href=href attr:class="text-primary-300 underline underline-offset-[3px] hover:text-primary-800">"no SharePoint files read"</A>
+                                    })}
+                                </dd>
+                            </div>
+                        }
                     })
                     .collect_view()}
             </dl>
+            <ul aria-label=h.facts_label class="mt-3 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[13px] text-[#4b5563] sm:hidden">{compact}</ul>
         </div>
     }
     .into_any()
@@ -485,6 +579,15 @@ pub fn nothing_new(ov: &CaseAiOverview) -> bool {
         && !failed(ov.plan.as_ref().map(|p| p.status))
 }
 
+pub fn covering(ov: &CaseAiOverview) -> String {
+    let records = plural(ov.records_available, "record", "records");
+    if ov.records_available_through.is_empty() {
+        records
+    } else {
+        format!("{records} to {}", month_day(&ov.records_available_through))
+    }
+}
+
 pub fn refresh_label(ov: &CaseAiOverview) -> String {
     if nothing_new(ov) {
         "Refresh (nothing new)".to_string()
@@ -587,6 +690,7 @@ pub fn status_pill(action: &ActionView) -> AnyView {
     let kind = match status {
         ActionStatus::Approved | ActionStatus::Completed => Some(Icon::Check),
         ActionStatus::Declined => Some(Icon::Cross),
+        ActionStatus::Deferred => Some(Icon::Pause),
         _ => None,
     };
     pill(status.label(), status.tone(), kind)
@@ -635,6 +739,7 @@ pub struct AiOverview {
     pub previous_plan: RwSignal<Option<PlanView>>,
     pub starting: RwSignal<bool>,
     pub start_error: RwSignal<String>,
+    pub focus_status: RwSignal<Option<&'static str>>,
     generation: RwSignal<u32>,
 }
 
@@ -647,9 +752,17 @@ impl AiOverview {
             previous_plan: RwSignal::new(None),
             starting: RwSignal::new(false),
             start_error: RwSignal::new(String::new()),
+            focus_status: RwSignal::new(None),
             generation: RwSignal::new(0),
         };
         this.reload();
+        Effect::new(move |_| {
+            this.data.track();
+            if let Some(id) = this.focus_status.get_untracked() {
+                this.focus_status.set(None);
+                request_animation_frame(move || focus_by_id(id));
+            }
+        });
 
         let generating = Memo::new(move |_| this.data.with(|d| d.as_ref().is_some_and(is_generating)));
         let handle = StoredValue::new(None::<IntervalHandle>);
@@ -791,7 +904,15 @@ pub fn AiNeedsYouItem(ai: AiOverview) -> impl IntoView {
             };
             view! {
                 <li class="py-3">
-                    <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#8fc1ea] bg-[#f4f9fe] px-4 py-3.5">
+                    <a
+                        href="#ai-plan"
+                        class="flex min-h-12 items-center gap-3 rounded-2xl border border-[#8fc1ea] bg-[#f4f9fe] px-4 py-3 font-semibold text-slate-200 no-underline hover:bg-info-25 sm:hidden"
+                    >
+                        <span aria-hidden="true" class="inline-flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full bg-info-600 text-[10.5px] font-bold text-white">"AI"</span>
+                        <span class="min-w-0 flex-1">{title.clone()}</span>
+                        {icon(Icon::ChevronRight, "h-5 w-5 flex-none text-info-600")}
+                    </a>
+                    <div class="hidden flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#8fc1ea] bg-[#f4f9fe] px-4 py-3.5 sm:flex">
                         <div class="min-w-0">
                             <AiBadge label="Proposed" />
                             <p class="mt-1.5 font-semibold">{title}</p>
