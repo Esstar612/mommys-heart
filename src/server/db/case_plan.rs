@@ -281,7 +281,7 @@ pub async fn log_attempt(
         audit::Entity::Case,
         case_id,
         actor,
-        &format!("task: {title}"),
+        &format!("task: {}", title.audit_label()),
         "",
         &format!("attempt: {}, next try {next_try}", result.label()),
         Visibility::VolunteerOnly,
@@ -321,7 +321,7 @@ pub async fn record_outcome(
         audit::Entity::Case,
         case_id,
         actor,
-        &format!("task: {title}"),
+        &format!("task: {}", title.audit_label()),
         "Active",
         outcome.label(),
         Visibility::VolunteerOnly,
@@ -330,12 +330,28 @@ pub async fn record_outcome(
     tx.commit().await
 }
 
+#[derive(sqlx::FromRow)]
+struct OpenTask {
+    title: String,
+    source_kind: String,
+}
+
+impl OpenTask {
+    fn audit_label(&self) -> &str {
+        if self.source_kind == PlanSource::Note.slug() {
+            "a task from a case note"
+        } else {
+            &self.title
+        }
+    }
+}
+
 async fn lock_open_task(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     task_id: &str,
-) -> Result<String, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT a.title
+) -> Result<OpenTask, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT a.title, a.source_kind
          FROM case_tasks t JOIN case_plan_actions a ON a.id = t.action_id
          WHERE t.id = $1 AND t.outcome = '' FOR UPDATE OF t",
     )
