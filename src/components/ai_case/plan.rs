@@ -454,8 +454,8 @@ fn plan_card(
     } else if out_of_date && shown.is_some() {
         let since = shown.as_ref().map(|p| month_day(&p.finished_at)).unwrap_or_default();
         let message = format!(
-            "This plan doesn't include {} added since {since}: {}.",
-            super::plural(ov.newer_info.count, "record", "records"),
+            "This plan doesn't include {} made since {since}: {}.",
+            super::plural(ov.newer_info.count, "update", "updates"),
             newer_breakdown(&ov.newer_info)
         );
         Some(
