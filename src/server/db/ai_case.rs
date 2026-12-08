@@ -1173,7 +1173,7 @@ pub async fn newer_info(case_id: &str, since: DateTime<Utc>) -> Result<NewerInfo
              (SELECT count(*) FROM legal_memo_versions v JOIN legal_memos m ON m.id = v.memo_id
               WHERE m.case_id = $1 AND v.event = 'approved' AND v.created_at > $2),
              (SELECT count(*) FROM case_tasks t JOIN case_plan_actions a ON a.id = t.action_id
-              WHERE a.case_id = $1 AND t.created_at > $2)
+              WHERE a.case_id = $1 AND a.source_kind <> 'ai_plan' AND t.created_at > $2)
            + (SELECT count(*) FROM audit_log
               WHERE entity_type = 'case' AND entity_id = $1 AND field LIKE 'task: %'
                 AND created_at > $2),

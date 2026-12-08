@@ -167,7 +167,8 @@ pub async fn latest_task_or_detail_change(
     sqlx::query_scalar(
         "SELECT greatest(
              (SELECT max(t.created_at) FROM case_tasks t
-              JOIN case_plan_actions a ON a.id = t.action_id WHERE a.case_id = $1),
+              JOIN case_plan_actions a ON a.id = t.action_id
+              WHERE a.case_id = $1 AND a.source_kind <> 'ai_plan'),
              (SELECT max(created_at) FROM audit_log
               WHERE entity_type = 'case' AND entity_id = $1
                 AND (field LIKE 'task: %'
