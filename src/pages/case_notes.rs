@@ -2336,7 +2336,10 @@ fn when_label(draft: &CaseNoteDraftInput, total_minutes: Option<i32>) -> String 
     } else {
         format!("{day}, {}", clock_label(&format!("{} {}", draft.activity_date, draft.start_time)))
     };
-    if let Some(minutes) = total_minutes.or(draft.total_minutes) {
+    if let Some(minutes) = total_minutes
+        .or(draft.total_minutes)
+        .filter(|minutes| (1..=MAX_DURATION_MINUTES).contains(minutes))
+    {
         out.push_str(&format!(" · {minutes} min"));
     }
     out
