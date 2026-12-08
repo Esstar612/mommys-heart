@@ -160,7 +160,12 @@ pub async fn replace(
         .map(|p| CaseProperty { visibility, ..p })
         .collect();
 
-    let existing = get_at(case_id, visibility).await?;
+    let mut tx = pool().begin().await?;
+    sqlx::query("SELECT id FROM cases WHERE id = $1 FOR UPDATE")
+        .bind(case_id)
+        .execute(&mut *tx)
+        .await?;
+    let existing = get_at(&mut *tx, case_id, visibility).await?;
     let mut replacement = cleaned;
     replacement.extend(
         existing
@@ -170,7 +175,6 @@ pub async fn replace(
     );
     let changed = existing != replacement;
 
-    let mut tx = pool().begin().await?;
     sqlx::query("DELETE FROM case_properties WHERE case_id = $1 AND visibility = $2")
         .bind(case_id)
         .bind(visibility.slug())
@@ -198,14 +202,18 @@ pub async fn replace(
 }
 
 /// The properties a case holds at one visibility, in display order.
-async fn get_at(case_id: &str, visibility: Visibility) -> Result<Vec<CaseProperty>, sqlx::Error> {
+async fn get_at<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    case_id: &str,
+    visibility: Visibility,
+) -> Result<Vec<CaseProperty>, sqlx::Error> {
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT key, value, section FROM case_properties
          WHERE case_id = $1 AND visibility = $2 ORDER BY ord ASC",
     )
     .bind(case_id)
     .bind(visibility.slug())
-    .fetch_all(pool())
+    .fetch_all(executor)
     .await?;
 
     Ok(rows
@@ -347,48 +355,42 @@ pub async fn fill_blank_in(
         if value.is_empty() {
             continue;
         }
-        let existing: Option<String> = sqlx::query_scalar(
-            "SELECT value FROM case_properties
+        let updated = sqlx::query(
+            "UPDATE case_properties SET value = $5
              WHERE case_id = $1 AND visibility = $2 AND section = $3 AND key = $4
-             ORDER BY ord LIMIT 1",
+               AND btrim(value) = ''
+               AND ord = (SELECT MIN(ord) FROM case_properties
+                          WHERE case_id = $1 AND visibility = $2 AND section = $3 AND key = $4)",
         )
         .bind(case_id)
         .bind(visibility.slug())
         .bind(section)
         .bind(key)
-        .fetch_optional(&mut **tx)
-        .await?;
-        match existing {
-            Some(current) if !current.trim().is_empty() => continue,
-            Some(_) => {
-                sqlx::query(
-                    "UPDATE case_properties SET value = $5
-                     WHERE case_id = $1 AND visibility = $2 AND section = $3 AND key = $4",
-                )
-                .bind(case_id)
-                .bind(visibility.slug())
-                .bind(section)
-                .bind(key)
-                .bind(value)
-                .execute(&mut **tx)
-                .await?;
-            }
-            None => {
-                sqlx::query(
-                    "INSERT INTO case_properties (case_id, ord, key, value, section, visibility)
-                     SELECT $1, COALESCE(MAX(ord) + 1, 0), $3, $4, $5, $2
-                     FROM case_properties WHERE case_id = $1 AND visibility = $2",
-                )
-                .bind(case_id)
-                .bind(visibility.slug())
-                .bind(key)
-                .bind(value)
-                .bind(section)
-                .execute(&mut **tx)
-                .await?;
-            }
+        .bind(value)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        let inserted = if updated == 0 {
+            sqlx::query(
+                "INSERT INTO case_properties (case_id, ord, key, value, section, visibility)
+                 SELECT $1, COALESCE(MAX(ord) + 1, 0), $3, $4, $5, $2
+                 FROM case_properties WHERE case_id = $1 AND visibility = $2
+                 HAVING NOT bool_or(section = $5 AND key = $3) OR COUNT(*) = 0",
+            )
+            .bind(case_id)
+            .bind(visibility.slug())
+            .bind(key)
+            .bind(value)
+            .bind(section)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected()
+        } else {
+            0
+        };
+        if updated == 1 || inserted == 1 {
+            filled.push((key.to_string(), value.to_string()));
         }
-        filled.push((key.to_string(), value.to_string()));
     }
     Ok(filled)
 }
