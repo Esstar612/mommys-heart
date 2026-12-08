@@ -6,7 +6,7 @@ use leptos_router::components::A;
 use leptos_router::hooks::{use_navigate, use_params_map};
 
 use crate::components::design::{
-    icon, Icon, BTN, BTN_PRIMARY, BTN_SM, CARD, CARD_HEAD, ERRMSG, FIELD, HINT, INPUT, LBL, LINK,
+    icon, Icon, StatusPill, Tone, BTN, BTN_PRIMARY, BTN_SM, CARD, CARD_HEAD, ERRMSG, FIELD, HINT, INPUT, LBL, LINK,
     MUTED, SAVED, SERIF_H1, SERIF_H2,
 };
 use crate::components::guard::require_login;
@@ -1941,13 +1941,219 @@ fn CaseNoteEditor(
     }
 }
 
+fn method_pill(method: CaseNoteInteractionType) -> &'static str {
+    CONTACT_METHODS
+        .iter()
+        .find(|(value, _)| *value == method)
+        .map(|(_, label)| *label)
+        .unwrap_or_else(|| method.label())
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+fn sentence_list(labels: Vec<&str>) -> String {
+    let joined = labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| if i == 0 { label.to_string() } else { label.to_lowercase() })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if joined.is_empty() {
+        "Not recorded".to_string()
+    } else {
+        joined
+    }
+}
+
+fn when_label(draft: &CaseNoteDraftInput, total_minutes: Option<i32>) -> String {
+    let day = match date_parts(&draft.activity_date) {
+        Some((month, day, _)) => format!("{month} {day}"),
+        None => "Date not recorded".to_string(),
+    };
+    let mut out = if draft.start_time.is_empty() {
+        day
+    } else {
+        format!("{day}, {}", clock_label(&format!("{} {}", draft.activity_date, draft.start_time)))
+    };
+    if let Some(minutes) = total_minutes.or(draft.total_minutes) {
+        out.push_str(&format!(" · {minutes} min"));
+    }
+    out
+}
+
+fn narrative_view(text: &str) -> AnyView {
+    let mut blocks: Vec<(Option<String>, Vec<String>)> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if NARRATIVE_PROMPTS.contains(&trimmed) {
+            blocks.push((Some(trimmed.to_string()), Vec::new()));
+        } else if trimmed.is_empty() {
+            if blocks.last().is_some_and(|(_, lines)| !lines.is_empty()) {
+                blocks.push((None, Vec::new()));
+            }
+        } else if let Some((_, lines)) = blocks.last_mut() {
+            lines.push(trimmed.to_string());
+        } else {
+            blocks.push((None, vec![trimmed.to_string()]));
+        }
+    }
+    blocks
+        .into_iter()
+        .filter(|(heading, lines)| heading.is_some() || !lines.is_empty())
+        .map(|(heading, lines)| {
+            let answer = if lines.is_empty() && heading.is_some() {
+                "Not answered.".to_string()
+            } else {
+                lines.join(" ")
+            };
+            view! {
+                <p class="whitespace-pre-wrap">
+                    {heading.map(|h| view! { <strong>{h}</strong>" " })}
+                    {answer}
+                </p>
+            }
+        })
+        .collect_view()
+        .into_any()
+}
+
+#[component]
+fn NoteSummary(detail: CaseNoteDetail, #[prop(into)] client_name: String) -> impl IntoView {
+    let draft = detail.draft.clone();
+    let heading = note_title(&draft, &client_name)
+        .map(|title| capitalized(&title))
+        .unwrap_or_else(|| "Case note".to_string());
+    let method_status = match (draft.primary_interaction, draft.contact_status) {
+        (Some(method), Some(status)) => format!("{} · {}", method_pill(method), status.label()),
+        (Some(method), None) => method_pill(method).to_string(),
+        (None, Some(status)) => status.label().to_string(),
+        (None, None) => "Not recorded".to_string(),
+    };
+    let participants = sentence_list(draft.participants.iter().map(|p| p.label()).collect());
+    let purposes = sentence_list(draft.service_areas.iter().map(|a| a.label()).collect());
+    let pill = match detail.state {
+        CaseNoteState::Finalized => view! { <StatusPill label="Finalized" tone=Tone::Green icon_kind=Icon::Check /> }.into_any(),
+        other => view! { <StatusPill label=other.label() tone=Tone::Sand /> }.into_any(),
+    };
+    let late = (!draft.delayed_entry_reason.is_empty()).then(|| draft.delayed_entry_reason.clone());
+    let follow_ups = draft.follow_ups.clone();
+    let has_follow_ups = !follow_ups.is_empty();
+    view! {
+        <section class=format!("{CARD} px-[22px] pt-[18px] pb-[22px]") aria-labelledby="s-note">
+            <div class=CARD_HEAD>
+                <h2 id="s-note" class=SERIF_H2>{heading}</h2>
+                {pill}
+            </div>
+            <dl class="mt-3.5 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-x-[18px] gap-y-2.5 text-[14.5px]">
+                <div><dt class=format!("text-[13.5px] {MUTED}")>"When"</dt><dd class="font-semibold">{when_label(&draft, detail.total_minutes)}</dd></div>
+                <div><dt class=format!("text-[13.5px] {MUTED}")>"Method and status"</dt><dd class="font-semibold">{method_status}</dd></div>
+                <div><dt class=format!("text-[13.5px] {MUTED}")>"Who took part"</dt><dd class="font-semibold">{participants}</dd></div>
+                <div><dt class=format!("text-[13.5px] {MUTED}")>"Purpose"</dt><dd class="font-semibold">{purposes}</dd></div>
+            </dl>
+            {late.map(|reason| view! {
+                <p class=format!("mt-3 text-[13.5px] {MUTED}")>"Written late because: " {reason}</p>
+            })}
+            <div class="mt-3.5 flex flex-col gap-2.5 border-t border-sand-300 pt-3.5">
+                {narrative_view(&draft.narrative)}
+            </div>
+            <Show when=move || has_follow_ups>
+                <div class="mt-3.5 border-t border-sand-300 pt-3.5">
+                    <h3 class="text-[15px] font-bold">"Follow-up"</h3>
+                    <ul class="mt-1 flex flex-col gap-1 text-[14.5px]">
+                        {follow_ups.iter().map(|f| view! {
+                            <li>
+                                <span class="font-semibold">{f.title.clone()}</span>
+                                <span class=MUTED>{format!(" · {} · due {}", f.assignee_name, short_stamp(&f.due_on))}</span>
+                            </li>
+                        }).collect_view()}
+                    </ul>
+                </div>
+            </Show>
+            <p class=format!("mt-3.5 text-[13.5px] {MUTED}")>
+                {format!("By {} · Entered {}. To correct it, add an addendum.", detail.author, long_date(&detail.created_at))}
+            </p>
+        </section>
+    }
+}
+
+#[component]
+fn NoteConfirmation(detail: CaseNoteDetail, context: CaseNoteContext) -> impl IntoView {
+    let case_href = format!("/cases?case={}", detail.case_id);
+    let new_href = format!("/cases/{}/notes/new", detail.case_id);
+    let saved_at = clock_label(&detail.finalized_at);
+    let tasks = detail
+        .draft
+        .follow_ups
+        .iter()
+        .filter(|f| !f.case_plan_action_id.is_empty())
+        .cloned()
+        .collect::<Vec<_>>();
+    let task_cards = tasks
+        .into_iter()
+        .map(|task| {
+            let plan_href = case_href.clone();
+            view! {
+                <section class=format!("{CARD} border-peach-200 px-[22px] pt-[18px] pb-5") aria-label="Task added to the Approved case plan">
+                    <div class=CARD_HEAD>
+                        <h2 class=SERIF_H2>"Task added to the Approved case plan"</h2>
+                        <StatusPill label="Created" tone=Tone::Green icon_kind=Icon::Check />
+                    </div>
+                    <div class="mt-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
+                        <div>
+                            <p class="font-bold">{task.title.clone()}</p>
+                            <p class=format!("text-[13.5px] {MUTED}")>
+                                {format!("Assigned to {} · Due {} · From this note", task.assignee_name, short_stamp(&task.due_on))}
+                            </p>
+                        </div>
+                        <a class=BTN_SM href=plan_href>"View in case plan"</a>
+                    </div>
+                </section>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="mx-auto flex max-w-[980px] flex-col gap-[18px]">
+            <A href=case_href.clone() attr:class="inline-flex min-h-8 items-center gap-1.5 text-[13.5px] font-semibold text-slate-400 no-underline hover:text-slate-200">
+                {icon(Icon::ArrowLeft, "h-4 w-4 flex-none")}
+                {context.case_name.clone()}
+            </A>
+            <div role="status" class="flex items-start gap-3.5 rounded-card border border-ok-200 bg-ok-25 px-[22px] py-5">
+                <span class="inline-flex h-11 w-11 flex-none items-center justify-center rounded-full bg-ok-700 text-white">
+                    {icon(Icon::Check, "h-4 w-4 flex-none")}
+                </span>
+                <div class="min-w-0 flex-1">
+                    <h1 class="font-serif text-[26px] font-semibold text-slate-200">"Case note finalized"</h1>
+                    <p class="mt-0.5">{format!("Saved to Case notes at {saved_at}. Volunteers on this case can see it now.")}</p>
+                </div>
+            </div>
+            {task_cards}
+            <NoteSummary detail=detail.clone() client_name=context.client_name.clone() />
+            <div class="flex flex-wrap gap-2">
+                <A href=case_href attr:class=BTN_PRIMARY>"Back to Overview"</A>
+                <a class=BTN href=new_href rel="external">
+                    {icon(Icon::Plus, "h-4 w-4 flex-none")}
+                    "Add another note"
+                </a>
+            </div>
+        </div>
+    }
+}
+
 #[component]
 fn CaseNoteRecord(
     note: RwSignal<Option<CaseNoteDetail>>,
     can_add: bool,
     reload: RwSignal<u32>,
+    #[prop(into)] client_name: String,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
+    let client_name = StoredValue::new(client_name);
     let busy = RwSignal::new(false);
     let message = RwSignal::new(None::<String>);
     let addendum_errors = RwSignal::new(Vec::<CaseNoteValidationError>::new());
@@ -2059,7 +2265,7 @@ fn CaseNoteRecord(
             view! {
                 <div class="space-y-4">
                     <p class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-300">"Read-only administrative inspection; the author remains the only editor."</p>
-                    <NoteContent detail=detail.clone() />
+                    <NoteContent detail=detail.clone() client_name=client_name.get_value() />
                 </div>
             }
             .into_any()
@@ -2091,7 +2297,7 @@ fn CaseNoteRecord(
                         }
                         .into_any()
                     } else {
-                        view! { <NoteContent detail=detail.clone() /> }.into_any()
+                        view! { <NoteContent detail=detail.clone() client_name=client_name.get_value() /> }.into_any()
                     }}
                     <FiledRecordPanel note_id=detail.id.clone() case_id=detail.case_id.clone() can_file=can_add />
                     <section class=PANEL_CLASS>
@@ -2127,8 +2333,13 @@ fn CaseNoteRecord(
 }
 
 #[component]
-fn NoteContent(detail: CaseNoteDetail) -> impl IntoView {
-    view! { <StructuredNoteReadOnly draft=detail.draft.clone() total_minutes=detail.total_minutes /> }
+fn NoteContent(detail: CaseNoteDetail, client_name: String) -> impl IntoView {
+    if detail.form_version >= 2 {
+        view! { <NoteSummary detail=detail client_name=client_name /> }.into_any()
+    } else {
+        view! { <StructuredNoteReadOnly draft=detail.draft.clone() total_minutes=detail.total_minutes /> }
+            .into_any()
+    }
 }
 
 #[component]
@@ -2206,11 +2417,16 @@ pub fn CaseNotePage() -> impl IntoView {
         }
         .into_any(),
         Phase::Record => view! {
-            <CaseNoteRecord note=note can_add=can_add.get_untracked() reload=reload />
+            <CaseNoteRecord
+                note=note
+                can_add=can_add.get_untracked()
+                reload=reload
+                client_name=context.get_untracked().client_name
+            />
         }
         .into_any(),
         Phase::Confirmed(detail) => view! {
-            <CaseNoteRecord note=RwSignal::new(Some(detail)) can_add=can_add.get_untracked() reload=reload />
+            <NoteConfirmation detail=detail context=context.get_untracked() />
         }
         .into_any(),
     };
