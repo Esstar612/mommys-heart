@@ -12,7 +12,8 @@ use crate::components::design::{icon, Icon, Tone, VolunteersOnlyBadge};
 use crate::helpers::format::date_parts;
 use crate::server_fns::ai_case::{
     ai_generation_status, ai_overview, plan_history, start_ai_generation, ActionDecision,
-    ActionView, AiRunStatus, CaseAiOverview, NewerInfo, PlanView, SourceRecordView, SummaryView,
+    ActionView, AiRunStatus, CaseAiOverview, DecisionView, NewerInfo, PlanView, SourceRecordView,
+    SummaryView,
 };
 use crate::server_fns::err_text;
 
@@ -117,6 +118,18 @@ pub fn newer_fact(newer: &NewerInfo) -> String {
         "None waiting".to_string()
     } else {
         format!("{} waiting", plural(newer.count, "record", "records"))
+    }
+}
+
+pub fn previous_decision_note(decision: &DecisionView, version: Option<i32>) -> String {
+    let when = match version {
+        Some(v) => format!("in version {v}"),
+        None => month_day(&decision.decided_at),
+    };
+    if decision.reason.is_empty() {
+        format!("{} {when}", decision.decision.label())
+    } else {
+        format!("{} {when}: {}", decision.decision.label(), decision.reason)
     }
 }
 
