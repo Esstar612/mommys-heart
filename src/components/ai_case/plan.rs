@@ -310,7 +310,7 @@ fn action_row(
                     </span>
                     {responds.map(|text| view! { <span class="mt-0.5 hidden text-[13.5px] text-slate-500 sm:block">{text}</span> })}
                     {for_line.map(|text| view! { <span class="mt-0.5 block text-[13.5px] text-slate-500 sm:hidden">{text}</span> })}
-                    <span class=move || if expanded.get() { "block text-[13.5px] text-slate-500 hidden" } else { "block text-[13.5px] text-slate-500 sm:hidden" }>{compact}</span>
+                    <span class=move || if expanded.get() { "hidden" } else { "block text-[13.5px] text-slate-500 sm:hidden" }>{compact}</span>
                     <span class=move || if expanded.get() { "mt-2 flex flex-wrap gap-1.5" } else { "mt-2 hidden flex-wrap gap-1.5 sm:flex" }>{pills}</span>
                     {(!step.is_empty()).then(|| view! {
                         <span class=move || if expanded.get() { "mt-2 block text-[14.5px] text-slate-300" } else { "hidden" }>{step}</span>
