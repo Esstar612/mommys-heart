@@ -879,11 +879,14 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
     });
 
     let focus_summary = move || {
-        request_animation_frame(move || {
-            if let Some(summary) = summary_ref.get_untracked() {
-                let _ = summary.focus();
-            }
-        });
+        set_timeout(
+            move || {
+                if let Some(summary) = summary_ref.get_untracked() {
+                    let _ = summary.focus();
+                }
+            },
+            std::time::Duration::ZERO,
+        );
     };
 
     let submit = {
@@ -1016,7 +1019,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                                         if field.is_minor() {
                                                             minor_open.set(true);
                                                         }
-                                                        request_animation_frame(move || focus_element(id));
+                                                        set_timeout(move || focus_element(id), std::time::Duration::ZERO);
                                                     }
                                                 >
                                                     {error.summary}
