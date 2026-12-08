@@ -145,6 +145,39 @@ pub async fn person_names(
     })
 }
 
+pub async fn record_counts(
+    conn: &mut PgConnection,
+    case_id: &str,
+) -> Result<(i64, Option<DateTime<Utc>>), sqlx::Error> {
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM case_notes
+                 WHERE case_id = $1 AND state IN ('finalized', 'legacy'))
+              + (SELECT count(DISTINCT v.memo_id) FROM legal_memo_versions v
+                 JOIN legal_memos m ON m.id = v.memo_id
+                 WHERE m.case_id = $1 AND v.event = 'approved')
+              + (SELECT count(*) FROM case_plan_actions WHERE case_id = $1)
+              + (SELECT count(*) FROM case_contacts WHERE case_id = $1),
+                greatest(
+                    (SELECT max(CASE
+                                WHEN state = 'finalized' THEN COALESCE(finalized_at_utc, created_at_utc)
+                                WHEN created_at ~ '^\\d{4}-\\d{2}-\\d{2}'
+                                    THEN to_timestamp(left(created_at, 10), 'YYYY-MM-DD')
+                                ELSE created_at_utc
+                            END)
+                     FROM case_notes WHERE case_id = $1 AND state IN ('finalized', 'legacy')),
+                    (SELECT max(signed_at_utc) FROM case_note_addenda WHERE case_id = $1),
+                    (SELECT max(created_at) FROM case_contacts WHERE case_id = $1),
+                    (SELECT max(created_at) FROM audit_log
+                     WHERE entity_type = 'case' AND entity_id = $1 AND field = 'status'),
+                    (SELECT max(v.created_at) FROM legal_memo_versions v
+                     JOIN legal_memos m ON m.id = v.memo_id
+                     WHERE m.case_id = $1 AND v.event = 'approved'))",
+    )
+    .bind(case_id)
+    .fetch_one(&mut *conn)
+    .await
+}
+
 pub async fn plan_actions(
     conn: &mut PgConnection,
     case_id: &str,

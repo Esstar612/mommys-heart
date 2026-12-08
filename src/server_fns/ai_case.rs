@@ -428,7 +428,8 @@ pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnErro
         Some(p) if p.status == AiRunStatus::Ready => Some(p.clone()),
         _ => ai_case::latest_ready_plan(&case_id).await.map_err(db_error)?,
     };
-    let gathered = inputs::gather(&case_id).await.map_err(db_error)?;
+    let (records_available, records_through) =
+        inputs::availability(&case_id).await.map_err(db_error)?;
     let newer_info = match ai_case::newer_info_since(&case_id).await.map_err(db_error)? {
         Some(since) => ai_case::newer_info(&case_id, since)
             .await
@@ -440,11 +441,8 @@ pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnErro
         summary_shown: summary_shown.map(|v| restrict_summary(v, evidence)),
         plan: plan.map(|v| restrict_plan(v, evidence)),
         plan_shown: plan_shown.map(|v| restrict_plan(v, evidence)),
-        records_available: (gathered.records.len()
-            + gathered.omitted_notes
-            + gathered.omitted_other) as i64,
-        records_available_through: gathered
-            .records_through
+        records_available,
+        records_available_through: records_through
             .map(crate::server::db::local_stamp)
             .unwrap_or_default(),
         newer_info,

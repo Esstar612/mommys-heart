@@ -203,6 +203,20 @@ pub async fn next_court_date(case_id: &str) -> Result<String, sqlx::Error> {
         .unwrap_or_default())
 }
 
+pub async fn availability(case_id: &str) -> Result<(i64, Option<DateTime<Utc>>), sqlx::Error> {
+    let mut conn = pool().acquire().await?;
+    let (counted, latest) = ai_inputs::record_counts(&mut conn, case_id).await?;
+    let properties = ai_inputs::properties(&mut conn, case_id).await?;
+    let task_or_detail_change = ai_inputs::latest_task_or_detail_change(&mut conn, case_id).await?;
+    let now = Utc::now();
+    let fixed = 2
+        + application_record(case_id, &properties).is_some() as i64
+        + intake_record(case_id, &properties, now).is_some() as i64
+        + legal_matter_record(case_id, &properties).is_some() as i64;
+    let through = latest.into_iter().chain(task_or_detail_change).max().map(|t| t.min(now));
+    Ok((counted + fixed, through))
+}
+
 pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
     let mut tx = pool().begin().await?;
     let started = ai_inputs::begin_snapshot(&mut tx).await?;
