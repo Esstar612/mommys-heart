@@ -1,3 +1,4 @@
+mod action;
 mod history;
 mod sources;
 
@@ -17,6 +18,7 @@ use crate::server_fns::cases::load_case;
 use crate::server_fns::err_text;
 use crate::state::AppState;
 
+pub use action::AiActionPage;
 pub use history::{PlanHistoryPage, SummaryHistoryPage};
 pub use sources::AiSourcesPage;
 
@@ -147,6 +149,9 @@ pub(super) fn AiPageShell(
             <Layout title=title_sv.get_value() hide_heading=true>
                 <div class="flex flex-col gap-6">
                     {move || {
+                        if !state.is_volunteer_or_admin() {
+                            return staff_only(&case_id.get());
+                        }
                         let (href, label) = back_to_case(&case_id.get(), &name.get());
                         let actions = actions.get_value().map(|a| Box::new(move || a.run().into_any()) as Children);
                         view! {
@@ -159,13 +164,24 @@ pub(super) fn AiPageShell(
                                 <p class=format!("{MUTED} mt-1 max-w-[760px]")>{move || intro.get()}</p>
                             </PageHeader>
                         }
+                        .into_any()
                     }}
-                    {move || children.with_value(|c| c())}
+                    {move || state.is_volunteer_or_admin().then(|| children.with_value(|c| c()))}
                 </div>
             </Layout>
         }
         .into_any()
     })
+}
+
+pub(super) fn staff_only(case_id: &str) -> AnyView {
+    let (href, label) = back_to_case(case_id, "");
+    view! {
+        <PageHeader back_href=href back_label=label>
+            <p role="alert" class="font-semibold text-danger-700">"This area is only available to staff accounts."</p>
+        </PageHeader>
+    }
+    .into_any()
 }
 
 pub(super) fn load_state<T: Clone + Send + Sync + 'static>(

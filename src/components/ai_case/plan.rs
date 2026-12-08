@@ -38,6 +38,7 @@ pub enum ChangeKind {
 #[derive(Clone)]
 pub struct PlanChange {
     pub kind: ChangeKind,
+    pub decided: bool,
     pub title: String,
     pub detail: String,
     pub action_id: Option<String>,
@@ -60,11 +61,13 @@ pub fn plan_changes(current: &PlanView, previous: &PlanView) -> Vec<PlanChange> 
             (Some(d), true) if d.carried_forward => {
                 format!("Decision kept: {} {}", d.decision.label(), month_day(&d.decided_at))
             }
-            (_, true) => "Proposed again. Still needs a decision.".to_string(),
-            (_, false) => format!("New in version {}", current.version_no.unwrap_or_default()),
+            (Some(d), _) => format!("Decided in this version: {} {}", d.decision.label(), month_day(&d.decided_at)),
+            (None, true) => "Proposed again. Still needs a decision.".to_string(),
+            (None, false) => format!("New in version {}. Still needs a decision.", current.version_no.unwrap_or_default()),
         };
         changes.push(PlanChange {
             kind: if known { ChangeKind::Carried } else { ChangeKind::New },
+            decided: action.decision.is_some(),
             title: format!("{}. {}", action.ord, action.title),
             detail,
             action_id: Some(action.id.clone()),
@@ -82,6 +85,7 @@ pub fn plan_changes(current: &PlanView, previous: &PlanView) -> Vec<PlanChange> 
         };
         changes.push(PlanChange {
             kind: ChangeKind::Dropped,
+            decided: true,
             title: action.title.clone(),
             detail,
             action_id: None,
@@ -90,8 +94,12 @@ pub fn plan_changes(current: &PlanView, previous: &PlanView) -> Vec<PlanChange> 
     changes
 }
 
-pub fn pending_changes(changes: &[PlanChange]) -> usize {
+pub fn listed_changes(changes: &[PlanChange]) -> usize {
     changes.iter().filter(|c| c.kind != ChangeKind::Carried).count()
+}
+
+pub fn pending_changes(changes: &[PlanChange]) -> usize {
+    changes.iter().filter(|c| c.kind == ChangeKind::New && !c.decided).count()
 }
 
 pub fn decision_tally(plan: &PlanView) -> String {
@@ -240,6 +248,7 @@ fn plan_card(
         _ => Vec::new(),
     };
     let pending = pending_changes(&changes);
+    let listed = listed_changes(&changes);
 
     let total = shown.as_ref().map(|p| p.actions.len()).unwrap_or(0);
     let decided = shown
@@ -321,10 +330,10 @@ fn plan_card(
         let navigate = use_navigate();
         let history = plan_history_href(&case_id);
         let text = plan_text(&p);
-        let changes_label = if pending == 0 {
+        let changes_label = if listed == 0 {
             "Review proposed changes (none)".to_string()
         } else {
-            format!("Review proposed changes ({pending})")
+            format!("Review proposed changes ({listed})")
         };
         let items = vec![
             MenuItem {
@@ -344,7 +353,7 @@ fn plan_card(
             },
             MenuItem {
                 label: changes_label,
-                disabled: pending == 0,
+                disabled: listed == 0,
                 run: Callback::new(move |_| reviewing_changes.set(true)),
             },
         ];
@@ -445,7 +454,7 @@ fn plan_card(
         }
     });
 
-    let changes_panel = (pending > 0 && shown.is_some()).then(|| {
+    let changes_panel = (listed > 0 && shown.is_some()).then(|| {
         let previous_version = ai
             .previous_plan
             .with_untracked(|p| p.as_ref().and_then(|p| p.version_no))
@@ -491,7 +500,7 @@ fn plan_card(
                         on:click=move |_| reviewing_changes.update(|open| *open = !*open)
                     >
                         {icon(Icon::Checklist, "h-4 w-4 flex-none")}
-                        {format!("Review proposed changes ({pending})")}
+                        {format!("Review proposed changes ({listed})")}
                     </button>
                 </p>
                 <div id="ai-plan-changes" class=move || if reviewing_changes.get() { "flex flex-col gap-2" } else { "hidden" }>
