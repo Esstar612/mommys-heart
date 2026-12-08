@@ -788,7 +788,7 @@ fn court_case_filed_in(
                     .collect::<Vec<_>>()
                     .join(", ");
                 if place.is_empty() {
-                    or_not_answered(answer_or_marker(answers, markers, "Court case state and county"))
+                    or_not_answered(answer_or_marker(answers, markers, COURT_CASE_STATE))
                 } else {
                     place
                 }

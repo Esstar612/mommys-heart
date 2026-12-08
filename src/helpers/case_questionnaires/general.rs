@@ -261,17 +261,6 @@ const COURT_CASE: &[Q] = &[
         .when(COURT_CASE_ELSEWHERE)
         .inline()
         .added_because(LEGAL_MATTER_ADDED),
-    Q::new(
-        "Court case state and county",
-        "Court case state and county",
-        Text,
-    )
-    .optional()
-    .when(ShowWhen::All(&[
-        COURT_CASE_ELSEWHERE,
-        ShowWhen::AnyAnswered(&["Court case state and county"]),
-    ]))
-    .added_because(LEGAL_MATTER_ADDED),
 ];
 
 pub const COURT_CASE_STATE: &str = "Court case state";
