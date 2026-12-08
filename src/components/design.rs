@@ -34,6 +34,10 @@ pub enum Icon {
     ArrowLeft,
     ArrowRight,
     Pencil,
+    Info,
+    Clock,
+    Mail,
+    ChevronRight,
 }
 
 pub fn icon(kind: Icon, class: &'static str) -> AnyView {
@@ -46,6 +50,10 @@ pub fn icon(kind: Icon, class: &'static str) -> AnyView {
         Icon::ArrowLeft => view! { <path d="M19 12H5"></path><path d="M11 18l-6-6 6-6"></path> }.into_any(),
         Icon::ArrowRight => view! { <path d="M5 12h14"></path><path d="M13 6l6 6-6 6"></path> }.into_any(),
         Icon::Pencil => view! { <path d="M4 20h4L19 9l-4-4L4 16z"></path><path d="M14 6l4 4"></path> }.into_any(),
+        Icon::Info => view! { <circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 7.5v.01"></path> }.into_any(),
+        Icon::Clock => view! { <circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path> }.into_any(),
+        Icon::Mail => view! { <rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 7l9 6 9-6"></path> }.into_any(),
+        Icon::ChevronRight => view! { <path d="M9 6l6 6-6 6"></path> }.into_any(),
     };
     view! {
         <svg
@@ -71,6 +79,7 @@ pub enum Tone {
     Red,
     Sand,
     Dark,
+    Blue,
 }
 
 impl Tone {
@@ -81,6 +90,7 @@ impl Tone {
             Tone::Red => "bg-danger-100 text-danger-700",
             Tone::Sand => "bg-sand-300 text-slate-400",
             Tone::Dark => "bg-slate-200 text-white",
+            Tone::Blue => "bg-info-50 text-info-700",
         }
     }
 }
