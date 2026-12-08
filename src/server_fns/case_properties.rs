@@ -253,11 +253,15 @@ pub async fn save_questionnaire_draft(
     )
     .await
     .map_err(ServerFnError::new)?;
-    if saved {
-        Ok(())
-    } else {
-        Err(ServerFnError::new(ALREADY_SUBMITTED))
+    if !saved {
+        return Err(ServerFnError::new(ALREADY_SUBMITTED));
     }
+    if questionnaire.slug == GENERAL_QUESTIONNAIRE.slug {
+        if let Err(error) = crate::server::db::case_intakes::touch_unsent(&case_id).await {
+            tracing::error!("intake saved time update failed for {case_id}: {error}");
+        }
+    }
+    Ok(())
 }
 
 #[server(prefix = "/api")]
