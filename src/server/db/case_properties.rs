@@ -100,7 +100,17 @@ pub async fn add_for_new_case(
     extra: impl IntoIterator<Item = CaseProperty>,
 ) -> Result<(), sqlx::Error> {
     let mut starting = for_new_case();
-    starting.extend(extra);
+    for property in extra {
+        let standing = starting.iter_mut().find(|standing| {
+            standing.key == property.key
+                && standing.visibility == property.visibility
+                && standing.value.is_empty()
+        });
+        match standing {
+            Some(standing) => standing.value = property.value,
+            None => starting.push(property),
+        }
+    }
     let mut ordering = Ordering::default();
     for property in &starting {
         insert(tx, case_id, &mut ordering, property).await?;
