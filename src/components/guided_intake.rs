@@ -121,6 +121,7 @@ const CIRCLE_DONE: &str = "bg-ok-700 text-white";
 pub fn GuidedIntakeStart(
     case_id: String,
     case_name: String,
+    case_status: &'static str,
     on_started: Callback<CaseIntake>,
 ) -> impl IntoView {
     let case_sv = StoredValue::new(case_id);
@@ -167,7 +168,7 @@ pub fn GuidedIntakeStart(
                         {case_name.clone()}
                     </a>
                     <h1 class=format!("{SERIF_H1} mt-1")>{move || intake_heading(&client.get())}</h1>
-                    <p class=format!("{MUTED} mt-0.5")>"Not started"</p>
+                    <p class=format!("{MUTED} mt-0.5")>{format!("{case_status} \u{00B7} Not started")}</p>
                 </div>
                 <StatusPill label="Not started" tone=Tone::Sand />
             </div>
@@ -263,7 +264,13 @@ pub fn GuidedIntakeStart(
                         {icon(Icon::ArrowRight, "h-4 w-4 flex-none")}
                     </button>
                     <button type="button" class=BTN disabled aria-describedby="online-soon">
-                        "Send a link instead"
+                        {move || {
+                            let first = client.get().split_whitespace().next().map(str::to_string);
+                            match first {
+                                Some(first) => format!("Send {first} a link instead"),
+                                None => "Send a link instead".to_string(),
+                            }
+                        }}
                     </button>
                 </div>
             </section>
@@ -273,7 +280,7 @@ pub fn GuidedIntakeStart(
                     if name.is_empty() {
                         format!("Case: {case_label}")
                     } else {
-                        format!("Client: {name} \u{00B7} Case: {case_label}")
+                        format!("Client: {name} \u{00B7} Case: {case_label} \u{00B7} Filled in automatically")
                     }
                 }}
             </p>
@@ -338,6 +345,7 @@ fn guided_question(
     storage_key: String,
     label: String,
     question: QuestionnaireQuestion,
+    companion: Option<QuestionnaireQuestion>,
 ) -> AnyView {
     let id = field_id(&storage_key);
     let legend_id = format!("{id}-label");
@@ -361,8 +369,29 @@ fn guided_question(
             error_id: Some(error_id.clone()),
             invalid,
             chips,
+            placeholder: "Choose one",
         },
     );
+    let companion = companion.map(|companion| {
+        let companion_id = field_id(companion.key);
+        let companion_label = format!("{companion_id}-label");
+        let control = answer_control(
+            companion.key.to_string(),
+            companion,
+            guided.answers,
+            ControlAttrs {
+                labelled_by: Some(companion_label.clone()),
+                error_id: None,
+                invalid: Signal::stored(false),
+                chips: false,
+                placeholder: "Choose one",
+            },
+        );
+        view! {
+            <p id=companion_label class=format!("{HINT} mt-2.5")>{companion.label}</p>
+            {control}
+        }
+    });
     let marked = move || guided.markers.with(|marked| marked.get(&key.get_value()).cloned());
     let marker_pending =
         move || guided.pending_markers.with(|pending| pending.contains(&key.get_value()));
@@ -377,9 +406,6 @@ fn guided_question(
         }>
             <legend id=legend_id.clone() class="float-left w-full text-[15px] font-bold text-ink-600">
                 {label}
-                {(!question.required).then(|| view! {
-                    <span class="font-normal text-slate-500">" (optional)"</span>
-                })}
             </legend>
             <div class="clear-left">
                 {question.script.map(|script| view! {
@@ -389,7 +415,7 @@ fn guided_question(
                     </p>
                 })}
                 {question.help.map(|text| view! { <p class=format!("{HINT} mt-1")>{text}</p> })}
-                <div class="mt-2.5">{control}</div>
+                <div class="mt-2.5">{control}{companion}</div>
                 {(question.key == SUPPORT_NEEDED_KEY).then(|| view! {
                     <Show when=move || guided.answers.with(supervised_visitation_conflict)>
                         <p class="mt-2.5 flex items-start gap-2 rounded-xl border-2 border-danger-600 bg-danger-50 px-3.5 py-2.5 text-[14px] font-semibold text-danger-700" role="note">
@@ -405,8 +431,9 @@ fn guided_question(
                     </p>
                 </Show>
                 {(!question.deeper.is_empty()).then(|| view! {
-                    <details class="mt-3 rounded-xl border border-dashed border-slate-700 bg-sand-50 px-3.5 py-3">
-                        <summary class="cursor-pointer text-[13.5px] font-bold text-primary-700">
+                    <details open class="mt-3 rounded-xl border border-dashed border-slate-700 bg-sand-50 px-3.5 py-3">
+                        <summary class="flex cursor-pointer items-center gap-1.5 text-[13.5px] font-bold text-primary-700">
+                            {icon(Icon::Info, "h-4 w-4 flex-none")}
                             "Ask deeper (optional)"
                         </summary>
                         <ul class="mt-1.5 flex list-disc flex-col gap-1 pl-5 text-[13.5px]">
@@ -451,12 +478,17 @@ fn guided_question(
     .into_any()
 }
 
-fn shown_question(guided: Guided, question: QuestionnaireQuestion) -> AnyView {
+fn shown_question(
+    guided: Guided,
+    question: QuestionnaireQuestion,
+    companion: Option<QuestionnaireQuestion>,
+) -> AnyView {
     let rendered = guided_question(
         guided,
         question.key.to_string(),
         question.label.to_string(),
         question,
+        companion,
     );
     let class = move || {
         if guided.answers.with(|answers| question.show_when.holds(answers)) {
@@ -474,7 +506,10 @@ fn block_view(guided: Guided, block: QuestionnaireBlock) -> AnyView {
     let mut index = 0;
     while index < questions.len() {
         let Some(reason) = questions[index].added_because else {
-            rendered.push(shown_question(guided, questions[index]));
+            if !questions[index].inline {
+                let companion = questions.get(index + 1).copied().filter(|next| next.inline);
+                rendered.push(shown_question(guided, questions[index], companion));
+            }
             index += 1;
             continue;
         };
@@ -500,7 +535,7 @@ fn block_view(guided: Guided, block: QuestionnaireBlock) -> AnyView {
                         {icon(Icon::ArrowRight, "h-4 w-4 flex-none")}
                         {reason}
                     </p>
-                    {group.iter().map(|question| shown_question(guided, *question)).collect_view()}
+                    {group.iter().map(|question| shown_question(guided, *question, None)).collect_view()}
                 </div>
             }
             .into_any(),
@@ -531,6 +566,7 @@ fn block_view(guided: Guided, block: QuestionnaireBlock) -> AnyView {
                                     repeat.field_key(index, &field),
                                     repeat.field_label(index, &field),
                                     field,
+                                    None,
                                 );
                                 let class = move || {
                                     if guided.answers.with(|answers| field.show_when.holds(answers)) {
@@ -720,13 +756,23 @@ fn review_view(ctx: ReviewContext) -> AnyView {
             markers.with(|markers| {
                 let name = client_name(answers);
                 let phone = answer_or_marker(answers, markers, "Phone");
-                let contact = answers.get("Safe contact methods").map(|value| value.trim().to_string()).unwrap_or_default();
+                let contact = answers
+                    .get("Safe contact methods")
+                    .map(|value| {
+                        value
+                            .split(american_separator())
+                            .map(|part| part.trim().to_lowercase())
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" or ")
+                    })
+                    .unwrap_or_default();
                 let client_detail = [
                     phone,
                     if contact.is_empty() {
                         String::new()
                     } else {
-                        format!("safe to contact by {}", contact.to_lowercase())
+                        format!("prefers {contact}")
                     },
                 ]
                 .into_iter()
@@ -1104,8 +1150,23 @@ pub fn GuidedIntake(
             )
         }
     };
-    let progress = move || u32::from(step.get() - 1) * 100 / u32::from(REVIEW_STEP);
+    let progress = move || u32::from(step.get() - 1) * 100 / u32::from(REVIEW_STEP - 1);
     let case_href = CaseTab::Overview.href(&case_sv.get_value());
+    let case_href_header = case_href.clone();
+    let on_review = move || step.get() == REVIEW_STEP;
+    let status_text = move || {
+        let label = saved_label.get();
+        if !on_review() {
+            return label;
+        }
+        if let Some(time) = label.strip_prefix("Saved ") {
+            format!("All answers saved {time}")
+        } else if label.is_empty() && !draft.dirty.get() {
+            "All answers saved".to_string()
+        } else {
+            label
+        }
+    };
 
     let nav = (1..=REVIEW_STEP)
         .map(|n| {
@@ -1143,7 +1204,7 @@ pub fn GuidedIntake(
                                 }
                             }>{step_title(n)}</span>
                             <Show when=move || fix_count() != 0>
-                                <span class="block text-[12.5px] font-semibold text-danger-700">
+                                <span class=HINT>
                                     {move || format!("{} to fix", fix_count())}
                                 </span>
                             </Show>
@@ -1218,23 +1279,28 @@ pub fn GuidedIntake(
                     <p class=format!("{MUTED} mt-0.5")>{subline}</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2.5">
-                    <span class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-info-50 px-[11px] py-[3px] text-[13px] font-semibold leading-5 text-info-700">
-                        "On a call with the client"
-                    </span>
-                    <span role="status" class=move || if saved_label.get().starts_with("Saved") { SAVED } else { HINT }>
-                        <Show when=move || saved_label.get().starts_with("Saved")>
+                    <Show when=move || !on_review()>
+                        <span class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-info-50 px-[11px] py-[3px] text-[13px] font-semibold leading-5 text-info-700">
+                            {icon(Icon::Info, "h-4 w-4 flex-none")}
+                            "On a call with the client"
+                        </span>
+                    </Show>
+                    <span role="status" class=move || if status_text().starts_with("Saving") || status_text().starts_with("Not saved") { HINT } else { SAVED }>
+                        <Show when=move || !status_text().is_empty() && !status_text().starts_with("Saving") && !status_text().starts_with("Not saved")>
                             {icon(Icon::Check, "h-4 w-4 flex-none")}
                         </Show>
-                        {move || saved_label.get()}
+                        {status_text}
                     </span>
-                    <a class=BTN href=case_href.clone()>"Save and finish later"</a>
+                    <Show when=move || !on_review()>
+                        <a class=BTN href=case_href_header.clone()>"Save and finish later"</a>
+                    </Show>
                 </div>
             </div>
             <Show when=move || !marker_error.get().is_empty()>
                 <p class=ERRMSG role="alert">{move || marker_error.get()}</p>
             </Show>
             <div
-                class="h-2 overflow-hidden rounded-full bg-slate-800"
+                class=move || if on_review() { "hidden" } else { "h-2 overflow-hidden rounded-full bg-slate-800" }
                 role="progressbar"
                 aria-label="Intake progress"
                 aria-valuemin="0"
@@ -1243,11 +1309,20 @@ pub fn GuidedIntake(
             >
                 <div class="h-full bg-primary-600" style=move || format!("width: {}%", progress())></div>
             </div>
-            <div class="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[270px_minmax(0,1fr)]">
-                <nav aria-label="Intake sections" class="min-w-0 rounded-card border border-slate-800 bg-white p-3">
+            <div class=move || {
+                if on_review() {
+                    "grid grid-cols-[minmax(0,1fr)] items-start gap-6"
+                } else {
+                    "grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[270px_minmax(0,1fr)]"
+                }
+            }>
+                <nav
+                    aria-label="Intake sections"
+                    class=move || if on_review() { "hidden" } else { "min-w-0 rounded-card border border-slate-800 bg-white p-3" }
+                >
                     <ol class="flex gap-0.5 overflow-x-auto lg:flex-col">{nav}</ol>
                     <p class=format!("{HINT} hidden px-2.5 pt-2.5 pb-1 lg:block")>
-                        "Scripts and answer markers are for staff only. The answers go on the case's intake record."
+                        "Same questions and same record as the client's online version. Only the scripts and answer markers are staff-only."
                     </p>
                 </nav>
                 <section aria-labelledby="intake-step-h" class="flex min-w-0 flex-col gap-3.5">

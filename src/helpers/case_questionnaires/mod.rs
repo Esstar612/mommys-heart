@@ -140,6 +140,7 @@ pub struct QuestionnaireQuestion {
     pub deeper: &'static [&'static str],
     pub added_because: Option<&'static str>,
     pub option_help: &'static [OptionHelp],
+    pub inline: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -167,6 +168,7 @@ impl QuestionnaireQuestion {
             deeper: &[],
             added_because: None,
             option_help: &[],
+            inline: false,
         }
     }
 
@@ -197,6 +199,11 @@ impl QuestionnaireQuestion {
 
     pub const fn added_because(mut self, reason: &'static str) -> Self {
         self.added_because = Some(reason);
+        self
+    }
+
+    pub const fn inline(mut self) -> Self {
+        self.inline = true;
         self
     }
 
