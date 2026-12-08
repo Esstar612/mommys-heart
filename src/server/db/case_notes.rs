@@ -501,7 +501,7 @@ pub async fn save_draft(
     author: &User,
     draft: &CaseNoteDraftInput,
     expected_version: &str,
-) -> Result<CaseNoteDetail, sqlx::Error> {
+) -> Result<SavedDraft, sqlx::Error> {
     let mut tx = pool().begin().await?;
     let case_id = note_case_id_unlocked(&mut tx, note_id).await?;
     lock_writable_case(&mut tx, &case_id).await?;
@@ -511,7 +511,7 @@ pub async fn save_draft(
         return Err(domain_error(DRAFT_CHANGED_ELSEWHERE));
     }
     let now = now_stamp();
-    write_update(&mut tx, note_id, draft, &now).await?;
+    let version = write_update(&mut tx, note_id, draft, &now).await?;
     replace_follow_ups(&mut tx, note_id, &draft.follow_ups).await?;
     let audited_recently: bool = sqlx::query_scalar(
         "SELECT EXISTS(
@@ -537,9 +537,7 @@ pub async fn save_draft(
         .await?;
     }
     tx.commit().await?;
-    detail(note_id)
-        .await?
-        .ok_or_else(|| domain_error("Saved note was not found."))
+    Ok(SavedDraft { id: note_id.to_string(), version })
 }
 
 pub async fn finalize_draft(
@@ -1243,14 +1241,14 @@ async fn write_update(
     note_id: &str,
     draft: &CaseNoteDraftInput,
     now: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<String, sqlx::Error> {
     let total_minutes = draft
         .total_minutes
         .or_else(|| draft.calculated_total_minutes())
         .filter(|minutes| (1..=MAX_DURATION_MINUTES).contains(minutes));
     let service_areas = service_area_slugs(&draft.service_areas);
     let information_sources = information_source_slugs(&draft.information_sources);
-    sqlx::query(
+    sqlx::query_scalar(
         "UPDATE case_notes
          SET updated_at = $2, updated_at_utc = now(),
              activity_date = NULLIF($3, '')::date,
@@ -1280,7 +1278,8 @@ async fn write_update(
              contact_status = $27,
              participants = $28,
              form_version = 2
-         WHERE id = $1",
+         WHERE id = $1
+         RETURNING updated_at_utc::text",
     )
     .bind(note_id)
     .bind(now)
@@ -1325,9 +1324,8 @@ async fn write_update(
     .bind(&draft.narrative)
     .bind(draft.contact_status.map(|v| v.slug()).unwrap_or_default())
     .bind(participant_slugs(&draft.participants))
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
+    .fetch_one(&mut **tx)
+    .await
 }
 
 async fn record_audit(
