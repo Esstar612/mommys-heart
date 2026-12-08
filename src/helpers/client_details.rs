@@ -97,6 +97,7 @@ pub enum DetailsField {
     MinorName,
     GuardianName,
     GuardianRelationship,
+    GuardianSignature,
     GuardianEmail,
 }
 
@@ -240,6 +241,7 @@ impl ClientAgreementDetails {
             &self.minor_name,
             &self.guardian_name,
             &self.guardian_relationship,
+            &self.guardian_signature,
             &self.guardian_email,
         ];
         if minor_fields.iter().any(|value| !value.trim().is_empty()) {
@@ -255,6 +257,13 @@ impl ClientAgreementDetails {
                     GuardianName,
                     "Parent or guardian\u{2019}s full legal name: enter it or clear the minor section",
                     "Enter the parent or guardian\u{2019}s full legal name.",
+                );
+            }
+            if self.guardian_signature.trim().is_empty() {
+                push(
+                    GuardianSignature,
+                    "Parent or guardian\u{2019}s electronic signature: type their name to sign",
+                    "Type the parent or guardian\u{2019}s full legal name to sign.",
                 );
             }
             if self.guardian_relationship.trim().is_empty() {

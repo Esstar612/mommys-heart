@@ -525,6 +525,7 @@ impl Field {
                 DetailsField::MinorName => "apply-minor-name",
                 DetailsField::GuardianName => "apply-guardian-name",
                 DetailsField::GuardianRelationship => "apply-guardian-relationship",
+                DetailsField::GuardianSignature => "apply-guardian-signature",
                 DetailsField::GuardianEmail => "apply-guardian-email",
             },
             Field::Password => "apply-password",
@@ -709,7 +710,13 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
             loaded.set_value(true);
             if let Some(saved) = load_draft() {
                 let minor = &saved.details;
-                if [&minor.minor_name, &minor.guardian_name, &minor.guardian_relationship, &minor.guardian_email]
+                if [
+                    &minor.minor_name,
+                    &minor.guardian_name,
+                    &minor.guardian_relationship,
+                    &minor.guardian_signature,
+                    &minor.guardian_email,
+                ]
                     .iter()
                     .any(|value| !value.is_empty())
                 {
@@ -770,6 +777,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                         DetailsField::MinorName
                             | DetailsField::GuardianName
                             | DetailsField::GuardianRelationship
+                            | DetailsField::GuardianSignature
                             | DetailsField::GuardianEmail
                     )
                 )
@@ -848,6 +856,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
     let (minor_name, set_minor_name) = bound!(details.minor_name);
     let (guardian_name, set_guardian_name) = bound!(details.guardian_name);
     let (guardian_relationship, set_guardian_relationship) = bound!(details.guardian_relationship);
+    let (guardian_signature, set_guardian_signature) = bound!(details.guardian_signature);
     let (guardian_email, set_guardian_email) = bound!(details.guardian_email);
     let (date_of_birth, set_date_of_birth) = bound!(details.date_of_birth);
     let (phone, set_phone) = bound!(details.phone);
@@ -997,6 +1006,16 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                     value=guardian_name
                                     on_input=set_guardian_name
                                     error=error_for(Field::Details(DetailsField::GuardianName))
+                                />
+                                <TextField
+                                    field=Field::Details(DetailsField::GuardianSignature)
+                                    label="Parent or guardian\u{2019}s electronic signature"
+                                    required=true
+                                    signature=true
+                                    hint="Type the parent or guardian\u{2019}s full legal name to sign."
+                                    value=guardian_signature
+                                    on_input=set_guardian_signature
+                                    error=error_for(Field::Details(DetailsField::GuardianSignature))
                                 />
                                 <TextField
                                     field=Field::Details(DetailsField::GuardianRelationship)
