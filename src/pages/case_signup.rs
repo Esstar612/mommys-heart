@@ -466,7 +466,7 @@ pub fn CaseSignupTermsPage() -> impl IntoView {
                         role="region"
                         aria-label="Service agreement"
                         tabindex="0"
-                        class="h-[260px] overflow-y-auto rounded-[14px] border border-[#d9ccb8] bg-white pb-4 pl-[18px] pr-[22px] pt-1 text-[14.5px] leading-[1.6] sm:h-[300px]"
+                        class="apply-agreement h-[260px] overflow-y-scroll rounded-[14px] border border-[#d9ccb8] bg-white pb-4 pl-[18px] pr-[22px] pt-1 text-[14.5px] leading-[1.6] sm:h-[300px]"
                     >
                         <h2 class="mt-2.5 font-serif text-[18px] font-semibold">
                             "Mommy's Heart service agreement"
