@@ -13,6 +13,7 @@ use crate::components::design::{
 use crate::components::guard::require_login;
 use crate::components::layout::Layout;
 use crate::components::loading::Loading;
+use crate::components::case_tabs::CaseTab;
 use crate::helpers::format::{clock_label, date_parts, encode_query, long_date};
 use crate::server_fns::case_notes::{
     add_case_note_addendum, admin_inspect_case_note_draft, case_note_access,
@@ -863,6 +864,7 @@ fn FiledRecordPanel(note_id: String, case_id: String, can_file: bool) -> impl In
     }
 }
 
+pub const CASE_PLAN_ANCHOR: &str = "case-plan-heading";
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(1500);
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 const IDLE_POLL: Duration = Duration::from_millis(150);
@@ -2407,6 +2409,7 @@ fn NoteSummary(
 #[component]
 fn NoteConfirmation(detail: CaseNoteDetail, context: CaseNoteContext) -> impl IntoView {
     let case_href = format!("/cases?case={}", detail.case_id);
+    let plan_href = format!("{}#{CASE_PLAN_ANCHOR}", CaseTab::Overview.href(&detail.case_id));
     let new_href = format!("/cases/{}/notes/new", detail.case_id);
     let saved_at = clock_label(&detail.finalized_at);
     let tasks = detail
@@ -2419,9 +2422,9 @@ fn NoteConfirmation(detail: CaseNoteDetail, context: CaseNoteContext) -> impl In
     let task_cards = tasks
         .into_iter()
         .map(|task| {
-            let plan_href = case_href.clone();
+            let plan_href = plan_href.clone();
             view! {
-                <section class=format!("{CARD} border-peach-200 px-[22px] pt-[18px] pb-5") aria-label="Task added to the Approved case plan">
+                <section class=format!("{} px-[22px] pt-[18px] pb-5", CARD.replace("border-slate-800", "border-peach-200")) aria-label="Task added to the Approved case plan">
                     <div class=CARD_HEAD>
                         <h2 class=format!("{SERIF_H2} min-w-0 flex-1")>"Task added to the Approved case plan"</h2>
                         <StatusPill label="Created" tone=Tone::Green icon_kind=Icon::Check />
