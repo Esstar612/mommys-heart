@@ -150,6 +150,6 @@ pub async fn send_intake_to_triage(
         "sent the general intake summary to triage".to_string(),
         notifications::audience_for(Visibility::VolunteerOnly),
     );
-    notifications::notify_intake_ready_for_triage(case_id);
+    notifications::notify_intake_ready_for_triage(case_id, user.id.clone());
     Ok(())
 }

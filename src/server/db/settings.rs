@@ -207,14 +207,6 @@ pub async fn recipient_for_user(user_id: &str) -> Result<Option<Recipient>, sqlx
 /// Every site administrator with an email address and their notification
 /// preferences, so callers can honor the admin-request category.
 pub async fn recipients_for_site_admins() -> Result<Vec<Recipient>, sqlx::Error> {
-    recipients_with_role(AccountRole::SiteAdmin).await
-}
-
-pub async fn recipients_for_operations_admins() -> Result<Vec<Recipient>, sqlx::Error> {
-    recipients_with_role(AccountRole::OperationsAdmin).await
-}
-
-async fn recipients_with_role(role: AccountRole) -> Result<Vec<Recipient>, sqlx::Error> {
     let rows = sqlx::query_as::<_, RecipientRow>(
         "SELECT u.email, u.first_name, u.last_name,
                 COALESCE(s.notification_emails_enabled,   true),
@@ -230,7 +222,40 @@ async fn recipients_with_role(role: AccountRole) -> Result<Vec<Recipient>, sqlx:
          WHERE u.role = $1 AND u.email <> ''
          ORDER BY u.id",
     )
-    .bind(role.slug())
+    .bind(AccountRole::SiteAdmin.slug())
+    .fetch_all(pool())
+    .await?;
+    Ok(rows.into_iter().map(recipient_from_row).collect())
+}
+
+pub async fn recipients_for_intake_triage(
+    case_id: &str,
+    exclude_user_id: &str,
+) -> Result<Vec<Recipient>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, RecipientRow>(
+        "SELECT u.email, u.first_name, u.last_name,
+                COALESCE(s.notification_emails_enabled,   true),
+                COALESCE(s.notification_new_message,      true),
+                COALESCE(s.notification_case_data,        true),
+                COALESCE(s.notification_note_added,       true),
+                COALESCE(s.notification_evidence_changed, true),
+                COALESCE(s.notification_account_permissions_changed, true),
+                COALESCE(s.notification_admin_requests,   true),
+                COALESCE(s.notification_admin_activity,   true)
+         FROM users u
+         LEFT JOIN user_settings s ON s.user_id = u.id
+         WHERE u.email <> '' AND u.id <> $2
+           AND (u.role = $3
+                OR (u.role = $4 AND EXISTS (
+                    SELECT 1 FROM case_assignments a
+                    WHERE a.case_id = $1 AND a.user_id = u.id AND a.capability = 'view_case'
+                )))
+         ORDER BY u.id",
+    )
+    .bind(case_id)
+    .bind(exclude_user_id)
+    .bind(AccountRole::SiteAdmin.slug())
+    .bind(AccountRole::OperationsAdmin.slug())
     .fetch_all(pool())
     .await?;
     Ok(rows.into_iter().map(recipient_from_row).collect())
