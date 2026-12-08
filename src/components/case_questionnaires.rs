@@ -23,7 +23,9 @@ pub fn CaseQuestionnaires(
     properties: Vec<CaseProperty>,
     can_complete: bool,
     on_saved: Callback<()>,
+    #[prop(optional)] markers: BTreeMap<String, String>,
 ) -> impl IntoView {
+    let markers = StoredValue::new(markers);
     let general_complete = is_complete(&properties, &GENERAL_QUESTIONNAIRE);
     let followups = required_followups(&properties);
     let active_followups = followups
@@ -47,6 +49,7 @@ pub fn CaseQuestionnaires(
                 &properties,
                 can_complete,
                 on_saved,
+                markers,
             )
         })
         .collect_view();
@@ -82,6 +85,7 @@ pub fn CaseQuestionnaires(
             &properties,
             can_complete,
             on_saved,
+            markers,
         )
     };
 
@@ -94,6 +98,7 @@ pub fn CaseQuestionnaires(
             &properties,
             can_complete,
             on_saved,
+            markers,
         ));
     }
     completed_views.extend(completed_followups.into_iter().map(|required| {
@@ -104,6 +109,7 @@ pub fn CaseQuestionnaires(
             &properties,
             can_complete,
             on_saved,
+            markers,
         )
     }));
     // Answers whose trigger was later retracted. Shown read-only so the work
@@ -118,6 +124,7 @@ pub fn CaseQuestionnaires(
                 &properties,
                 false,
                 on_saved,
+                markers,
             )
         },
     ));
@@ -240,6 +247,7 @@ fn questionnaire_card(
     properties: &[CaseProperty],
     can_complete: bool,
     on_saved: Callback<()>,
+    markers: StoredValue<BTreeMap<String, String>>,
 ) -> AnyView {
     let complete = is_complete(properties, questionnaire);
     let answers = RwSignal::new(answers_for(properties, questionnaire));
@@ -318,7 +326,11 @@ fn questionnaire_card(
             return;
         }
         let submitted = answers.get_untracked();
-        if let Err(message) = first_answer_error(questionnaire, &submitted, &BTreeMap::new()) {
+        if let Err(message) = markers.with_value(|marked| {
+            let none = BTreeMap::new();
+            let marked = if questionnaire.slug == GENERAL_QUESTIONNAIRE.slug { marked } else { &none };
+            first_answer_error(questionnaire, &submitted, marked)
+        }) {
             error.set(message);
             return;
         }
@@ -437,6 +449,8 @@ fn questionnaire_card(
             </div>
 
             <form
+                novalidate=questionnaire.slug == GENERAL_QUESTIONNAIRE.slug
+                    && markers.with_value(|marked| !marked.is_empty())
                 class=move || {
                     if expanded.get() && can_complete {
                         "mt-4 space-y-4 border-t border-slate-800 pt-4"
