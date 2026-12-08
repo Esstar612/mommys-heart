@@ -4,6 +4,7 @@
 //! everything the document says comes from the note it was given, so the same
 //! note always renders the same document.
 
+use crate::helpers::format::{date_long, readable_stamp};
 use crate::server::docx::{placeholder, Block};
 use crate::server_fns::case_notes::{CaseNoteDetail, CaseNoteState};
 
@@ -69,16 +70,17 @@ fn blocks_for(detail: &CaseNoteDetail, case_name: &str) -> Vec<Block> {
     ));
     out.push(Block::Field("Audience".into(), detail.audience.label().to_string()));
     out.push(Block::Field("Author".into(), role_line(detail)));
-    out.push(Block::Field("Created".into(), detail.created_at.clone()));
+    out.push(Block::Field("Created".into(), readable_stamp(&detail.created_at)));
     if !detail.finalized_at.is_empty() {
-        out.push(Block::Field("Finalized".into(), detail.finalized_at.clone()));
+        out.push(Block::Field("Finalized".into(), readable_stamp(&detail.finalized_at)));
     }
     if !detail.signature_name.is_empty() {
         out.push(Block::Field(
             "Typed signature".into(),
             format!(
                 "{} (signed {})",
-                detail.signature_name, detail.signature_signed_at
+                detail.signature_name,
+                readable_stamp(&detail.signature_signed_at)
             ),
         ));
     }
@@ -235,7 +237,7 @@ fn push_addenda(out: &mut Vec<Block>, detail: &CaseNoteDetail) {
         )));
         out.push(Block::Field(
             "Signed".into(),
-            format!("{} by {}", addendum.signed_at, addendum.author),
+            format!("{} by {}", readable_stamp(&addendum.signed_at), addendum.author),
         ));
         out.push(Block::Field("Reason".into(), placeholder(&addendum.reason)));
         out.push(Block::Field(
@@ -278,7 +280,9 @@ fn push_contact_note(out: &mut Vec<Block>, detail: &CaseNoteDetail) {
     out.push(Block::Heading("The contact".to_string()));
     out.push(Block::Field(
         "Date and time".into(),
-        placeholder(format!("{} {}", draft.activity_date, draft.start_time).trim()),
+        placeholder(&readable_stamp(
+            format!("{} {}", draft.activity_date, draft.start_time).trim(),
+        )),
     ));
     out.push(Block::Field(
         "Duration".into(),
@@ -320,7 +324,7 @@ fn push_contact_note(out: &mut Vec<Block>, detail: &CaseNoteDetail) {
                 format!(
                     "Assigned to {}, due {}. Added to the Approved case plan.",
                     placeholder(&follow_up.assignee_name),
-                    placeholder(&follow_up.due_on)
+                    placeholder(&date_long(&follow_up.due_on))
                 ),
             ));
         }
