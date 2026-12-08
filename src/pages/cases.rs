@@ -12,7 +12,7 @@ use crate::components::case_questionnaires::{intake_status, CaseIntakeTaskSummar
 use crate::components::case_tabs::{CaseTab, CaseTabBar};
 use crate::components::change_log::ChangeLog;
 use crate::components::closing_notes::ClosingTab;
-use crate::components::design::{icon, Icon, BTN, BTN_SM};
+use crate::components::design::{icon, Icon, VolunteersOnlyBadge, BTN, BTN_PRIMARY, BTN_SM, CARD};
 use crate::components::guard::require_login;
 use crate::components::layout::Layout;
 use crate::components::legal_memos::LegalTab;
@@ -2257,9 +2257,9 @@ pub fn CaseDetail(
                             {can_note.then(|| view! {
                                 <A
                                     href=format!("/cases/{}/notes/new", c.id)
-                                    attr:class="inline-flex shrink-0 items-center gap-2 rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-950"
+                                    attr:class=format!("{BTN_PRIMARY} shrink-0")
                                 >
-                                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"></path></svg>
+                                    {icon(Icon::Pencil, "h-4 w-4 flex-none")}
                                     "Add case note"
                                 </A>
                             })}
@@ -2601,10 +2601,41 @@ pub fn CaseDetail(
         let shows_legal = tabs.contains(&CaseTab::Legal);
         let documents_ref = NodeRef::<leptos::html::Div>::new();
         let shows_closing = tabs.contains(&CaseTab::Closing);
+        let has_other_documents = tabs.contains(&CaseTab::OtherDocuments);
         let select_tab = Callback::new(move |t: CaseTab| {
             tab.set(t);
             if let Some(folder) = t.folder() {
                 open_folder.set(folder.to_string());
+            }
+        });
+        let folder_card = has_other_documents.then(|| {
+            let open_case_notes_folder = move |_| {
+                select_tab.run(CaseTab::OtherDocuments);
+                open_folder.set(CaseTab::CaseNotes.folder().unwrap_or_default().to_string());
+            };
+            view! {
+                <section
+                    aria-labelledby="folder-h"
+                    class=move || if tab.get() == CaseTab::CaseNotes {
+                        format!("{CARD} flex flex-wrap items-center justify-between gap-x-5 gap-y-3 px-[22px] py-5")
+                    } else {
+                        "hidden".to_string()
+                    }
+                >
+                    <div class="flex min-w-0 items-center gap-3.5">
+                        <span class="inline-flex h-[42px] w-[42px] flex-none items-center justify-center rounded-xl bg-peach-50 text-caution-700">
+                            {icon(Icon::Folder, "h-5 w-5 flex-none")}
+                        </span>
+                        <div>
+                            <h3 id="folder-h" class="font-serif text-[18px] font-semibold text-slate-200">"Case Notes folder"</h3>
+                            <p class="text-[13.5px] text-slate-500">"SharePoint · files outside the structured notes above"</p>
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2.5">
+                        <VolunteersOnlyBadge />
+                        <button type="button" class=BTN_SM on:click=open_case_notes_folder>"Open folder"</button>
+                    </div>
+                </section>
             }
         });
         // Every section stays mounted and is hidden off its tab, so switching
@@ -2711,7 +2742,11 @@ pub fn CaseDetail(
                     </div>
                 })}
                 {tab_note_view}
-                <div node_ref=documents_ref class=move || if tab.get().folder().is_some() { "" } else { "hidden" }>
+                {folder_card}
+                <div node_ref=documents_ref class=move || {
+                    let compact = has_other_documents && tab.get() == CaseTab::CaseNotes;
+                    if tab.get().folder().is_some() && !compact { "" } else { "hidden" }
+                }>
                     {documents_panel}
                 </div>
             </div>

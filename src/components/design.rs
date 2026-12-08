@@ -42,6 +42,7 @@ pub enum Icon {
     Mail,
     ChevronRight,
     Search,
+    Folder,
 }
 
 pub fn icon(kind: Icon, class: &'static str) -> AnyView {
@@ -60,6 +61,7 @@ pub fn icon(kind: Icon, class: &'static str) -> AnyView {
         Icon::Mail => view! { <rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 7l9 6 9-6"></path> }.into_any(),
         Icon::ChevronRight => view! { <path d="M9 6l6 6-6 6"></path> }.into_any(),
         Icon::Search => view! { <circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path> }.into_any(),
+        Icon::Folder => view! { <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path> }.into_any(),
     };
     view! {
         <svg
