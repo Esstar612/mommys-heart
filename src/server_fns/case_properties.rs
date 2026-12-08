@@ -123,7 +123,9 @@ pub async fn save_case_questionnaire(
     let outcome =
         submit_questionnaire_in(&mut tx, &case_id, questionnaire, &answers, &markers).await?;
     tx.commit().await.map_err(ServerFnError::new)?;
-    record_submission(&case_id, questionnaire, &actor, outcome).await?;
+    if let Err(error) = record_submission(&case_id, questionnaire, &actor, outcome).await {
+        tracing::error!("questionnaire submission audit failed for {case_id}: {error}");
+    }
     crate::server::notifications::notify_case(
         case_id,
         user.id.clone(),
@@ -157,7 +159,7 @@ pub(crate) async fn submit_questionnaire_in(
     first_answer_error(questionnaire, answers, markers).map_err(ServerFnError::new)?;
 
     if questionnaire.slug != GENERAL_QUESTIONNAIRE.slug {
-        let properties = case_properties::get_case_properties(case_id, true)
+        let properties = case_properties::get_case_properties_with(&mut **tx, case_id, true)
             .await
             .map_err(ServerFnError::new)?;
         let is_required = required_followups(&properties)
