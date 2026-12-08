@@ -101,19 +101,28 @@ pub async fn save_case_questionnaire(
     let questionnaire = questionnaire(&questionnaire_slug)
         .ok_or_else(|| ServerFnError::new("Questionnaire not found."))?;
     let markers = if questionnaire.slug == GENERAL_QUESTIONNAIRE.slug {
-        case_intakes::get(&case_id)
-            .await
-            .map_err(ServerFnError::new)?
-            .map(|intake| intake.markers)
-            .unwrap_or_default()
+        match case_intakes::get(&case_id).await.map_err(ServerFnError::new)? {
+            Some(intake) if intake.sent_to_triage_at.is_none() => {
+                return Err(ServerFnError::new(
+                    "This intake is in progress. Send it to triage from the guided intake.",
+                ));
+            }
+            Some(intake) => intake.markers,
+            None => BTreeMap::new(),
+        }
     } else {
         BTreeMap::new()
     };
-    submit_questionnaire(&user.full_name(), &case_id, questionnaire, &answers, &markers).await?;
+    let actor = user.full_name();
+    let mut tx = crate::server::db::pool().begin().await.map_err(ServerFnError::new)?;
+    let outcome =
+        submit_questionnaire_in(&mut tx, &case_id, questionnaire, &answers, &markers).await?;
+    tx.commit().await.map_err(ServerFnError::new)?;
+    record_submission(&case_id, questionnaire, &actor, outcome).await?;
     crate::server::notifications::notify_case(
         case_id,
         user.id.clone(),
-        user.full_name(),
+        actor,
         crate::server_fns::settings::NotificationKind::CaseData,
         format!("completed the {}", questionnaire.title.to_lowercase()),
         crate::server::notifications::audience_for(Visibility::VolunteerOnly),
@@ -122,13 +131,19 @@ pub async fn save_case_questionnaire(
 }
 
 #[cfg(feature = "ssr")]
-pub(crate) async fn submit_questionnaire(
-    actor: &str,
+const SUBMITTED: crate::server::db::case_properties::SectionWrite<'static> =
+    crate::server::db::case_properties::SectionWrite::Submit {
+        audit_event: "questionnaire completed",
+    };
+
+#[cfg(feature = "ssr")]
+pub(crate) async fn submit_questionnaire_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     case_id: &str,
     questionnaire: &'static crate::helpers::case_questionnaires::CaseQuestionnaire,
     answers: &BTreeMap<String, String>,
     markers: &BTreeMap<String, String>,
-) -> Result<(), ServerFnError> {
+) -> Result<crate::server::db::case_properties::SectionOutcome, ServerFnError> {
     use crate::helpers::case_questionnaires::{
         answer_properties, first_answer_error, required_followups, GENERAL_QUESTIONNAIRE,
     };
@@ -150,18 +165,38 @@ pub(crate) async fn submit_questionnaire(
         }
     }
 
-    case_properties::replace_section(
+    case_properties::replace_section_in(
+        tx,
         case_id,
         Visibility::VolunteerOnly,
         questionnaire.section,
         answer_properties(questionnaire, answers),
-        actor,
-        case_properties::SectionWrite::Submit {
-            audit_event: "questionnaire completed",
-        },
+        &SUBMITTED,
     )
     .await
-    .map_err(ServerFnError::new)?;
+    .map_err(ServerFnError::new)
+}
+
+#[cfg(feature = "ssr")]
+pub(crate) async fn record_submission(
+    case_id: &str,
+    questionnaire: &crate::helpers::case_questionnaires::CaseQuestionnaire,
+    actor: &str,
+    outcome: crate::server::db::case_properties::SectionOutcome,
+) -> Result<(), ServerFnError> {
+    use crate::server::db::case_properties::{record_section_write, SectionOutcome};
+
+    if outcome == SectionOutcome::Written {
+        record_section_write(
+            case_id,
+            Visibility::VolunteerOnly,
+            questionnaire.section,
+            actor,
+            &SUBMITTED,
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+    }
     Ok(())
 }
 

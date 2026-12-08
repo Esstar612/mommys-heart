@@ -580,15 +580,30 @@ fn ordered_errors(
     questionnaire
         .visible_fields(answers)
         .into_iter()
-        .filter(|field| !markers.contains_key(&field.key))
         .filter_map(|field| {
-            let answer = answers
-                .get(&field.key)
-                .map(String::as_str)
-                .unwrap_or_default()
-                .trim();
+            let answer = answer_of(answers, &field.key);
+            if answer.is_empty() && markers.contains_key(&field.key) {
+                return None;
+            }
             answer_error(field.question, answer).map(|message| (field.key, message))
         })
+        .collect()
+}
+
+fn answer_of<'a>(answers: &'a BTreeMap<String, String>, key: &str) -> &'a str {
+    answers.get(key).map(String::as_str).unwrap_or_default().trim()
+}
+
+pub fn open_markers(
+    questionnaire: &CaseQuestionnaire,
+    answers: &BTreeMap<String, String>,
+    markers: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    questionnaire
+        .visible_fields(answers)
+        .into_iter()
+        .filter(|field| answer_of(answers, &field.key).is_empty())
+        .filter_map(|field| markers.get(&field.key).map(|marker| (field.key, marker.clone())))
         .collect()
 }
 
