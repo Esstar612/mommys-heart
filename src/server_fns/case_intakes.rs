@@ -120,7 +120,7 @@ pub async fn send_intake_to_triage(
     answers: BTreeMap<String, String>,
 ) -> Result<(), ServerFnError> {
     use crate::helpers::case_questionnaires::{
-        open_markers, GENERAL_QUESTIONNAIRE, REFERRAL_SOURCE_KEY,
+        open_markers, supervised_visitation_conflict, GENERAL_QUESTIONNAIRE, REFERRAL_SOURCE_KEY,
     };
     use crate::helpers::sections;
     use crate::helpers::visibility::Visibility;
@@ -189,14 +189,20 @@ pub async fn send_intake_to_triage(
         .await
         .map_err(ServerFnError::new)?;
 
+    let flagged = supervised_visitation_conflict(&answers);
     notifications::notify_case(
         case_id.clone(),
         user.id.clone(),
         actor,
         NotificationKind::CaseData,
-        "sent the general intake summary to triage".to_string(),
+        if flagged {
+            "sent the general intake summary to triage. It has a flag for the triage reviewer"
+        } else {
+            "sent the general intake summary to triage"
+        }
+        .to_string(),
         notifications::audience_for(Visibility::VolunteerOnly),
     );
-    notifications::notify_intake_ready_for_triage(case_id, user.id.clone());
+    notifications::notify_intake_ready_for_triage(case_id, user.id.clone(), flagged);
     Ok(())
 }

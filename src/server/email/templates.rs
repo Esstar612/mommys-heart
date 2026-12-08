@@ -779,10 +779,14 @@ pub fn case_signup(
     }
 }
 
-pub fn intake_ready_for_triage(brand: &Brand, case_id: &str) -> RenderedEmail {
+pub fn intake_ready_for_triage(brand: &Brand, case_id: &str, flagged: bool) -> RenderedEmail {
     let theme = theme(NotificationKind::CaseData);
     let subject = format!("[{}] An intake summary is ready for review", brand.name);
-    let callout = "An intake summary for a case is ready for review.";
+    let callout = if flagged {
+        "An intake summary for a case is ready for review. It has a flag for the reviewer."
+    } else {
+        "An intake summary for a case is ready for review."
+    };
     let path = format!("/cases/{case_id}/intake");
     let cta_href = cta_url(brand, &path);
     let footer = notification_footer(brand);
@@ -1469,7 +1473,12 @@ pub fn samples(brand: &Brand) -> Vec<Sample> {
     samples.push(Sample {
         key: "intake_ready_for_triage".to_string(),
         label: "Intake summary ready for triage".to_string(),
-        email: intake_ready_for_triage(brand, "case-sample"),
+        email: intake_ready_for_triage(brand, "case-sample", false),
+    });
+    samples.push(Sample {
+        key: "intake_ready_for_triage_flagged".to_string(),
+        label: "Intake summary ready for triage \u{2014} flagged".to_string(),
+        email: intake_ready_for_triage(brand, "case-sample", true),
     });
 
     samples.push(Sample {

@@ -14,7 +14,8 @@ use crate::components::design::{
 };
 use crate::components::questionnaire_draft::DraftSaver;
 use crate::helpers::case_questionnaires::{
-    american_separator, answers_for, open_markers, validate_answers, SUPPORT_NEEDED_KEY, QuestionnaireBlock, QuestionnaireInput,
+    american_separator, answers_for, open_markers, supervised_visitation_conflict,
+    validate_answers, SUPPORT_NEEDED_KEY, QuestionnaireBlock, QuestionnaireInput,
     QuestionnaireQuestion, ANSWER_MARKERS, GENERAL_QUESTIONNAIRE, GUIDED_REVIEW_MINUTES,
     GUIDED_STEPS,
 };
@@ -23,6 +24,8 @@ use crate::server_fns::case_properties::{self, CaseProperty};
 use crate::server_fns::err_text;
 
 pub(crate) const REVIEW_STEP: u8 = 6;
+const SV_CONFLICT: &str =
+    "Supervised visitation can't be combined with other services. The triage reviewer will decide which fits.";
 const CHIP_OPTION_LIMIT: usize = 3;
 
 pub(crate) fn step_title(step: u8) -> &'static str {
@@ -387,6 +390,14 @@ fn guided_question(
                 })}
                 {question.help.map(|text| view! { <p class=format!("{HINT} mt-1")>{text}</p> })}
                 <div class="mt-2.5">{control}</div>
+                {(question.key == SUPPORT_NEEDED_KEY).then(|| view! {
+                    <Show when=move || guided.answers.with(supervised_visitation_conflict)>
+                        <p class="mt-2.5 flex items-start gap-2 rounded-xl border-2 border-danger-600 bg-danger-50 px-3.5 py-2.5 text-[14px] font-semibold text-danger-700" role="note">
+                            {icon(Icon::Warning, "mt-0.5 h-4 w-4 flex-none")}
+                            {SV_CONFLICT}
+                        </p>
+                    </Show>
+                })}
                 <Show when=move || invalid.get()>
                     <p id=error_id.clone() class=format!("{ERRMSG} mt-1.5")>
                         {icon(Icon::Warning, "mt-0.5 h-4 w-4 flex-none")}
@@ -899,6 +910,12 @@ fn review_view(ctx: ReviewContext) -> AnyView {
                 <h2 id="summary-h" class="font-serif text-[20px] font-semibold text-slate-200">"Intake summary"</h2>
                 <span class=format!("{MUTED} text-[13.5px]")>"This is what the triage reviewer sees"</span>
             </div>
+            <Show when=move || answers.with(supervised_visitation_conflict)>
+                <p class="mt-4 flex items-start gap-2 rounded-xl border-2 border-danger-600 bg-danger-50 px-3.5 py-2.5 text-[14px] font-semibold text-danger-700" role="note">
+                    {icon(Icon::Warning, "mt-0.5 h-4 w-4 flex-none")}
+                    {SV_CONFLICT}
+                </p>
+            </Show>
             <dl class="mt-4 grid gap-x-6 gap-y-3.5 text-[15px] sm:grid-cols-2">{summary}</dl>
         </section>
         {fix_list}
