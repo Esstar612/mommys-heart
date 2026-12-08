@@ -176,6 +176,22 @@ pub fn now_label() -> String {
     String::new()
 }
 
+fn details_open(event: &leptos::ev::Event) -> bool {
+    #[cfg(feature = "hydrate")]
+    {
+        event
+            .target()
+            .and_then(|target| js_sys::Reflect::get(&target, &wasm_bindgen::JsValue::from_str("open")).ok())
+            .and_then(|open| open.as_bool())
+            .unwrap_or(false)
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = event;
+        false
+    }
+}
+
 fn focus_element(id: &str) {
     #[cfg(feature = "hydrate")]
     {
@@ -533,6 +549,19 @@ enum Field {
 }
 
 impl Field {
+    fn is_minor(self) -> bool {
+        matches!(
+            self,
+            Field::Details(
+                DetailsField::MinorName
+                    | DetailsField::GuardianName
+                    | DetailsField::GuardianRelationship
+                    | DetailsField::GuardianSignature
+                    | DetailsField::GuardianEmail
+            )
+        )
+    }
+
     fn id(self) -> &'static str {
         match self {
             Field::Details(field) => match field {
@@ -842,20 +871,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
     };
 
     Effect::new(move |_| {
-        let minor_error = errors.with(|errors| {
-            errors.iter().any(|error| {
-                matches!(
-                    error.field,
-                    Field::Details(
-                        DetailsField::MinorName
-                            | DetailsField::GuardianName
-                            | DetailsField::GuardianRelationship
-                            | DetailsField::GuardianSignature
-                            | DetailsField::GuardianEmail
-                    )
-                )
-            })
-        });
+        let minor_error = errors.with(|errors| errors.iter().any(|error| error.field.is_minor()));
         if minor_error {
             minor_open.set(true);
         }
@@ -958,56 +974,62 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
             />
             <NoEmailNote />
 
-            <Show when=move || { problem_count() > 0 }>
-                <div
-                    node_ref=summary_ref
-                    role="alert"
-                    tabindex="-1"
-                    class="rounded-2xl border-2 border-danger-600 bg-danger-50 px-5 py-4 focus:outline-none focus-visible:outline-3 focus-visible:outline-info-600"
-                >
-                    <p class="flex items-center gap-2 font-bold text-danger-700">
-                        {icon(Icon::Warning, "h-4 w-4 flex-none")}
-                        {move || {
-                            let count = problem_count();
-                            if count == 1 {
-                                "1 thing needs fixing".to_string()
-                            } else {
-                                format!("{count} things need fixing")
-                            }
-                        }}
-                    </p>
-                    <ul class="mt-2 flex list-disc flex-col gap-1 pl-[26px]">
-                        {move || {
-                            (!server_error.get().is_empty())
-                                .then(|| view! { <li>{server_error.get()}</li> })
-                        }}
-                        {move || {
-                            errors
-                                .get()
-                                .into_iter()
-                                .map(|error| {
-                                    let id = error.field.id();
-                                    view! {
-                                        <li>
-                                            <a
-                                                href=format!("#{id}")
-                                                class="text-primary-300 underline underline-offset-[3px] hover:text-primary-800"
-                                                on:click=move |event| {
-                                                    event.prevent_default();
-                                                    focus_element(id);
-                                                }
-                                            >
-                                                {error.summary}
-                                            </a>
-                                        </li>
-                                    }
-                                })
-                                .collect_view()
-                        }}
-                    </ul>
-                    <p class="mt-2 text-[13.5px] text-slate-500">"Everything else you typed is still here."</p>
-                </div>
-            </Show>
+            <div aria-live="polite">
+                <Show when=move || { problem_count() > 0 }>
+                    <div
+                        id="apply-error-summary"
+                        node_ref=summary_ref
+                        tabindex="-1"
+                        class="rounded-2xl border-2 border-danger-600 bg-danger-50 px-5 py-4 focus:outline-none focus-visible:outline-3 focus-visible:outline-info-600"
+                    >
+                        <p class="flex items-center gap-2 font-bold text-danger-700">
+                            {icon(Icon::Warning, "h-4 w-4 flex-none")}
+                            {move || {
+                                let count = problem_count();
+                                if count == 1 {
+                                    "1 thing needs fixing".to_string()
+                                } else {
+                                    format!("{count} things need fixing")
+                                }
+                            }}
+                        </p>
+                        <ul class="mt-2 flex list-disc flex-col gap-1 pl-[26px]">
+                            {move || {
+                                (!server_error.get().is_empty())
+                                    .then(|| view! { <li>{server_error.get()}</li> })
+                            }}
+                            {move || {
+                                errors
+                                    .get()
+                                    .into_iter()
+                                    .map(|error| {
+                                        let field = error.field;
+                                        let id = field.id();
+                                        view! {
+                                            <li>
+                                                <a
+                                                    href=format!("#{id}")
+                                                    class="text-primary-300 underline underline-offset-[3px] hover:text-primary-800"
+                                                    on:click=move |event| {
+                                                        event.prevent_default();
+                                                        if field.is_minor() {
+                                                            minor_open.set(true);
+                                                        }
+                                                        request_animation_frame(move || focus_element(id));
+                                                    }
+                                                >
+                                                    {error.summary}
+                                                </a>
+                                            </li>
+                                        }
+                                    })
+                                    .collect_view()
+                            }}
+                        </ul>
+                        <p class="mt-2 text-[13.5px] text-slate-500">"Everything else you typed is still here."</p>
+                    </div>
+                </Show>
+            </div>
 
             <form
                 aria-label="Your details"
@@ -1066,7 +1088,11 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                             " recorded automatically"
                         </span>
                     </p>
-                    <details class="group rounded-[14px] border border-slate-700 px-3.5 py-1" prop:open=move || minor_open.get()>
+                    <details
+                        class="group rounded-[14px] border border-slate-700 px-3.5 py-1"
+                        prop:open=move || minor_open.get()
+                        on:toggle=move |event| minor_open.set(details_open(&event))
+                    >
                         <summary class="flex min-h-11 cursor-pointer list-none items-center gap-2 font-bold text-ink-600 [&::-webkit-details-marker]:hidden">
                             {icon(Icon::ChevronRight, "h-4 w-4 flex-none transition-transform group-open:rotate-90")}
                             "If signing for a minor "
