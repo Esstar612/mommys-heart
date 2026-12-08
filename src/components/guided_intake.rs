@@ -1188,10 +1188,13 @@ pub fn GuidedIntake(
                 {step_view(guided, n)}
                 <div class="flex flex-wrap justify-between gap-2 pt-1.5">
                     <span>{back}</span>
-                    <a class=BTN_PRIMARY href=intake_href(&case_id, n + 1)>
-                        {format!("Next: {}", step_title(n + 1))}
-                        {icon(Icon::ArrowRight, "h-4 w-4 flex-none")}
-                    </a>
+                    <div class="flex flex-wrap gap-2">
+                        <a class=BTN href=CaseTab::Overview.href(&case_id)>"Save and finish later"</a>
+                        <a class=BTN_PRIMARY href=intake_href(&case_id, n + 1)>
+                            {format!("Next: {}", step_title(n + 1))}
+                            {icon(Icon::ArrowRight, "h-4 w-4 flex-none")}
+                        </a>
+                    </div>
                 </div>
             }
             .into_any()
