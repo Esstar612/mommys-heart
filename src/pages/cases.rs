@@ -17,7 +17,7 @@ use crate::components::profile_link::ProfileLink;
 use crate::helpers::format::{access_label, encode_query, human_size};
 use crate::helpers::sections;
 use crate::helpers::visibility::Visibility;
-use crate::pages::case_notes::CaseNotesPanel;
+use crate::pages::case_notes::{CaseNotesPanel, CASE_PLAN_ANCHOR};
 use crate::server_fns::audit::AuditScope;
 use crate::server_fns::capabilities::CaseCapability;
 use crate::server_fns::case_properties::{self, CaseProperty};
@@ -184,6 +184,39 @@ fn status_pill(status: CaseStatus) -> impl IntoView {
     }
 }
 
+fn scroll_to_anchor_when_ready(anchor: &'static str, attempt: u32) {
+    #[cfg(feature = "hydrate")]
+    {
+        const MAX_ATTEMPTS: u32 = 40;
+        if attempt > MAX_ATTEMPTS {
+            return;
+        }
+        let wanted = window().location().hash().ok().is_some_and(|hash| hash == format!("#{anchor}"));
+        match document().get_element_by_id(anchor).filter(|_| wanted) {
+            Some(element) => {
+                const HEADER_CLEARANCE: f64 = 96.0;
+                const SETTLE_PASSES: [u64; 3] = [0, 600, 1500];
+                for delay in SETTLE_PASSES {
+                    let element = element.clone();
+                    set_timeout(
+                        move || {
+                            element.scroll_into_view();
+                            window().scroll_by_with_x_and_y(0.0, -HEADER_CLEARANCE);
+                        },
+                        std::time::Duration::from_millis(delay),
+                    );
+                }
+            }
+            None => set_timeout(
+                move || scroll_to_anchor_when_ready(anchor, attempt + 1),
+                std::time::Duration::from_millis(150),
+            ),
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = (anchor, attempt);
+}
+
 #[component]
 pub fn CaseHomePage() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -205,6 +238,7 @@ pub fn CaseHomePage() -> impl IntoView {
     if let Some(folder) = tab.get_untracked().folder() {
         open_folder.set(folder.to_string());
     }
+    scroll_to_anchor_when_ready(CASE_PLAN_ANCHOR, 0);
 
     // The fetched window of case summaries plus the total match count. `query`
     // is bound to the input for instant feedback; `debounced_query` drives the
