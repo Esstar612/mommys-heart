@@ -24,6 +24,7 @@ use crate::server_fns::case_properties::{self, CaseProperty};
 use crate::server_fns::err_text;
 
 pub(crate) const REVIEW_STEP: u8 = 6;
+const OPEN_ROWS_SHOWN: usize = 5;
 const SV_CONFLICT: &str =
     "Supervised visitation can't be combined with other services. The triage reviewer will decide which fits.";
 const CHIP_OPTION_LIMIT: usize = 3;
@@ -480,7 +481,7 @@ fn guided_question(
                 <div class="mt-2.5">{control}{companion}</div>
                 {(question.key == SUPPORT_NEEDED_KEY).then(|| view! {
                     <Show when=move || guided.answers.with(supervised_visitation_conflict)>
-                        <p class="mt-2.5 flex items-start gap-2 rounded-xl border-2 border-danger-600 bg-danger-50 px-3.5 py-2.5 text-[14px] font-semibold text-danger-700" role="note">
+                        <p class="mt-2.5 flex items-start gap-2 rounded-xl border border-caution-300 bg-caution-50 px-3.5 py-2.5 text-[14px] font-semibold text-caution-700" role="note">
                             {icon(Icon::Warning, "mt-0.5 h-4 w-4 flex-none")}
                             {SV_CONFLICT}
                         </p>
@@ -803,7 +804,7 @@ fn support_needs(answers: &BTreeMap<String, String>) -> Vec<String> {
 
 fn summary_item(term: &'static str, wide: bool, details: AnyView) -> AnyView {
     view! {
-        <div class=if wide { "sm:col-span-2" } else { "" }>
+        <div class=if wide { "col-span-2 min-w-0" } else { "min-w-0" }>
             <dt class=HINT>{term}</dt>
             {details}
         </div>
@@ -935,8 +936,15 @@ fn review_view(ctx: ReviewContext) -> AnyView {
     });
 
     let open_case_id = case_id.clone();
+    let show_all_open = RwSignal::new(false);
     let open_list = move || {
         let items = open_items.get();
+        let total = items.len();
+        let items = if show_all_open.get() {
+            items
+        } else {
+            items.into_iter().take(OPEN_ROWS_SHOWN).collect()
+        };
         if items.is_empty() {
             return view! { <p class=format!("{MUTED} mt-3 text-[14.5px]")>"Nothing is marked Unknown, Declined or Not yet assessed."</p> }.into_any();
         }
@@ -959,6 +967,16 @@ fn review_view(ctx: ReviewContext) -> AnyView {
                     })
                     .collect_view()}
             </ul>
+            {(total > OPEN_ROWS_SHOWN).then(|| view! {
+                <button
+                    type="button"
+                    class=format!("{BTN_SM} mt-2")
+                    aria-expanded=move || if show_all_open.get() { "true" } else { "false" }
+                    on:click=move |_| show_all_open.update(|value| *value = !*value)
+                >
+                    {move || if show_all_open.get() { "Show fewer".to_string() } else { format!("Show all {total}") }}
+                </button>
+            })}
         }
         .into_any()
     };
@@ -1028,18 +1046,18 @@ fn review_view(ctx: ReviewContext) -> AnyView {
 
     view! {
         <h2 id="intake-step-h" tabindex="-1" class="sr-only">"Review and send"</h2>
-        <section class=format!("{CARD} border-2 border-peach-200 px-6 pt-5 pb-[22px]") aria-labelledby="summary-h">
+        <section class="rounded-card border-2 border-peach-200 bg-white px-6 pt-5 pb-[22px] shadow-card" aria-labelledby="summary-h">
             <div class="-mx-6 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-6 pb-3.5">
                 <h2 id="summary-h" class="font-serif text-[20px] font-semibold text-slate-200">"Intake summary"</h2>
                 <span class=format!("{MUTED} text-[13.5px]")>"This is what the triage reviewer sees"</span>
             </div>
             <Show when=move || answers.with(supervised_visitation_conflict)>
-                <p class="mt-4 flex items-start gap-2 rounded-xl border-2 border-danger-600 bg-danger-50 px-3.5 py-2.5 text-[14px] font-semibold text-danger-700" role="note">
+                <p class="mt-4 flex items-start gap-2 rounded-xl border border-caution-300 bg-caution-50 px-3.5 py-2.5 text-[14px] font-semibold text-caution-700" role="note">
                     {icon(Icon::Warning, "mt-0.5 h-4 w-4 flex-none")}
                     {SV_CONFLICT}
                 </p>
             </Show>
-            <dl class="mt-4 grid gap-x-6 gap-y-3.5 text-[15px] sm:grid-cols-2">{summary}</dl>
+            <dl class="mt-4 grid grid-cols-2 gap-x-6 gap-y-3.5 text-[15px]">{summary}</dl>
         </section>
         {fix_list}
         <section class=format!("{CARD} {CARD_PAD}") aria-labelledby="open-h">
@@ -1061,7 +1079,7 @@ fn review_view(ctx: ReviewContext) -> AnyView {
         <Show when=move || !send_error.get().is_empty()>
             <p class=ERRMSG role="alert">{move || send_error.get()}</p>
         </Show>
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex flex-col items-start gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <button
                 type="button"
                 class=BTN_PRIMARY
@@ -1234,7 +1252,7 @@ pub fn GuidedIntake(
             )
         }
     };
-    let progress = move || u32::from(step.get() - 1) * 100 / u32::from(REVIEW_STEP - 1);
+    let progress = move || (2 * u32::from(step.get()) - 1) * 100 / (2 * u32::from(REVIEW_STEP));
     let case_href = CaseTab::Overview.href(&case_sv.get_value());
     let case_href_header = case_href.clone();
     let on_review = move || step.get() == REVIEW_STEP;
@@ -1344,13 +1362,10 @@ pub fn GuidedIntake(
                 {step_view(guided, n)}
                 <div class="flex flex-wrap justify-between gap-2 pt-1.5">
                     <span>{back}</span>
-                    <div class="flex flex-wrap gap-2">
-                        <a class=BTN href=CaseTab::Overview.href(&case_id)>"Save and finish later"</a>
-                        <a class=BTN_PRIMARY href=intake_href(&case_id, n + 1)>
-                            {format!("Next: {}", step_title(n + 1))}
-                            {icon(Icon::ArrowRight, "h-4 w-4 flex-none")}
-                        </a>
-                    </div>
+                    <a class=BTN_PRIMARY href=intake_href(&case_id, n + 1)>
+                        {format!("Next: {}", step_title(n + 1))}
+                        {icon(Icon::ArrowRight, "h-4 w-4 flex-none")}
+                    </a>
                 </div>
             }
             .into_any()
@@ -1417,7 +1432,7 @@ pub fn GuidedIntake(
                     class=move || if on_review() { "hidden" } else { "min-w-0 rounded-card border border-slate-800 bg-white p-3" }
                 >
                     <ol class="flex gap-0.5 overflow-x-auto lg:flex-col">{nav}</ol>
-                    <p class=format!("{HINT} hidden px-2.5 pt-2.5 pb-1 lg:block")>
+                    <p class=format!("{HINT} px-2.5 pt-2.5 pb-1")>
                         "Same questions and same record as the client's online version. Only the scripts and answer markers are staff-only."
                     </p>
                 </nav>
