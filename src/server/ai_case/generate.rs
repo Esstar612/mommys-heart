@@ -238,23 +238,9 @@ async fn run(cfg: AzureConfig, job: Job, ids: GenerationIds) {
 }
 
 fn plan_changed(previous: &PlanView, actions: &[NewAiAction]) -> bool {
-    actions.iter().any(|action| {
-        match previous
-            .actions
-            .iter()
-            .find(|p| match_key(&p.title) == action.match_key)
-        {
-            None => true,
-            Some(p) => {
-                p.step != action.step
-                    || p.priority != action.priority
-                    || p.required_reviewer_role != action.required_reviewer_role
-                    || p.suggested_follow_up != action.suggested_follow_up
-                    || p.deadline_note != action.deadline_note
-                    || p.team_assignments != action.team_assignments
-            }
-        }
-    })
+    let before: HashSet<String> = previous.actions.iter().map(|a| match_key(&a.title)).collect();
+    let now: HashSet<String> = actions.iter().map(|a| a.match_key.clone()).collect();
+    before != now
 }
 
 async fn fail_both(ids: &GenerationIds, message: &str) {
