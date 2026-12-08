@@ -82,23 +82,30 @@ pub const HEARD_ABOUT_OPTIONS: &[&str] = &[
     "Somewhere else",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub const MAX_NAME_CHARS: usize = 200;
+pub const MAX_EMAIL_CHARS: usize = 254;
+pub const MAX_PHONE_CHARS: usize = 40;
+pub const MAX_REFERRAL_DETAIL_CHARS: usize = 500;
+pub const MAX_MESSAGE_CHARS: usize = 2000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DetailsField {
     Consent,
     LegalName,
     Signature,
     Email,
+    MinorName,
+    GuardianName,
+    GuardianSignature,
+    GuardianRelationship,
+    GuardianEmail,
     DateOfBirth,
     Phone,
     EmergencyName,
     EmergencyRelationship,
     EmergencyPhone,
     Services,
-    MinorName,
-    GuardianName,
-    GuardianRelationship,
-    GuardianSignature,
-    GuardianEmail,
+    HeardAboutDetail,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -333,6 +340,32 @@ impl ClientAgreementDetails {
                 "Choose at least one service.",
             );
         }
+        let limits: [(DetailsField, &str, &String, usize); 13] = [
+            (LegalName, "Full legal name", &self.legal_name, MAX_NAME_CHARS),
+            (Signature, "Electronic signature", &self.signature_name, MAX_NAME_CHARS),
+            (Email, "Email address", &self.email, MAX_EMAIL_CHARS),
+            (MinorName, "Minor\u{2019}s full legal name", &self.minor_name, MAX_NAME_CHARS),
+            (GuardianName, "Parent or guardian\u{2019}s full legal name", &self.guardian_name, MAX_NAME_CHARS),
+            (GuardianSignature, "Parent or guardian\u{2019}s electronic signature", &self.guardian_signature, MAX_NAME_CHARS),
+            (GuardianRelationship, "Relationship to the minor", &self.guardian_relationship, MAX_NAME_CHARS),
+            (GuardianEmail, "Parent or guardian\u{2019}s email", &self.guardian_email, MAX_EMAIL_CHARS),
+            (Phone, "Phone", &self.phone, MAX_PHONE_CHARS),
+            (EmergencyName, "Emergency contact name", &self.emergency_name, MAX_NAME_CHARS),
+            (EmergencyRelationship, "Emergency contact relationship", &self.emergency_relationship, MAX_NAME_CHARS),
+            (EmergencyPhone, "Emergency contact phone", &self.emergency_phone, MAX_PHONE_CHARS),
+            (HeardAboutDetail, "How you heard about us", &self.heard_about_detail, MAX_REFERRAL_DETAIL_CHARS),
+        ];
+        for (field, label, value, max) in limits {
+            let already_flagged = errors.iter().any(|error| error.field == field);
+            if !already_flagged && value.trim().chars().count() > max {
+                errors.push(FieldError {
+                    field,
+                    summary: format!("{label}: use {max} characters or fewer"),
+                    message: format!("Use {max} characters or fewer."),
+                });
+            }
+        }
+        errors.sort_by_key(|error| error.field);
         errors
     }
 

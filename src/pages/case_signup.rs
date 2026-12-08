@@ -9,7 +9,8 @@ use crate::components::design::{
     icon, StatusPill, Tone, Icon, BTN, BTN_PRIMARY, ERRMSG, FIELD, HINT, INPUT, LBL,
 };
 use crate::helpers::client_details::{
-    ClientAgreementDetails, DetailsField, FieldError, HEARD_ABOUT_OPTIONS, SERVICES_REQUESTED,
+    ClientAgreementDetails, DetailsField, FieldError, HEARD_ABOUT_OPTIONS, MAX_EMAIL_CHARS,
+    MAX_MESSAGE_CHARS, MAX_NAME_CHARS, MAX_PHONE_CHARS, MAX_REFERRAL_DETAIL_CHARS, SERVICES_REQUESTED,
     SUPERVISED_VISITATION, SUPERVISED_VISITATION_NOTE,
 };
 use crate::helpers::terms::{
@@ -522,6 +523,7 @@ pub fn CaseSignupTermsPage() -> impl IntoView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Details(DetailsField),
+    Message,
     Password,
     ConfirmPassword,
 }
@@ -545,7 +547,9 @@ impl Field {
                 DetailsField::GuardianRelationship => "apply-guardian-relationship",
                 DetailsField::GuardianSignature => "apply-guardian-signature",
                 DetailsField::GuardianEmail => "apply-guardian-email",
+                DetailsField::HeardAboutDetail => "apply-heard-detail",
             },
+            Field::Message => "apply-message",
             Field::Password => "apply-password",
             Field::ConfirmPassword => "apply-password-confirm",
         }
@@ -602,15 +606,26 @@ fn ErrorMessage(id: String, message: String) -> impl IntoView {
     }
 }
 
+fn invalid_class(base: &str) -> String {
+    base.replace("border border-sand-500", "border-2 border-danger-600")
+        .replace("bg-white", "bg-danger-50")
+}
+
+fn invalid_input() -> String {
+    invalid_class(INPUT)
+}
+
 #[component]
 fn TextField(
     field: Field,
     label: &'static str,
-    #[prop(optional)] required: bool,
+    #[prop(optional, into)] required: Signal<bool>,
     #[prop(optional)] hint: Option<&'static str>,
     #[prop(optional)] input_type: Option<&'static str>,
     #[prop(optional)] autocomplete: Option<&'static str>,
     #[prop(optional)] signature: bool,
+    #[prop(optional)] quiet_label: bool,
+    max_chars: usize,
     value: Signal<String>,
     on_input: Callback<String>,
     error: Signal<Option<String>>,
@@ -623,9 +638,7 @@ fn TextField(
     } else {
         INPUT.to_string()
     };
-    let invalid = base
-        .replace("border border-sand-500", "border-2 border-danger-600")
-        .replace("bg-white", "bg-danger-50");
+    let invalid = invalid_class(&base);
     let described_by = {
         let hint_id = hint_id.clone();
         let error_id = error_id.clone();
@@ -642,16 +655,17 @@ fn TextField(
     };
     view! {
         <div class=FIELD>
-            <label class=LBL for=id>
+            <label class=if quiet_label { HINT } else { LBL } for=id>
                 {label}
-                {required.then(|| view! { <span class="text-danger-700" aria-hidden="true">" *"</span> })}
+                {move || required.get().then(|| view! { <span class="text-danger-700" aria-hidden="true">" *"</span> })}
             </label>
             <input
                 id=id
                 class=move || if error.with(Option::is_some) { invalid.clone() } else { base.clone() }
                 type=input_type.unwrap_or("text")
                 autocomplete=autocomplete
-                required=required
+                maxlength=max_chars
+                required=move || required.get()
                 aria-invalid=move || error.with(Option::is_some).then_some("true")
                 aria-describedby=described_by
                 prop:value=move || value.get()
@@ -812,6 +826,13 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                 message: error.message,
             })
             .collect();
+        if message.with(|text| text.trim().chars().count() > MAX_MESSAGE_CHARS) {
+            errors.push(FieldError::new(
+                Field::Message,
+                &format!("Anything you\u{2019}d like us to know: use {MAX_MESSAGE_CHARS} characters or fewer"),
+                &format!("Use {MAX_MESSAGE_CHARS} characters or fewer."),
+            ));
+        }
         errors.extend(password_errors(&password.get(), &confirmation.get()));
         errors
     });
@@ -922,6 +943,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
     let (heard_detail, set_heard_detail) = bound!(details.heard_about_detail);
     let password_type = move || if show_passwords.get() { "text" } else { "password" };
     let services_error = error_for(Field::Details(DetailsField::Services));
+    let message_error = error_for(Field::Message);
 
     let toggle_service = move |service: &'static str, on: bool| {
         details.update(|d| {
@@ -1010,6 +1032,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                     <div class=GRID>
                         <TextField
                             field=Field::Details(DetailsField::LegalName)
+                            max_chars=MAX_NAME_CHARS
                             label="Full legal name"
                             required=true
                             autocomplete="name"
@@ -1019,6 +1042,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                         />
                         <TextField
                             field=Field::Details(DetailsField::Signature)
+                            max_chars=MAX_NAME_CHARS
                             label="Electronic signature"
                             required=true
                             signature=true
@@ -1029,6 +1053,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                         />
                         <TextField
                             field=Field::Details(DetailsField::Email)
+                            max_chars=MAX_EMAIL_CHARS
                             label="Email address"
                             required=true
                             input_type="email"
@@ -1056,6 +1081,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                             <div class=GRID>
                                 <TextField
                                     field=Field::Details(DetailsField::MinorName)
+                                    max_chars=MAX_NAME_CHARS
                                     label="Minor\u{2019}s full legal name"
                                     value=minor_name
                                     on_input=set_minor_name
@@ -1063,6 +1089,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                 />
                                 <TextField
                                     field=Field::Details(DetailsField::GuardianName)
+                                    max_chars=MAX_NAME_CHARS
                                     label="Parent or guardian\u{2019}s full legal name"
                                     value=guardian_name
                                     on_input=set_guardian_name
@@ -1070,6 +1097,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                 />
                                 <TextField
                                     field=Field::Details(DetailsField::GuardianSignature)
+                                    max_chars=MAX_NAME_CHARS
                                     label="Parent or guardian\u{2019}s electronic signature"
                                     required=true
                                     signature=true
@@ -1080,6 +1108,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                 />
                                 <TextField
                                     field=Field::Details(DetailsField::GuardianRelationship)
+                                    max_chars=MAX_NAME_CHARS
                                     label="Relationship to the minor"
                                     value=guardian_relationship
                                     on_input=set_guardian_relationship
@@ -1087,6 +1116,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                 />
                                 <TextField
                                     field=Field::Details(DetailsField::GuardianEmail)
+                                    max_chars=MAX_EMAIL_CHARS
                                     label="Parent or guardian\u{2019}s email"
                                     input_type="email"
                                     value=guardian_email
@@ -1122,6 +1152,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                     <div class=GRID>
                         <TextField
                             field=Field::Details(DetailsField::DateOfBirth)
+                            max_chars=10
                             label="Date of birth"
                             required=true
                             input_type="date"
@@ -1132,6 +1163,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                         />
                         <TextField
                             field=Field::Details(DetailsField::Phone)
+                            max_chars=MAX_PHONE_CHARS
                             label="Phone"
                             required=true
                             input_type="tel"
@@ -1147,6 +1179,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                     <div class=GRID>
                         <TextField
                             field=Field::Details(DetailsField::EmergencyName)
+                            max_chars=MAX_NAME_CHARS
                             label="Name"
                             required=true
                             value=emergency_name
@@ -1155,6 +1188,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                         />
                         <TextField
                             field=Field::Details(DetailsField::EmergencyRelationship)
+                            max_chars=MAX_NAME_CHARS
                             label="Relationship"
                             required=true
                             value=emergency_relationship
@@ -1163,6 +1197,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                         />
                         <TextField
                             field=Field::Details(DetailsField::EmergencyPhone)
+                            max_chars=MAX_PHONE_CHARS
                             label="Phone"
                             required=true
                             input_type="tel"
@@ -1246,17 +1281,15 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                 .collect_view()}
                         </select>
                     </div>
-                    <div class=FIELD>
-                        <label class=HINT for="apply-heard-detail">
-                            "If somewhere else or an agency, tell us which (optional)"
-                        </label>
-                        <input
-                            id="apply-heard-detail"
-                            class=INPUT
-                            prop:value=move || heard_detail.get()
-                            on:input=move |event| set_heard_detail.run(event_target_value(&event))
-                        />
-                    </div>
+                    <TextField
+                        field=Field::Details(DetailsField::HeardAboutDetail)
+                        label="If somewhere else or an agency, tell us which (optional)"
+                        quiet_label=true
+                        max_chars=MAX_REFERRAL_DETAIL_CHARS
+                        value=heard_detail
+                        on_input=set_heard_detail
+                        error=error_for(Field::Details(DetailsField::HeardAboutDetail))
+                    />
                 </Section>
 
                 <Section id="apply-s-message" title="Anything you\u{2019}d like us to know?">
@@ -1264,12 +1297,15 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                         <label class=HINT for="apply-message">"Optional"</label>
                         <textarea
                             id="apply-message"
-                            class=INPUT
+                            class=move || if message_error.with(Option::is_some) { invalid_input() } else { INPUT.to_string() }
                             rows="3"
-                            maxlength="2000"
+                            maxlength=MAX_MESSAGE_CHARS
+                            aria-invalid=move || message_error.with(Option::is_some).then_some("true")
+                            aria-describedby=move || message_error.with(Option::is_some).then_some("apply-message-e")
                             prop:value=move || message.get()
                             on:input=move |event| message.set(event_target_value(&event))
                         ></textarea>
+                        {move || message_error.get().map(|text| view! { <ErrorMessage id="apply-message-e".to_string() message=text /> })}
                     </div>
                 </Section>
 
