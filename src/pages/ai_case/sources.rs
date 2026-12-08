@@ -102,6 +102,7 @@ fn sources_view(case_id: &str, list: AiSourceList) -> AnyView {
             </li>
         }
     });
+    let privacy = view! { <p class="mt-2 text-[13.5px] text-slate-500">{list.privacy_note.clone()}</p> };
     view! {
         <section
             aria-labelledby="sharepoint-heading"
@@ -126,14 +127,14 @@ fn sources_view(case_id: &str, list: AiSourceList) -> AnyView {
                 "used-heading",
                 format!("Records used ({total})"),
                 all_both.then(|| pill("Used by both sections", Tone::Green, None)),
-                groups.into_any(),
+                view! { {privacy} {groups} }.into_any(),
             )
         } else {
             card(
                 "used-heading",
                 "Records used".to_string(),
                 None,
-                view! { <div class="mt-3.5">{restricted_notice(&list.restricted_message)}</div> }.into_any(),
+                view! { {privacy} <div class="mt-3.5">{restricted_notice(&list.restricted_message)}</div> }.into_any(),
             )
         }}
         {card(
