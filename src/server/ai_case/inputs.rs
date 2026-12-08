@@ -92,10 +92,11 @@ const CHILD_BIRTH_DATE_FIELD: &str = "date of birth";
 const PRIORITY_KEYS: &[&str] = &["Top client priority", "Priority 2", "Priority 3"];
 const OTHER_ANSWER: &str = "Other";
 
+const NEXT_COURT_DATE_KEY: &str = "Next court date";
 const LEGAL_MATTER_KEYS: &[&str] = &[
     "Legal issue type",
     "Court type",
-    "Next court date",
+    NEXT_COURT_DATE_KEY,
     "Support matter type",
     "Current legal custody arrangement",
     "Governing court order",
@@ -172,6 +173,18 @@ impl CaseInputs {
             })
             .collect()
     }
+}
+
+pub async fn next_court_date(case_id: &str) -> Result<String, sqlx::Error> {
+    let mut conn = pool().acquire().await?;
+    let properties = ai_inputs::properties(&mut conn, case_id).await?;
+    Ok(properties
+        .into_iter()
+        .filter(|p| p.key == NEXT_COURT_DATE_KEY)
+        .filter_map(|p| NaiveDate::parse_from_str(p.value.trim(), "%Y-%m-%d").ok())
+        .max()
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_default())
 }
 
 pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {

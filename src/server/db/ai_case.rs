@@ -11,6 +11,7 @@ use crate::server_fns::ai_case::{
     SummaryReviewStatus, SummarySection, SummaryView, TeamAssignment, WhyFact,
 };
 use crate::server_fns::case_plan::PlanSource;
+use crate::server_fns::users::AccountRole;
 
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
@@ -484,6 +485,7 @@ struct SummaryRow {
     content: Option<String>,
     review_status: String,
     reviewed_by_name: String,
+    reviewed_by_role: Option<String>,
     reviewed_at: Option<DateTime<Utc>>,
     review_reason: String,
 }
@@ -491,8 +493,15 @@ struct SummaryRow {
 const SUMMARY_SELECT: &str = "SELECT id, case_id, version_no, status, trigger_kind,
     trigger_note, started_by_name, started_at, finished_at, error, prompt_version, model, records_through,
     source_count, uses_legal_memos, content::text AS content, review_status, reviewed_by_name, reviewed_at,
-    review_reason
+    review_reason, (SELECT u.role FROM users u WHERE u.id = reviewed_by_id) AS reviewed_by_role
  FROM ai_case_summaries";
+
+fn role_label(slug: Option<&str>) -> String {
+    match slug.and_then(AccountRole::from_slug) {
+        Some(AccountRole::Deactivated) | None => String::new(),
+        Some(role) => role.label().to_lowercase(),
+    }
+}
 
 async fn summary_view(row: SummaryRow) -> Result<SummaryView, sqlx::Error> {
     let edits = summary_edits(&row.id).await?;
@@ -520,6 +529,7 @@ async fn summary_view(row: SummaryRow) -> Result<SummaryView, sqlx::Error> {
         review_status: SummaryReviewStatus::from_slug(&row.review_status)
             .unwrap_or(SummaryReviewStatus::NotReviewed),
         reviewed_by_name: row.reviewed_by_name,
+        reviewed_by_role: role_label(row.reviewed_by_role.as_deref()),
         reviewed_at: stamp(row.reviewed_at),
         review_reason: row.review_reason,
         edits,
@@ -823,6 +833,7 @@ struct ActionRow {
     decision: Option<String>,
     reason: Option<String>,
     decided_by_name: Option<String>,
+    decided_by_role: Option<String>,
     decided_at: Option<DateTime<Utc>>,
     edits: Option<String>,
     tasks: Option<String>,
@@ -831,6 +842,7 @@ struct ActionRow {
     prev_decision: Option<String>,
     prev_reason: Option<String>,
     prev_decided_by_name: Option<String>,
+    prev_decided_by_role: Option<String>,
     prev_decided_at: Option<DateTime<Utc>>,
     prev_edits: Option<String>,
     prev_tasks: Option<String>,
@@ -852,6 +864,7 @@ impl ActionRow {
                 decision,
                 reason: self.reason.unwrap_or_default(),
                 decided_by_name: self.decided_by_name.unwrap_or_default(),
+                decided_by_role: role_label(self.decided_by_role.as_deref()),
                 decided_at: stamp(self.decided_at),
                 edits: json_or_default(self.edits.as_deref()),
                 tasks: json_or_default(self.tasks.as_deref()),
@@ -867,6 +880,7 @@ impl ActionRow {
                 decision,
                 reason: self.prev_reason.unwrap_or_default(),
                 decided_by_name: self.prev_decided_by_name.unwrap_or_default(),
+                decided_by_role: role_label(self.prev_decided_by_role.as_deref()),
                 decided_at: stamp(self.prev_decided_at),
                 edits: json_or_default(self.prev_edits.as_deref()),
                 tasks: json_or_default(self.prev_tasks.as_deref()),
@@ -916,10 +930,12 @@ async fn plan_actions(plan_id: &str) -> Result<Vec<ActionView>, sqlx::Error> {
                 a.team_assignments::text AS team_assignments,
                 a.eligibility::text AS eligibility, a.eligibility_note, a.carried_from_action_id,
                 d.decision, d.reason, d.decided_by_name, d.decided_at,
+                (SELECT u.role FROM users u WHERE u.id = d.decided_by_id) AS decided_by_role,
                 d.edits::text AS edits, d.tasks::text AS tasks, d.case_plan_action_id,
                 d.carried_forward,
                 pd.decision AS prev_decision, pd.reason AS prev_reason,
                 pd.decided_by_name AS prev_decided_by_name, pd.decided_at AS prev_decided_at,
+                (SELECT u.role FROM users u WHERE u.id = pd.decided_by_id) AS prev_decided_by_role,
                 pd.edits::text AS prev_edits, pd.tasks::text AS prev_tasks,
                 pd.case_plan_action_id AS prev_case_plan_action_id,
                 p.open_tasks, p.closed_tasks, p.completed_tasks,

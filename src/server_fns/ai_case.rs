@@ -179,6 +179,7 @@ pub struct SummaryView {
     pub content: Option<SummaryContent>,
     pub review_status: SummaryReviewStatus,
     pub reviewed_by_name: String,
+    pub reviewed_by_role: String,
     pub reviewed_at: String,
     pub review_reason: String,
     pub edits: Vec<SummaryEditView>,
@@ -229,6 +230,7 @@ pub struct DecisionView {
     pub decision: ActionDecision,
     pub reason: String,
     pub decided_by_name: String,
+    pub decided_by_role: String,
     pub decided_at: String,
     pub edits: Vec<DecisionEdit>,
     pub tasks: Vec<ApprovedTask>,
@@ -400,6 +402,7 @@ pub struct ActionDetail {
     pub past_actions: Vec<PastAction>,
     pub assignees: Vec<PlanAssignee>,
     pub can_decide: bool,
+    pub next_court_date: String,
 }
 
 pub const MAX_REVIEW_EDITS: usize = 50;
@@ -841,6 +844,9 @@ pub async fn ai_action_detail(action_id: String) -> Result<ActionDetail, ServerF
         .map(|p| p.past)
         .filter(|p| p.plan_version < plan_version)
         .collect();
+    let next_court_date = crate::server::ai_case::inputs::next_court_date(&header.case_id)
+        .await
+        .map_err(db_error)?;
     let assignees = if can_edit {
         case_plan::assignees(&header.case_id)
             .await
@@ -865,6 +871,7 @@ pub async fn ai_action_detail(action_id: String) -> Result<ActionDetail, ServerF
         sources: plan.sources,
         past_actions,
         assignees,
+        next_court_date,
     })
 }
 
