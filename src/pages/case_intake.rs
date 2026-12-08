@@ -9,7 +9,11 @@ use crate::components::case_questionnaires::CaseQuestionnaires;
 use crate::components::case_tabs::CaseTab;
 use crate::components::design::{icon, Icon, BTN};
 use crate::components::guard::require_login;
-use crate::components::guided_intake::{intake_href, minutes_label, GuidedIntake, GuidedIntakeStart};
+use crate::components::guided_intake::{
+    intake_href, minutes_label, sent_heading, GuidedIntake, GuidedIntakeStart,
+};
+
+const PAGE_TITLE: &str = "mb-6 text-2xl font-semibold tracking-tight";
 use crate::components::layout::Layout;
 use crate::components::loading::Loading;
 use crate::helpers::case_questionnaires::{answers_for, is_complete, GENERAL_QUESTIONNAIRE};
@@ -92,11 +96,12 @@ pub fn CaseIntakePage() -> impl IntoView {
 
     require_login(state, move || {
         view! {
-            <Layout title="Case intake".to_string()>
-                <div class="mx-auto max-w-6xl space-y-6">
+            <Layout title="Case intake".to_string() hide_heading=true wide=true>
+                <div>
                     {move || {
                         if !state.is_volunteer_or_admin() {
                             return view! {
+                                <h1 class=PAGE_TITLE>"Case intake"</h1>
                                 <div class="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
                                     "Volunteer access is required to view case intake questionnaires."
                                 </div>
@@ -105,7 +110,7 @@ pub fn CaseIntakePage() -> impl IntoView {
                         }
                         if loading.get() {
                             return view! {
-                                <div class="rounded-card border border-slate-800 bg-slate-900 shadow-card p-4">
+                                <div class="mx-auto max-w-7xl rounded-card border border-slate-800 bg-slate-900 shadow-card p-4">
                                     <Loading label="Loading intake\u{2026}" />
                                 </div>
                             }
@@ -130,6 +135,7 @@ pub fn CaseIntakePage() -> impl IntoView {
                                 (IntakeView::Start, _) => {
                                     let case_id = case.id.clone();
                                     return view! {
+                                        <div class="mx-auto max-w-[1036px]">
                                         <GuidedIntakeStart
                                             case_id=case.id
                                             case_name=case.name
@@ -141,6 +147,7 @@ pub fn CaseIntakePage() -> impl IntoView {
                                                 });
                                             })
                                         />
+                                        </div>
                                     }
                                         .into_any();
                                 }
@@ -176,16 +183,28 @@ pub fn CaseIntakePage() -> impl IntoView {
                                 }
                             });
                             let markers = found.markers;
+                            let was_sent = sent_note.is_some();
+                            let heading = was_sent.then(|| {
+                                sent_heading(
+                                    &case.id,
+                                    case.name.clone(),
+                                    &answers_for(&case.properties, &GENERAL_QUESTIONNAIRE),
+                                )
+                            });
                             return view! {
                                 <div class="mx-auto max-w-4xl space-y-6">
-                                <A
-                                    href="/cases"
-                                    attr:class="inline-flex items-center gap-1 text-sm font-medium text-slate-400 hover:text-slate-200"
-                                >
-                                    "\u{2190} Back to cases"
-                                </A>
+                                {(!was_sent).then(|| view! {
+                                    <h1 class=PAGE_TITLE>"Case intake"</h1>
+                                    <A
+                                        href="/cases"
+                                        attr:class="inline-flex items-center gap-1 text-sm font-medium text-slate-400 hover:text-slate-200"
+                                    >
+                                        "\u{2190} Back to cases"
+                                    </A>
+                                })}
+                                {heading}
                                 {sent_note}
-                                <header class="rounded-card border border-slate-800 bg-slate-900 shadow-card p-5">
+                                <header class:hidden=was_sent class="rounded-card border border-slate-800 bg-slate-900 shadow-card p-5">
                                     <div class="flex flex-wrap items-center justify-between gap-3">
                                         <div>
                                             <p class="text-xs font-semibold uppercase tracking-wide text-primary-400">
@@ -216,6 +235,7 @@ pub fn CaseIntakePage() -> impl IntoView {
                                 .into_any();
                         }
                         view! {
+                            <h1 class=PAGE_TITLE>"Case intake"</h1>
                             <div class="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
                                 {move || {
                                     if error.get().is_empty() {

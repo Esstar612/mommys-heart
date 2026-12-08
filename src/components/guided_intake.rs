@@ -73,6 +73,26 @@ fn client_name(answers: &BTreeMap<String, String>) -> String {
         .to_string()
 }
 
+pub(crate) fn sent_heading(
+    case_id: &str,
+    case_name: String,
+    answers: &BTreeMap<String, String>,
+) -> AnyView {
+    view! {
+        <div class="min-w-0">
+            <a
+                href=CaseTab::Overview.href(case_id)
+                class="inline-flex min-h-8 items-center gap-1.5 text-[13.5px] font-semibold text-slate-400 no-underline hover:text-slate-200"
+            >
+                {icon(Icon::ArrowLeft, "h-4 w-4 flex-none")}
+                {case_name}
+            </a>
+            <h1 class=format!("{SERIF_H1} mt-1")>{intake_heading(&client_name(answers))}</h1>
+        </div>
+    }
+    .into_any()
+}
+
 fn intake_heading(client: &str) -> String {
     if client.is_empty() {
         "General intake".to_string()
