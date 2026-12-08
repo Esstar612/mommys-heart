@@ -13,7 +13,7 @@ use crate::components::design::{
 use crate::components::guard::require_login;
 use crate::components::layout::Layout;
 use crate::components::loading::Loading;
-use crate::helpers::format::{date_parts, encode_query};
+use crate::helpers::format::{clock_label, date_parts, encode_query, long_date};
 use crate::server_fns::case_notes::{
     add_case_note_addendum, admin_inspect_case_note_draft, case_note_access,
     create_case_note_draft, discard_case_note_draft, file_case_note_document,
@@ -889,27 +889,6 @@ enum Phase {
     Edit(Option<CaseNoteDetail>),
     Record,
     Confirmed(CaseNoteDetail),
-}
-
-fn clock_label(stamp: &str) -> String {
-    let Some(time) = stamp.get(11..16) else {
-        return String::new();
-    };
-    let hour = time.get(..2).and_then(|h| h.parse::<u32>().ok()).unwrap_or(0);
-    let minute = time.get(3..5).unwrap_or("00");
-    let suffix = if hour >= 12 { "PM" } else { "AM" };
-    let hour12 = match hour % 12 {
-        0 => 12,
-        h => h,
-    };
-    format!("{hour12}:{minute} {suffix}")
-}
-
-fn long_date(stamp: &str) -> String {
-    match date_parts(stamp) {
-        Some((month, day, year)) => format!("{month} {day}, {year}"),
-        None => stamp.to_string(),
-    }
 }
 
 fn short_stamp(stamp: &str) -> String {
