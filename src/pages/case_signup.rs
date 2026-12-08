@@ -288,9 +288,9 @@ pub fn ApplyStepper(current: usize) -> impl IntoView {
                 "flex flex-none items-center gap-2"
             };
             let label_class = if is_current {
-                "text-[14.5px] font-bold"
+                "whitespace-nowrap text-[14.5px] font-bold"
             } else {
-                "sr-only text-[14.5px] font-semibold sm:not-sr-only"
+                "sr-only whitespace-nowrap text-[14.5px] font-semibold sm:not-sr-only"
             };
             let connector = (step < STEPS.len()).then(|| {
                 let colour = if done { "bg-ok-700" } else { "bg-slate-700" };
