@@ -1354,6 +1354,14 @@ fn CaseNoteEditor(
     };
     let row_count = start.follow_ups.len();
     let show_prompts = RwSignal::new(has_prompts(&start.narrative));
+    let legacy_areas = StoredValue::new(
+        start
+            .service_areas
+            .iter()
+            .copied()
+            .filter(|area| !NOTE_PURPOSES.contains(area))
+            .collect::<Vec<_>>(),
+    );
     let draft = RwSignal::new(start);
     let case_sv = StoredValue::new(case_id);
     let client_name = StoredValue::new(context.client_name.clone());
@@ -1405,9 +1413,6 @@ fn CaseNoteEditor(
             saver.schedule();
         }
     });
-    if needs_fold {
-        saver.schedule();
-    }
 
     let title = move || {
         draft
@@ -1695,6 +1700,7 @@ fn CaseNoteEditor(
         NOTE_PURPOSES
             .iter()
             .copied()
+            .chain(legacy_areas.get_value())
             .map(|area| {
                 let on = move || draft.with(|d| d.service_areas.contains(&area));
                 view! {
