@@ -73,6 +73,7 @@ pub fn CaseSignupVerifyPage() -> impl IntoView {
         );
         if has_error() {
             base.replace("border border-sand-500", "border-2 border-danger-600")
+                .replace("focus:border-primary-600", "focus:border-danger-600")
                 .replace("bg-white", "bg-danger-50")
         } else {
             base

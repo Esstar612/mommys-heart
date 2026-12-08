@@ -153,3 +153,8 @@
     }
   }
 }
+
+.apply-page :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 3px solid var(--color-info-600);
+  outline-offset: 2px;
+}

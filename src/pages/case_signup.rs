@@ -236,7 +236,7 @@ pub fn ApplyChrome(#[prop(optional)] narrow: bool, children: Children) -> impl I
     provide_context(OrgPhone(phone));
     let width = if narrow { "sm:max-w-[760px]" } else { "sm:max-w-[900px]" };
     view! {
-        <div class="min-h-screen bg-slate-950 text-[15.5px] leading-[1.55] text-slate-200">
+        <div class="apply-page min-h-screen bg-slate-950 text-[15.5px] leading-[1.55] text-slate-200">
             <header class="border-b border-slate-800 bg-white">
                 <div class="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-x-5 gap-y-2 px-4 py-2 sm:px-8 sm:py-3">
                     <A
@@ -641,6 +641,7 @@ fn ErrorMessage(id: String, message: String) -> impl IntoView {
 
 fn invalid_class(base: &str) -> String {
     base.replace("border border-sand-500", "border-2 border-danger-600")
+        .replace("focus:border-primary-600", "focus:border-danger-600")
         .replace("bg-white", "bg-danger-50")
 }
 
@@ -980,7 +981,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                         id="apply-error-summary"
                         node_ref=summary_ref
                         tabindex="-1"
-                        class="rounded-2xl border-2 border-danger-600 bg-danger-50 px-5 py-4 focus:outline-none focus-visible:outline-3 focus-visible:outline-info-600"
+                        class="rounded-2xl border-2 border-danger-600 bg-danger-50 px-5 py-4"
                     >
                         <p class="flex items-center gap-2 font-bold text-danger-700">
                             {icon(Icon::Warning, "h-4 w-4 flex-none")}
