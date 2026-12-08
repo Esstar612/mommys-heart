@@ -523,14 +523,11 @@ impl CaseNoteDraftInput {
         finish_validation(errors)
     }
 
-    pub fn validate_for_finalization(
+    pub fn finalization_errors(
         &self,
         now: &str,
-        typed_signature_name: &str,
-        current_full_name: &str,
-        accuracy_confirmed: bool,
         assignee_ids: Option<&[String]>,
-    ) -> Result<ValidatedCaseNoteFinalization, Vec<CaseNoteValidationError>> {
+    ) -> (CaseNoteDraftInput, Vec<CaseNoteValidationError>) {
         let mut input = self.normalized();
         input.narrative = strip_unanswered_prompts(&input.narrative);
         let mut errors = input.validate_draft().err().unwrap_or_default();
@@ -630,6 +627,18 @@ impl CaseNoteDraftInput {
             }
         }
 
+        (input, errors)
+    }
+
+    pub fn validate_for_finalization(
+        &self,
+        now: &str,
+        typed_signature_name: &str,
+        current_full_name: &str,
+        accuracy_confirmed: bool,
+        assignee_ids: Option<&[String]>,
+    ) -> Result<ValidatedCaseNoteFinalization, Vec<CaseNoteValidationError>> {
+        let (input, mut errors) = self.finalization_errors(now, assignee_ids);
         let signature_name = normalize_space(typed_signature_name);
         let current_full_name = normalize_space(current_full_name);
         if !accuracy_confirmed {
