@@ -4,9 +4,9 @@ use leptos_router::components::A;
 use leptos_router::hooks::use_navigate;
 
 use super::{
-    card_header, copy_with_status, loading_card, month_day, newer_breakdown, newer_fact, pill,
+    card_header, copy_with_status, loading_card, CardMenu, month_day, newer_breakdown, newer_fact, pill,
     restricted_notice, source_chips, source_label, summary_badge, when, when_long, AiOverview,
-    CardHeader, MenuItem, MoreMenu, AI_BODY, AI_CARD, AI_FOOT, ALERT_TEXT, BTN_BLUE, BTN_SOFT,
+    CardHeader, MenuItem, AI_BODY, AI_CARD, AI_FOOT, ALERT_TEXT, BTN_BLUE, BTN_SOFT,
     NOTICE, NOTICE_RED, NOTICE_YELLOW,
 };
 use crate::components::design::{icon, Icon, Tone, BTN, ERRMSG, FIELD, HINT, INPUT, LBL, LINK};
@@ -42,6 +42,23 @@ fn section_box(section: SummarySection) -> &'static str {
 }
 
 type ShownStatement = (AiStatement, Option<String>);
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const DATE_SEPARATOR: &str = " \u{b7} ";
+
+fn split_dated(line: &str) -> Option<(&str, &str)> {
+    let (head, rest) = line.split_once(DATE_SEPARATOR)?;
+    let (month, day) = head.split_once(' ')?;
+    (MONTHS.contains(&month) && day.parse::<u8>().is_ok()).then_some((head, rest))
+}
+
+fn statement_line(section: SummarySection, statement: &AiStatement) -> String {
+    let text = statement.text.trim();
+    if section == SummarySection::RecentDevelopments && !statement.date.is_empty() {
+        format!("{}{DATE_SEPARATOR}{text}", month_day(&statement.date))
+    } else {
+        text.to_string()
+    }
+}
 
 fn reviewed_statements(summary: &SummaryView, section: SummarySection) -> Vec<ShownStatement> {
     let mut shown: Vec<ShownStatement> = summary
@@ -61,7 +78,8 @@ fn reviewed_statements(summary: &SummaryView, section: SummarySection) -> Vec<Sh
             (AiStatement { date: String::new(), text, sources: Vec::new() }, editor.clone())
         };
         for (statement, by) in shown {
-            if by.is_none() && removed.iter().any(|r| r == statement.text.trim()) {
+            let dated = statement_line(section, &statement);
+            if by.is_none() && removed.iter().any(|r| r == statement.text.trim() || *r == dated) {
                 next.extend(added.next().map(reviewer_line));
             } else {
                 next.push((statement, by));
@@ -107,13 +125,23 @@ fn section_body(
             <ul class="flex flex-col gap-1">
                 {statements
                     .iter()
-                    .map(|(s, by)| view! {
+                    .map(|(s, by)| {
+                        let (date, text) = if s.date.is_empty() {
+                            match split_dated(&s.text) {
+                                Some((date, rest)) => (date.to_string(), rest.to_string()),
+                                None => (String::new(), s.text.clone()),
+                            }
+                        } else {
+                            (month_day(&s.date), s.text.clone())
+                        };
+                        view! {
                         <li>
-                            {(!s.date.is_empty()).then(|| view! { <strong>{month_day(&s.date)}</strong>" \u{b7} " })}
-                            {s.text.clone()}
+                            {(!date.is_empty()).then(|| view! { <strong>{date}</strong>" \u{b7} " })}
+                            {text}
                             {source_chips(case_id, &s.sources, sources)}
                             {edited_marker(&history, by.as_deref())}
                         </li>
+                        }
                     })
                     .collect_view()}
             </ul>
@@ -257,7 +285,7 @@ fn summary_card(
     let facts = match (&shown, &latest) {
         (_, Some(run)) if generating => vec![
             ("Started", when(&run.started_at)),
-            ("Covering", records.clone()),
+            ("Covering", super::covering(&ov)),
             ("Review", "Not yet".to_string()),
             ("Newer info", "Included".to_string()),
         ],
@@ -282,7 +310,7 @@ fn summary_card(
         ],
     };
 
-    let actions = shown.clone().map(|s| {
+    let menu = shown.clone().filter(|_| !generating).map(|s| {
         let navigate = use_navigate();
         let history = summary_history_href(&case_id);
         let text = summary_text(&s);
@@ -294,7 +322,7 @@ fn summary_card(
             },
             MenuItem {
                 label: super::refresh_label(&ov),
-                disabled: !can_start || generating || super::nothing_new(&ov),
+                disabled: !can_start || super::nothing_new(&ov),
                 run: Callback::new(move |_| ai.start(true)),
             },
         ];
@@ -305,14 +333,7 @@ fn summary_card(
                 run: Callback::new(move |_| copy_with_status(text.clone(), copied)),
             });
         }
-        view! {
-            <A href=super::sources_href(&case_id) attr:class=BTN_SOFT>
-                {icon(Icon::Link, "h-4 w-4 flex-none")}
-                "View sources"
-            </A>
-            <MoreMenu id="ai-summary" label="More summary actions" items=items />
-        }
-        .into_any()
+        CardMenu { id: "ai-summary", label: "More summary actions", items }
     });
 
     let header = card_header(CardHeader {
@@ -322,7 +343,8 @@ fn summary_card(
         state,
         facts,
         facts_label: "About this summary",
-        actions,
+        sources_href: (shown.is_some() && !generating).then(|| super::sources_href(&case_id)),
+        menu,
     });
 
     let start_error = move || {
@@ -490,37 +512,41 @@ fn summary_card(
                 .iter()
                 .map(|e| line_count(&e.removed).max(line_count(&e.added)))
                 .sum();
-            let detail = if edits == 0 {
-                "No edits were made during review.".to_string()
-            } else {
-                format!(
-                    "The reviewer changed {} before marking the whole summary reviewed. Their wording is shown and marked.",
-                    super::plural(edits as i64, "statement", "statements")
-                )
-            };
             let history = summary_history_href(&case_id);
+            let detail = if edits == 0 {
+                view! { "No edits were made during review." }.into_any()
+            } else {
+                view! {
+                    {format!(
+                        "The reviewer changed {} before marking the whole summary reviewed. ",
+                        super::plural(edits as i64, "statement", "statements")
+                    )}
+                    <A href=history attr:class=LINK>"See edits in summary history"</A>
+                }
+                .into_any()
+            };
             view! {
-                <p class="text-[13.5px] text-slate-400">
-                    {detail}
-                    {(edits > 0).then(|| view! { " " <A href=history attr:class=LINK>"See the original wording in summary history"</A> })}
-                </p>
+                <p class="text-[13.5px] text-slate-400">{detail}</p>
+                <p class=HINT>"The summary has one review status: not reviewed, reviewed, or reviewed with edits."</p>
             }
         });
         let summary_sv = StoredValue::new(s.clone());
+        let opener = NodeRef::<leptos::html::Button>::new();
         view! {
             <div class=AI_FOOT>
                 <div class="flex min-w-0 flex-[1_1_320px] flex-col gap-1">
-                    <p class="text-[13.5px] text-slate-500">{UNVERIFIED_NOTE}</p>
+                    <p class="hidden text-[13.5px] text-slate-500 sm:block">{UNVERIFIED_NOTE}</p>
                     {reviewed_line}
-                    <p class="text-[13.5px] font-semibold text-ok-700" role="status" aria-live="polite">{move || copied.get()}</p>
+                    <p class="text-[13.5px] font-semibold text-ok-700 empty:hidden" role="status" aria-live="polite">{move || copied.get()}</p>
                 </div>
                 {can_review.then(|| view! {
                     <button
                         type="button"
-                        class=BTN_BLUE
+                        node_ref=opener
+                        class=move || format!("{BTN_BLUE} w-full sm:w-auto {}", if reviewing.get() { "hidden" } else { "" })
                         aria-expanded=move || reviewing.get().to_string()
                         aria-controls="ai-summary-review"
-                        on:click=move |_| reviewing.update(|open| *open = !*open)
+                        on:click=move |_| reviewing.set(true)
                     >
                         {icon(Icon::Check, "h-4 w-4 flex-none")}
                         "Mark summary as reviewed"
@@ -529,7 +555,7 @@ fn summary_card(
             </div>
             {can_review.then(|| view! {
                 <Show when=move || reviewing.get()>
-                    <ReviewForm ai=ai summary=summary_sv.get_value() open=reviewing />
+                    <ReviewForm ai=ai summary=summary_sv.get_value() open=reviewing opener=opener />
                 </Show>
             })}
         }
@@ -550,10 +576,30 @@ fn summary_card(
     .into_any()
 }
 
-fn statement_lines(statements: &[AiStatement]) -> String {
+fn statement_lines(section: SummarySection, statements: &[AiStatement]) -> String {
     statements
         .iter()
-        .map(|s| s.text.trim().to_string())
+        .map(|s| statement_line(section, s))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn keep_dates(before: &str, after: &str) -> String {
+    let originals: Vec<&str> = before.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    after
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .enumerate()
+        .map(|(i, line)| {
+            let date = originals.get(i).and_then(|o| split_dated(o)).map(|(d, _)| d);
+            match date {
+                Some(date) if split_dated(line).is_none() && !originals.contains(&line) => {
+                    format!("{date}{DATE_SEPARATOR}{line}")
+                }
+                _ => line.to_string(),
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -573,16 +619,22 @@ fn line_diff(before: &str, after: &str) -> (String, String) {
 }
 
 #[component]
-fn ReviewForm(ai: AiOverview, summary: SummaryView, open: RwSignal<bool>) -> impl IntoView {
+fn ReviewForm(
+    ai: AiOverview,
+    summary: SummaryView,
+    open: RwSignal<bool>,
+    opener: NodeRef<leptos::html::Button>,
+) -> impl IntoView {
     let with_edits = RwSignal::new(false);
     let reason = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let reason_error = RwSignal::new(String::new());
     let content = summary.content.clone().unwrap_or_default();
-    let originals: Vec<(SummarySection, String)> = SummarySection::ALL
+    let originals: Vec<(SummarySection, String)> = UP_FRONT
         .iter()
-        .map(|s| (*s, statement_lines(content.section(*s))))
+        .chain(EXPANDED.iter())
+        .map(|s| (*s, statement_lines(*s, content.section(*s))))
         .collect();
     let drafts: Vec<RwSignal<String>> = originals
         .iter()
@@ -599,7 +651,12 @@ fn ReviewForm(ai: AiOverview, summary: SummaryView, open: RwSignal<bool>) -> imp
                     .iter()
                     .zip(drafts.iter())
                     .filter_map(|((section, before), draft)| {
-                        let (removed, added) = line_diff(before, &draft.get_untracked());
+                        let after = if *section == SummarySection::RecentDevelopments {
+                            keep_dates(before, &draft.get_untracked())
+                        } else {
+                            draft.get_untracked()
+                        };
+                        let (removed, added) = line_diff(before, &after);
                         (!removed.is_empty() || !added.is_empty()).then_some(SummaryEditInput {
                             section: *section,
                             removed,
@@ -642,6 +699,7 @@ fn ReviewForm(ai: AiOverview, summary: SummaryView, open: RwSignal<bool>) -> imp
             match result {
                 Ok(()) => {
                     let _ = open.try_set(false);
+                    let _ = ai.focus_status.try_set(Some("ai-summary-heading-status"));
                     ai.reload();
                 }
                 Err(e) => {
@@ -651,7 +709,14 @@ fn ReviewForm(ai: AiOverview, summary: SummaryView, open: RwSignal<bool>) -> imp
         });
     };
 
+    let first_choice = NodeRef::<leptos::html::Input>::new();
+    request_animation_frame(move || {
+        if let Some(el) = first_choice.get_untracked() {
+            let _ = el.focus();
+        }
+    });
     let choice = move |label: &'static str, value: bool| {
+        let node = if value { NodeRef::new() } else { first_choice };
         view! {
             <label class=move || {
                 format!(
@@ -661,6 +726,7 @@ fn ReviewForm(ai: AiOverview, summary: SummaryView, open: RwSignal<bool>) -> imp
             }>
                 <input
                     type="radio"
+                    node_ref=node
                     name="ai-review-result"
                     class="h-4 w-4 accent-[#1a66a8]"
                     prop:checked=move || with_edits.get() == value
@@ -682,9 +748,12 @@ fn ReviewForm(ai: AiOverview, summary: SummaryView, open: RwSignal<bool>) -> imp
                 !r.is_empty() || !a.is_empty()
             });
             view! {
-                <details class="rounded-xl border border-slate-800 bg-white px-3.5 py-2">
-                    <summary class="flex min-h-9 items-center justify-between gap-2 font-semibold">
-                        {section.label()}
+                <details class="group rounded-xl border border-slate-800 bg-white px-3.5 py-2">
+                    <summary class="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 font-semibold [&::-webkit-details-marker]:hidden">
+                        <span class="flex items-center gap-2">
+                            {icon(Icon::ChevronRight, "h-4 w-4 flex-none text-slate-500 transition-transform group-open:rotate-90 motion-reduce:transition-none")}
+                            {section.label()}
+                        </span>
                         {move || changed().then(|| pill("Edited", Tone::Blue, Some(Icon::Pencil)))}
                     </summary>
                     <div class=format!("{FIELD} mt-2 pb-1.5")>
@@ -716,7 +785,7 @@ fn ReviewForm(ai: AiOverview, summary: SummaryView, open: RwSignal<bool>) -> imp
             <div class=move || if with_edits.get() { "flex flex-col gap-2" } else { "hidden" }>
                 <p class=LBL>"Edit sections"</p>
                 <p class=HINT>
-                    "One statement per line. Removed and added lines are recorded with your name in the summary history."
+                    "One statement per line. Recent developments keep their dates. Removed and added lines are recorded with your name in the summary history."
                 </p>
                 {section_editors}
             </div>
@@ -741,7 +810,20 @@ fn ReviewForm(ai: AiOverview, summary: SummaryView, open: RwSignal<bool>) -> imp
                 <button type="submit" class=BTN_BLUE prop:disabled=move || busy.get()>
                     {move || if busy.get() { "Saving\u{2026}" } else { "Save review" }}
                 </button>
-                <button type="button" class=BTN on:click=move |_| open.set(false)>"Cancel"</button>
+                <button
+                    type="button"
+                    class=BTN
+                    on:click=move |_| {
+                        open.set(false);
+                        request_animation_frame(move || {
+                            if let Some(el) = opener.get_untracked() {
+                                let _ = el.focus();
+                            }
+                        });
+                    }
+                >
+                    "Cancel"
+                </button>
             </div>
         </form>
     }
