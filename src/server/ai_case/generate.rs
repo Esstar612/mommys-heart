@@ -388,7 +388,12 @@ fn clean_statement(item: StatementReply, dated: bool, inputs: &CaseInputs) -> Op
 }
 
 fn clean(value: Option<String>, max: usize) -> String {
-    truncate(value.unwrap_or_default().trim(), max)
+    let flat = value
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    truncate(&flat, max)
 }
 
 fn clean_ref(value: &str) -> String {
