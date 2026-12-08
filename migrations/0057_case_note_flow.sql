@@ -77,10 +77,13 @@ DECLARE
     parent_id TEXT;
     parent_state TEXT;
 BEGIN
-    IF TG_OP = 'DELETE' THEN
-        parent_id := OLD.note_id;
-    ELSE
+    IF TG_OP = 'UPDATE' AND NEW.note_id IS DISTINCT FROM OLD.note_id THEN
+        RAISE EXCEPTION 'a follow-up cannot move to another case note';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
         parent_id := NEW.note_id;
+    ELSE
+        parent_id := OLD.note_id;
     END IF;
     SELECT state INTO parent_state FROM case_notes WHERE id = parent_id;
 

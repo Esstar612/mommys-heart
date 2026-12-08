@@ -21,6 +21,8 @@ pub struct CaseNoteAccessSummary {
     pub can_view: bool,
     pub can_add: bool,
     pub can_inspect_drafts: bool,
+    #[serde(default)]
+    pub accepts_changes: bool,
 }
 
 macro_rules! coded_enum {
@@ -527,7 +529,7 @@ impl CaseNoteDraftInput {
         assignee_ids: Option<&[String]>,
     ) -> Result<ValidatedCaseNoteFinalization, Vec<CaseNoteValidationError>> {
         let mut input = self.normalized();
-        input.follow_ups.retain(|follow_up| !follow_up.is_blank());
+        input.narrative = strip_unanswered_prompts(&input.narrative);
         let mut errors = input.validate_draft().err().unwrap_or_default();
         let today = now.get(..10).unwrap_or_default();
         let now_time = now.get(11..16).unwrap_or_default();
@@ -580,21 +582,10 @@ impl CaseNoteDraftInput {
             "Write what happened before finalizing.",
             &mut errors,
         );
-        if input
-            .narrative
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .all(|line| NARRATIVE_PROMPTS.contains(&line))
-            && !input.narrative.is_empty()
-        {
-            push_error(
-                &mut errors,
-                "narrative",
-                "Answer at least one prompt, or delete them and write the note your own way.",
-            );
-        }
         for (index, follow_up) in input.follow_ups.iter().enumerate() {
+            if follow_up.is_blank() {
+                continue;
+            }
             if follow_up.title.is_empty() {
                 push_error(
                     &mut errors,
@@ -651,6 +642,7 @@ impl CaseNoteDraftInput {
         }
 
         if errors.is_empty() {
+            input.follow_ups.retain(|follow_up| !follow_up.is_blank());
             let total_minutes = input.total_minutes.or_else(|| input.calculated_total_minutes());
             Ok(ValidatedCaseNoteFinalization {
                 input,
@@ -662,6 +654,66 @@ impl CaseNoteDraftInput {
             Err(errors)
         }
     }
+}
+
+pub fn strip_unanswered_prompts(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if NARRATIVE_PROMPTS.contains(&lines[i].trim()) {
+            let mut end = i + 1;
+            while end < lines.len() && !NARRATIVE_PROMPTS.contains(&lines[end].trim()) {
+                end += 1;
+            }
+            if lines[i + 1..end].iter().all(|line| line.trim().is_empty()) {
+                i = end;
+                continue;
+            }
+        }
+        kept.push(lines[i]);
+        i += 1;
+    }
+    kept.join("\n").trim().to_string()
+}
+
+pub fn has_prompts(text: &str) -> bool {
+    text.lines().any(|line| NARRATIVE_PROMPTS.contains(&line.trim()))
+}
+
+pub fn fold_v1_fields(draft: &mut CaseNoteDraftInput) {
+    let sections = [
+        ("Location", std::mem::take(&mut draft.location)),
+        ("Participants", std::mem::take(&mut draft.participant_summary)),
+        ("Purpose", std::mem::take(&mut draft.purpose)),
+        ("Client reported", std::mem::take(&mut draft.client_reported_info)),
+        ("Verified or observed", std::mem::take(&mut draft.verified_observed_info)),
+        ("Actions taken", std::mem::take(&mut draft.actions_taken)),
+        ("Outcome or response", std::mem::take(&mut draft.outcome_response)),
+        ("Progress and barriers", std::mem::take(&mut draft.progress_barriers)),
+        ("Urgency details", std::mem::take(&mut draft.urgency_details)),
+        ("Next steps", std::mem::take(&mut draft.next_steps)),
+    ];
+    let mut narrative = draft.narrative.trim().to_string();
+    for (label, text) in sections {
+        if text.trim().is_empty() {
+            continue;
+        }
+        if !narrative.is_empty() {
+            narrative.push_str("\n\n");
+        }
+        narrative.push_str(&format!("{label}: {}", text.trim()));
+    }
+    draft.narrative = narrative;
+    if draft.total_minutes.is_none() {
+        draft.total_minutes = draft.calculated_total_minutes();
+    }
+    draft.end_time.clear();
+    draft.contact_category = None;
+    draft.contact_direction = None;
+    draft.completion_outcome = None;
+    draft.information_sources.clear();
+    draft.next_steps_not_applicable = false;
 }
 
 pub fn follow_up_field(index: usize, field: &str) -> String {
@@ -937,7 +989,11 @@ pub async fn case_note_access(case_id: String) -> Result<CaseNoteAccessSummary, 
         return Ok(CaseNoteAccessSummary::default());
     }
     let capabilities = capabilities_on(&user, &case_id).await.unwrap_or_default();
+    let accepts_changes = crate::server::db::case_notes::case_accepts_changes(&case_id)
+        .await
+        .map_err(note_error)?;
     Ok(CaseNoteAccessSummary {
+        accepts_changes,
         can_view: capabilities.contains(&CaseCapability::ViewCase),
         can_add: capabilities.contains(&CaseCapability::AddNotes),
         can_inspect_drafts: user.role.has_operations_admin_permissions()
@@ -962,7 +1018,7 @@ pub async fn list_case_notes(
     let filters = filters.validate().map_err(validation_text)?;
     case_notes::page(&case_id, &filters, offset, limit, &user)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(note_error)
 }
 
 #[server(prefix = "/api")]
@@ -980,7 +1036,7 @@ pub async fn load_case_note(note_id: String) -> Result<Option<CaseNoteDetail>, S
         user.role.has_operations_admin_permissions(),
     )
     .await
-    .map_err(ServerFnError::new)
+    .map_err(note_error)
 }
 
 #[server(prefix = "/api")]
@@ -994,7 +1050,7 @@ pub async fn load_case_note_context(case_id: String) -> Result<CaseNoteContext, 
     require_cap(&user, &case_id, CaseCapability::ViewCase).await?;
     case_notes::context(&case_id)
         .await
-        .map_err(ServerFnError::new)?
+        .map_err(note_error)?
         .ok_or_else(|| ServerFnError::new("Case not found."))
 }
 
@@ -1014,7 +1070,7 @@ pub async fn create_case_note_draft(
     draft.validate_draft().map_err(validation_text)?;
     case_notes::create_draft(&case_id, &user, &draft)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(note_error)
 }
 
 #[server(prefix = "/api")]
@@ -1033,7 +1089,7 @@ pub async fn save_case_note_draft(
     draft.validate_draft().map_err(validation_text)?;
     case_notes::save_draft(&note_id, &user, &draft)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(note_error)
 }
 
 #[server(prefix = "/api")]
@@ -1042,6 +1098,8 @@ pub async fn finalize_case_note_draft(
     draft: CaseNoteDraftInput,
     signature_name: String,
     accuracy_confirmed: bool,
+    client_now: String,
+    utc_offset_minutes: i32,
 ) -> Result<FinalizeOutcome, ServerFnError> {
     use crate::server::db::{case_notes, case_plan};
     use crate::server::permissions::require_user;
@@ -1056,15 +1114,16 @@ pub async fn finalize_case_note_draft(
     }
     case_notes::save_draft(&note_id, &user, &saved)
         .await
-        .map_err(ServerFnError::new)?;
+        .map_err(note_error)?;
     let assignee_ids = case_plan::assignees(&case_id)
         .await
-        .map_err(ServerFnError::new)?
+        .map_err(note_error)?
         .into_iter()
         .map(|assignee| assignee.id)
         .collect::<Vec<_>>();
+    let now = client_local_now(&client_now, utc_offset_minutes)?;
     let finalization = match saved.validate_for_finalization(
-        &now_local(),
+        &now,
         &signature_name,
         &user.full_name(),
         accuracy_confirmed,
@@ -1091,7 +1150,7 @@ pub async fn discard_case_note_draft(note_id: String) -> Result<(), ServerFnErro
     let _case_id = authorized_note_case(&user, &note_id, CaseCapability::AddNotes).await?;
     case_notes::discard_draft(&note_id, &user)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(note_error)
 }
 
 #[server(prefix = "/api")]
@@ -1108,7 +1167,7 @@ pub async fn admin_inspect_case_note_draft(
     let _case_id = authorized_note_case(&user, &note_id, CaseCapability::ViewCase).await?;
     case_notes::admin_inspect_draft(&note_id, &user)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(note_error)
 }
 
 #[server(prefix = "/api")]
@@ -1126,7 +1185,7 @@ pub async fn add_case_note_addendum(
     let input = input.validate(&user.full_name()).map_err(validation_text)?;
     let addendum = case_notes::add_addendum(&note_id, &user, &input)
         .await
-        .map_err(ServerFnError::new)?;
+        .map_err(note_error)?;
     // The filed document always carries the whole record, so an addendum means
     // the document is written again with it included.
     crate::server::case_note_records::file_note_in_background(note_id);
@@ -1152,7 +1211,7 @@ pub async fn load_case_note_document(note_id: String) -> Result<CaseNoteDocument
     // Only a note this account may actually read has a document to point at.
     let Some(detail) = case_notes::get_visible(&note_id, &user, false)
         .await
-        .map_err(ServerFnError::new)?
+        .map_err(note_error)?
     else {
         return Ok(CaseNoteDocument::default());
     };
@@ -1210,7 +1269,7 @@ pub async fn list_case_note_audit(
     require_cap(&user, &case_id, CaseCapability::ViewCase).await?;
     case_notes::audit_page(&case_id, &note_id, offset, limit, &user)
         .await
-        .map_err(ServerFnError::new)
+        .map_err(note_error)
 }
 
 #[cfg(feature = "ssr")]
@@ -1233,8 +1292,19 @@ async fn authorized_note_case(
 }
 
 #[cfg(feature = "ssr")]
-fn now_local() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+fn client_local_now(client_now: &str, utc_offset_minutes: i32) -> Result<String, ServerFnError> {
+    const MAX_OFFSET_MINUTES: i32 = 14 * 60;
+    let offset = utc_offset_minutes.clamp(-MAX_OFFSET_MINUTES, MAX_OFFSET_MINUTES);
+    let expected = chrono::Utc::now() + chrono::Duration::minutes(i64::from(offset));
+    let parsed = chrono::NaiveDateTime::parse_from_str(client_now.trim(), "%Y-%m-%d %H:%M")
+        .map_err(|_| ServerFnError::new("Your device sent an unreadable date. Reload the page and try again."))?;
+    let drift = (parsed.date() - expected.date_naive()).num_days().abs();
+    if drift > 1 {
+        return Err(ServerFnError::new(
+            "Your device's date looks wrong. Check the clock on this device and try again.",
+        ));
+    }
+    Ok(parsed.format("%Y-%m-%d %H:%M").to_string())
 }
 
 /// File a just-finalized note's document, without making the author wait for
@@ -1264,21 +1334,22 @@ fn require_staff(user: &crate::server_fns::users::User) -> Result<(), ServerFnEr
 fn note_error(error: sqlx::Error) -> ServerFnError {
     match error {
         sqlx::Error::Protocol(message) => ServerFnError::new(message),
-        other => ServerFnError::new(other),
+        other => {
+            tracing::error!("case notes: {other}");
+            ServerFnError::new("Case notes are unavailable right now. Try again in a moment.")
+        }
     }
 }
 
 #[cfg(feature = "ssr")]
 fn validation_text(errors: Vec<CaseNoteValidationError>) -> ServerFnError {
-    ServerFnError::new(validation_message(&errors))
-}
-
-pub fn validation_message(errors: &[CaseNoteValidationError]) -> String {
-    errors
-        .iter()
-        .map(|e| format!("{}: {}", e.field, e.message))
-        .collect::<Vec<_>>()
-        .join(" ")
+    ServerFnError::new(
+        errors
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 pub fn normalize_multiline(s: &str) -> String {
