@@ -103,24 +103,7 @@ const LEGAL_MATTER_KEYS: &[&str] = &[
     "Need or service category",
 ];
 
-const CASE_FIELD_ALLOWED: &[&str] = &[
-    "court",
-    "docket type",
-    "case type",
-    "matter type",
-    "status",
-    "hearing",
-    "referral source",
-    "outcome",
-    "closed on",
-    "completed on",
-    "county",
-    "jurisdiction",
-];
-
-const CASE_FIELD_BLOCKED: &[&str] = &[
-    "phone", "email", "address", "birth", "dob", "name", "contact", "number", "volunteer",
-];
+const CASE_FIELD_ALLOWED: &[&str] = &["Court", "Intake completed on", "Outcome", "Case closed on"];
 
 pub struct InputRecord {
     pub source: NewSourceRecord,
@@ -307,9 +290,7 @@ fn record(
 }
 
 fn allowed_case_field(key: &str) -> bool {
-    let key = key.to_lowercase();
-    CASE_FIELD_ALLOWED.iter().any(|a| key.contains(a))
-        && !CASE_FIELD_BLOCKED.iter().any(|b| key.contains(b))
+    CASE_FIELD_ALLOWED.contains(&key.trim())
 }
 
 fn is_application(property: &AiProperty) -> bool {
