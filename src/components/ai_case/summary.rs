@@ -324,9 +324,9 @@ fn summary_card(
         )
     } else if out_of_date && shown.is_some() {
         let since = shown.as_ref().map(|s| month_day(&s.finished_at)).unwrap_or_default();
-        let count = super::plural(ov.newer_info.count, "record", "records");
+        let count = super::plural(ov.newer_info.count, "update", "updates");
         let message = format!(
-            "This summary doesn't include {count} added since {since}: {}.",
+            "This summary doesn't include {count} made since {since}: {}.",
             newer_breakdown(&ov.newer_info)
         );
         Some(

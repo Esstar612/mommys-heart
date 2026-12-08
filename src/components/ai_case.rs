@@ -110,6 +110,12 @@ pub fn newer_breakdown(newer: &NewerInfo) -> String {
     if newer.legal_memos > 0 {
         parts.push(plural(newer.legal_memos, "approved legal memo", "approved legal memos"));
     }
+    if newer.tasks > 0 {
+        parts.push(plural(newer.tasks, "task update", "task updates"));
+    }
+    if newer.case_details > 0 {
+        parts.push(plural(newer.case_details, "change to case details", "changes to case details"));
+    }
     join_and(&parts)
 }
 
@@ -117,7 +123,7 @@ pub fn newer_fact(newer: &NewerInfo) -> String {
     if newer.count == 0 {
         "None waiting".to_string()
     } else {
-        format!("{} waiting", plural(newer.count, "record", "records"))
+        format!("{} waiting", plural(newer.count, "update", "updates"))
     }
 }
 
