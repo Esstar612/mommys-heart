@@ -363,15 +363,3 @@ pub async fn count_for_contact(contact_id: &str) -> Result<i64, sqlx::Error> {
         .fetch_one(pool())
         .await
 }
-
-pub async fn added_at(
-    case_id: &str,
-) -> Result<std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>, sqlx::Error> {
-    sqlx::query_as::<_, (String, chrono::DateTime<chrono::Utc>)>(
-        "SELECT id, created_at FROM case_contacts WHERE case_id = $1",
-    )
-    .bind(case_id)
-    .fetch_all(pool())
-    .await
-    .map(|rows| rows.into_iter().collect())
-}

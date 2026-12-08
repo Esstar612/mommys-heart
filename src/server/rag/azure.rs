@@ -42,9 +42,22 @@ pub struct ChatReply {
 
 pub enum ChatError {
     Refused(String),
+    TooLong(String),
     Truncated,
     Empty,
     Failed(String),
+}
+
+impl ChatError {
+    pub fn into_message(self) -> String {
+        match self {
+            ChatError::Refused(message)
+            | ChatError::TooLong(message)
+            | ChatError::Failed(message) => message,
+            ChatError::Truncated => "chat reply was cut off".into(),
+            ChatError::Empty => "chat reply was empty".into(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -178,8 +191,7 @@ pub async fn chat_json(
             .next()
             .and_then(|c| c.message.content)
             .unwrap_or_else(|| "{}".to_string())),
-        Err(ChatError::Refused(message) | ChatError::Failed(message)) => Err(message),
-        Err(ChatError::Truncated | ChatError::Empty) => Err("chat reply was empty".into()),
+        Err(error) => Err(error.into_message()),
     }
 }
 
@@ -193,8 +205,15 @@ pub async fn chat_json_reply(
     let model = response.model.unwrap_or_default();
     let choice = response.choices.into_iter().next().ok_or(ChatError::Empty)?;
     let finish_reason = choice.finish_reason.unwrap_or_default();
-    if finish_reason == "length" {
-        return Err(ChatError::Truncated);
+    match finish_reason.as_str() {
+        "length" => return Err(ChatError::Truncated),
+        "content_filter" => {
+            return Err(ChatError::Refused(
+                "The AI service declined to process these records. Try again later or contact an admin."
+                    .into(),
+            ))
+        }
+        _ => {}
     }
     let content = choice.message.content.unwrap_or_default();
     if content.trim().is_empty() {
@@ -249,6 +268,9 @@ async fn send_chat(
         // the raw JSON envelope around it is not.
         if let Some(message) = filtered_message(&body) {
             return Err(ChatError::Refused(message));
+        }
+        if body.contains("context_length_exceeded") || body.contains("maximum context length") {
+            return Err(ChatError::TooLong(format!("chat HTTP {status}: {body}")));
         }
         return Err(ChatError::Failed(format!("chat HTTP {status}: {body}")));
     }

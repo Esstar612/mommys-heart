@@ -683,14 +683,17 @@ pub struct StatusChange {
     pub at: chrono::DateTime<chrono::Utc>,
 }
 
-pub async fn case_status_history(case_id: &str) -> Result<Vec<StatusChange>, sqlx::Error> {
+pub async fn case_status_history(
+    conn: &mut sqlx::PgConnection,
+    case_id: &str,
+) -> Result<Vec<StatusChange>, sqlx::Error> {
     sqlx::query_as::<_, (String, String, String, chrono::DateTime<chrono::Utc>)>(
         "SELECT actor, old_value, new_value, created_at FROM audit_log
          WHERE entity_type = 'case' AND entity_id = $1 AND field = 'status'
          ORDER BY seq",
     )
     .bind(case_id)
-    .fetch_all(pool())
+    .fetch_all(&mut *conn)
     .await
     .map(|rows| {
         rows.into_iter()

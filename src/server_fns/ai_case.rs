@@ -80,6 +80,9 @@ coded_enum!(EligibilityStatus {
 });
 
 pub const AI_NOT_CONFIGURED: &str = "AI isn't configured on this server.";
+pub const LEGAL_MEMO_RESTRICTED: &str =
+    "This version draws on legal memos you don't have access to.";
+pub const PRIVACY_NOTE: &str = "Case note text is sent to the AI service as written; identity fields like the client's address, birth date and contact details are not.";
 pub const POTENTIALLY_ELIGIBLE: &str = "Potentially eligible, verification required";
 pub const ELIGIBILITY_ESTABLISHED: &str = "Criteria met according to documents on record";
 
@@ -167,6 +170,9 @@ pub struct SummaryView {
     pub model: String,
     pub records_through: String,
     pub source_count: i32,
+    pub uses_legal_memos: bool,
+    pub restricted: bool,
+    pub restricted_message: String,
     pub content: Option<SummaryContent>,
     pub review_status: SummaryReviewStatus,
     pub reviewed_by_name: String,
@@ -258,6 +264,7 @@ pub struct ActionView {
     pub eligibility_note: String,
     pub carried_from_action_id: Option<String>,
     pub decision: Option<DecisionView>,
+    pub previous_decision: Option<DecisionView>,
     pub progress: Option<PlanProgress>,
 }
 
@@ -278,6 +285,9 @@ pub struct PlanView {
     pub model: String,
     pub records_through: String,
     pub source_count: i32,
+    pub uses_legal_memos: bool,
+    pub restricted: bool,
+    pub restricted_message: String,
     pub actions: Vec<ActionView>,
     pub sources: Vec<SourceRecordView>,
 }
@@ -289,6 +299,8 @@ pub struct NewerInfo {
     pub contacts: i64,
     pub status_changes: i64,
     pub legal_memos: i64,
+    pub tasks: i64,
+    pub case_details: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -355,6 +367,7 @@ pub struct AiSourceList {
     pub groups: Vec<SourceGroup>,
     pub draft_notes: i64,
     pub folders_not_connected: Vec<String>,
+    pub privacy_note: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -396,6 +409,7 @@ pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnErro
 
     let user = authorize(&case_id).await?;
     let can_edit = can_edit(&user, &case_id).await;
+    let evidence = can_view_evidence(&user, &case_id).await;
     let summary = ai_case::latest_summary(&case_id).await.map_err(db_error)?;
     let summary_shown = match &summary {
         Some(s) if s.status == AiRunStatus::Ready => Some(s.clone()),
@@ -407,23 +421,20 @@ pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnErro
         _ => ai_case::latest_ready_plan(&case_id).await.map_err(db_error)?,
     };
     let gathered = inputs::gather(&case_id).await.map_err(db_error)?;
-    let newer_info = match ai_case::latest_records_through(&case_id)
-        .await
-        .map_err(db_error)?
-    {
-        Some(through) => {
-            ai_case::newer_info(&case_id, through.unwrap_or(chrono::DateTime::UNIX_EPOCH))
-                .await
-                .map_err(db_error)?
-        }
+    let newer_info = match ai_case::newer_info_since(&case_id).await.map_err(db_error)? {
+        Some(since) => ai_case::newer_info(&case_id, since)
+            .await
+            .map_err(db_error)?,
         None => NewerInfo::default(),
     };
     Ok(CaseAiOverview {
-        summary,
-        summary_shown,
-        plan,
-        plan_shown,
-        records_available: (gathered.records.len() + gathered.omitted_notes) as i64,
+        summary: summary.map(|v| restrict_summary(v, evidence)),
+        summary_shown: summary_shown.map(|v| restrict_summary(v, evidence)),
+        plan: plan.map(|v| restrict_plan(v, evidence)),
+        plan_shown: plan_shown.map(|v| restrict_plan(v, evidence)),
+        records_available: (gathered.records.len()
+            + gathered.omitted_notes
+            + gathered.omitted_other) as i64,
         newer_info,
         ai_configured: AzureConfig::from_env().is_configured(),
         can_edit,
@@ -484,6 +495,9 @@ pub async fn review_summary(
         .map_err(db_error)?
         .ok_or_else(|| ServerFnError::new("Summary not found."))?;
     let user = authorize_edit(&header.case_id).await?;
+    if header.uses_legal_memos {
+        require_evidence(&user, &header.case_id).await?;
+    }
     if header.status != AiRunStatus::Ready {
         return Err(ServerFnError::new("Only a finished summary can be reviewed."));
     }
@@ -556,6 +570,9 @@ pub async fn decide_action(
         .map_err(db_error)?
         .ok_or_else(|| ServerFnError::new("Proposed action not found."))?;
     let user = authorize_edit(&header.case_id).await?;
+    if header.uses_legal_memos {
+        require_evidence(&user, &header.case_id).await?;
+    }
     let reason = clean_text(&reason, "reason", MAX_LONG_TEXT).map_err(ServerFnError::new)?;
     if decision != ActionDecision::Approved && reason.is_empty() {
         return Err(ServerFnError::new(format!(
@@ -651,18 +668,26 @@ pub async fn decide_action(
 
 #[server(prefix = "/api")]
 pub async fn summary_history(case_id: String) -> Result<Vec<SummaryView>, ServerFnError> {
-    authorize(&case_id).await?;
-    crate::server::db::ai_case::summary_history(&case_id)
+    let user = authorize(&case_id).await?;
+    let evidence = can_view_evidence(&user, &case_id).await;
+    Ok(crate::server::db::ai_case::summary_history(&case_id)
         .await
-        .map_err(db_error)
+        .map_err(db_error)?
+        .into_iter()
+        .map(|v| restrict_summary(v, evidence))
+        .collect())
 }
 
 #[server(prefix = "/api")]
 pub async fn plan_history(case_id: String) -> Result<Vec<PlanView>, ServerFnError> {
-    authorize(&case_id).await?;
-    crate::server::db::ai_case::plan_history(&case_id)
+    let user = authorize(&case_id).await?;
+    let evidence = can_view_evidence(&user, &case_id).await;
+    Ok(crate::server::db::ai_case::plan_history(&case_id)
         .await
-        .map_err(db_error)
+        .map_err(db_error)?
+        .into_iter()
+        .map(|v| restrict_plan(v, evidence))
+        .collect())
 }
 
 #[server(prefix = "/api")]
@@ -670,11 +695,16 @@ pub async fn ai_sources(case_id: String) -> Result<AiSourceList, ServerFnError> 
     use crate::helpers::new_case_folders::NEW_CASE_FOLDERS;
     use crate::server::db::ai_case;
 
-    authorize(&case_id).await?;
+    let user = authorize(&case_id).await?;
+    let evidence = can_view_evidence(&user, &case_id).await;
     let summary = ai_case::latest_ready_summary(&case_id)
         .await
-        .map_err(db_error)?;
-    let plan = ai_case::latest_ready_plan(&case_id).await.map_err(db_error)?;
+        .map_err(db_error)?
+        .map(|v| restrict_summary(v, evidence));
+    let plan = ai_case::latest_ready_plan(&case_id)
+        .await
+        .map_err(db_error)?
+        .map(|v| restrict_plan(v, evidence));
     let mut groups: Vec<SourceGroup> = SourceKind::ALL
         .iter()
         .map(|kind| SourceGroup {
@@ -721,6 +751,7 @@ pub async fn ai_sources(case_id: String) -> Result<AiSourceList, ServerFnError> 
             .iter()
             .map(|f| f.name.to_string())
             .collect(),
+        privacy_note: PRIVACY_NOTE.to_string(),
     })
 }
 
@@ -733,6 +764,10 @@ pub async fn ai_action_detail(action_id: String) -> Result<ActionDetail, ServerF
         .map_err(db_error)?
         .ok_or_else(|| ServerFnError::new("Proposed action not found."))?;
     let user = authorize(&header.case_id).await?;
+    let evidence = can_view_evidence(&user, &header.case_id).await;
+    if header.uses_legal_memos && !evidence {
+        return Err(ServerFnError::new(LEGAL_MEMO_RESTRICTED));
+    }
     let plan = ai_case::plan(&header.plan_id)
         .await
         .map_err(db_error)?
@@ -754,6 +789,7 @@ pub async fn ai_action_detail(action_id: String) -> Result<ActionDetail, ServerF
         .await
         .map_err(db_error)?
         .into_iter()
+        .filter(|p| evidence || !p.uses_legal_memos)
         .map(|p| p.past)
         .filter(|p| p.plan_version < plan_version)
         .collect();
@@ -813,6 +849,48 @@ async fn can_edit(user: &crate::server_fns::users::User, case_id: &str) -> bool 
     require_cap(user, case_id, CaseCapability::EditCase)
         .await
         .is_ok()
+}
+
+#[cfg(feature = "ssr")]
+async fn can_view_evidence(user: &crate::server_fns::users::User, case_id: &str) -> bool {
+    require_evidence(user, case_id).await.is_ok()
+}
+
+#[cfg(feature = "ssr")]
+async fn require_evidence(
+    user: &crate::server_fns::users::User,
+    case_id: &str,
+) -> Result<(), ServerFnError> {
+    use crate::server::permissions::require_cap;
+    use crate::server_fns::capabilities::CaseCapability;
+
+    require_cap(user, case_id, CaseCapability::ViewEvidence)
+        .await
+        .map_err(|_| ServerFnError::new(LEGAL_MEMO_RESTRICTED))
+}
+
+#[cfg(feature = "ssr")]
+fn restrict_summary(mut view: SummaryView, can_view_evidence: bool) -> SummaryView {
+    if view.uses_legal_memos && !can_view_evidence {
+        view.content = None;
+        view.edits.clear();
+        view.review_reason.clear();
+        view.sources.retain(|s| s.kind != SourceKind::LegalMemo);
+        view.restricted = true;
+        view.restricted_message = LEGAL_MEMO_RESTRICTED.to_string();
+    }
+    view
+}
+
+#[cfg(feature = "ssr")]
+fn restrict_plan(mut view: PlanView, can_view_evidence: bool) -> PlanView {
+    if view.uses_legal_memos && !can_view_evidence {
+        view.actions.clear();
+        view.sources.retain(|s| s.kind != SourceKind::LegalMemo);
+        view.restricted = true;
+        view.restricted_message = LEGAL_MEMO_RESTRICTED.to_string();
+    }
+    view
 }
 
 #[cfg(feature = "ssr")]

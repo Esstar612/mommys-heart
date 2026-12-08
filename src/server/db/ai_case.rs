@@ -54,12 +54,14 @@ pub struct NewAiAction {
 
 pub struct Completion<'a> {
     pub model: &'a str,
+    pub uses_legal_memos: bool,
     pub records_through: Option<DateTime<Utc>>,
     pub sources: &'a [NewSourceRecord],
 }
 
 pub struct PriorDecided {
     pub match_key: String,
+    pub uses_legal_memos: bool,
     pub past: PastAction,
 }
 
@@ -67,6 +69,7 @@ pub struct ActionHeader {
     pub case_id: String,
     pub plan_id: String,
     pub plan_version: Option<i32>,
+    pub uses_legal_memos: bool,
     pub title: String,
     pub team_assignments: Vec<TeamAssignment>,
 }
@@ -178,11 +181,32 @@ struct LockedRun {
     started_by_name: String,
 }
 
+async fn lock_case(tx: &mut Tx<'_>, case_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('ai:' || $1))")
+        .bind(case_id)
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
+}
+
+async fn lock_case_of(tx: &mut Tx<'_>, table: &str, id: &str) -> Result<(), sqlx::Error> {
+    let case_id: Option<String> =
+        sqlx::query_scalar(&format!("SELECT case_id FROM {table} WHERE id = $1"))
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    match case_id {
+        Some(case_id) => lock_case(tx, &case_id).await,
+        None => Ok(()),
+    }
+}
+
 async fn lock_generating(
     tx: &mut Tx<'_>,
     table: &str,
     id: &str,
 ) -> Result<LockedRun, sqlx::Error> {
+    lock_case_of(tx, table, id).await?;
     let row = sqlx::query_as::<_, (String, Option<String>, String)>(&format!(
         "SELECT case_id, started_by_id, started_by_name FROM {table}
          WHERE id = $1 AND status = 'generating' FOR UPDATE"
@@ -243,11 +267,13 @@ pub async fn complete_summary(
     if let Some(actor_id) = &run.started_by_id {
         audit::set_actor_in_transaction(&mut tx, actor_id).await?;
     }
+    insert_sources(&mut tx, "summary_id", summary_id, done.sources).await?;
     let version = next_version(&mut tx, "ai_case_summaries", &run.case_id).await?;
     sqlx::query(
         "UPDATE ai_case_summaries SET
              status = 'ready', version_no = $2, finished_at = now(), model = $3,
-             records_through = $4, source_count = $5, content = $6::jsonb
+             records_through = $4, source_count = $5, content = $6::jsonb,
+             uses_legal_memos = $7
          WHERE id = $1",
     )
     .bind(summary_id)
@@ -256,9 +282,9 @@ pub async fn complete_summary(
     .bind(done.records_through)
     .bind(done.sources.len() as i32)
     .bind(to_json(content)?)
+    .bind(done.uses_legal_memos)
     .execute(&mut *tx)
     .await?;
-    insert_sources(&mut tx, "summary_id", summary_id, done.sources).await?;
     audit::record_in_transaction_with_visibility(
         &mut tx,
         audit::Entity::Case,
@@ -286,7 +312,8 @@ pub async fn complete_plan(
     }
     for (index, action) in actions.iter().enumerate() {
         let action_id = ids::opaque("apa");
-        let carried = prior_decision_for(&mut tx, &run.case_id, &action.match_key).await?;
+        let prior = prior_decision_for(&mut tx, &run.case_id, &action.match_key).await?;
+        let carried = prior.as_ref().map(|(id, _)| id.clone());
         sqlx::query(
             "INSERT INTO ai_plan_actions
                  (id, plan_id, ord, match_key, title, client_need_quote, need_source, step,
@@ -319,7 +346,7 @@ pub async fn complete_plan(
         .bind(&action.eligibility_note)
         .execute(&mut *tx)
         .await?;
-        if let Some(prior_id) = carried {
+        if let Some((prior_id, _)) = prior.filter(|(_, decision)| decision != "deferred") {
             sqlx::query(
                 "INSERT INTO ai_plan_action_decisions
                      (id, action_id, decision, reason, decided_by_id, decided_by_name,
@@ -335,11 +362,12 @@ pub async fn complete_plan(
             .await?;
         }
     }
+    insert_sources(&mut tx, "plan_id", plan_id, done.sources).await?;
     let version = next_version(&mut tx, "ai_action_plans", &run.case_id).await?;
     sqlx::query(
         "UPDATE ai_action_plans SET
              status = 'ready', version_no = $2, finished_at = now(), model = $3,
-             records_through = $4, source_count = $5
+             records_through = $4, source_count = $5, uses_legal_memos = $6
          WHERE id = $1",
     )
     .bind(plan_id)
@@ -347,9 +375,9 @@ pub async fn complete_plan(
     .bind(done.model)
     .bind(done.records_through)
     .bind(done.sources.len() as i32)
+    .bind(done.uses_legal_memos)
     .execute(&mut *tx)
     .await?;
-    insert_sources(&mut tx, "plan_id", plan_id, done.sources).await?;
     audit::record_in_transaction_with_visibility(
         &mut tx,
         audit::Entity::Case,
@@ -369,9 +397,9 @@ async fn prior_decision_for(
     tx: &mut Tx<'_>,
     case_id: &str,
     match_key: &str,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT a.id
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT a.id, d.decision
          FROM ai_plan_actions a
          JOIN ai_action_plans p ON p.id = a.plan_id
          JOIN ai_plan_action_decisions d ON d.action_id = a.id
@@ -383,6 +411,16 @@ async fn prior_decision_for(
     .bind(match_key)
     .fetch_optional(&mut **tx)
     .await
+}
+
+pub async fn begin_plan_phase(plan_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE ai_action_plans SET started_at = now() WHERE id = $1 AND status = 'generating'",
+    )
+    .bind(plan_id)
+    .execute(pool())
+    .await
+    .map(|_| ())
 }
 
 pub async fn fail_summary(summary_id: &str, error: &str) -> Result<(), sqlx::Error> {
@@ -442,6 +480,7 @@ struct SummaryRow {
     model: String,
     records_through: Option<DateTime<Utc>>,
     source_count: i32,
+    uses_legal_memos: bool,
     content: Option<String>,
     review_status: String,
     reviewed_by_name: String,
@@ -451,7 +490,7 @@ struct SummaryRow {
 
 const SUMMARY_SELECT: &str = "SELECT id, case_id, version_no, status, trigger_kind,
     trigger_note, started_by_name, started_at, finished_at, error, prompt_version, model, records_through,
-    source_count, content::text AS content, review_status, reviewed_by_name, reviewed_at,
+    source_count, uses_legal_memos, content::text AS content, review_status, reviewed_by_name, reviewed_at,
     review_reason
  FROM ai_case_summaries";
 
@@ -475,6 +514,9 @@ async fn summary_view(row: SummaryRow) -> Result<SummaryView, sqlx::Error> {
         model: row.model,
         records_through: stamp(row.records_through),
         source_count: row.source_count,
+        uses_legal_memos: row.uses_legal_memos,
+        restricted: false,
+        restricted_message: String::new(),
         review_status: SummaryReviewStatus::from_slug(&row.review_status)
             .unwrap_or(SummaryReviewStatus::NotReviewed),
         reviewed_by_name: row.reviewed_by_name,
@@ -574,20 +616,23 @@ async fn sources_for(
 
 pub struct SummaryHeader {
     pub case_id: String,
+    pub uses_legal_memos: bool,
     pub status: AiRunStatus,
     pub review_status: SummaryReviewStatus,
 }
 
 pub async fn summary_header(summary_id: &str) -> Result<Option<SummaryHeader>, sqlx::Error> {
-    sqlx::query_as::<_, (String, String, String)>(
-        "SELECT case_id, status, review_status FROM ai_case_summaries WHERE id = $1",
+    sqlx::query_as::<_, (String, String, String, bool)>(
+        "SELECT case_id, status, review_status, uses_legal_memos
+         FROM ai_case_summaries WHERE id = $1",
     )
     .bind(summary_id)
     .fetch_optional(pool())
     .await
     .map(|row| {
-        row.map(|(case_id, status, review_status)| SummaryHeader {
+        row.map(|(case_id, status, review_status, uses_legal_memos)| SummaryHeader {
             case_id,
+            uses_legal_memos,
             status: AiRunStatus::from_slug(&status).unwrap_or(AiRunStatus::Failed),
             review_status: SummaryReviewStatus::from_slug(&review_status)
                 .unwrap_or(SummaryReviewStatus::NotReviewed),
@@ -598,6 +643,7 @@ pub async fn summary_header(summary_id: &str) -> Result<Option<SummaryHeader>, s
 pub async fn review_summary(review: ReviewInput<'_>) -> Result<(), sqlx::Error> {
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, review.actor_user_id).await?;
+    lock_case_of(&mut tx, "ai_case_summaries", review.summary_id).await?;
     let (case_id, version): (String, i32) = sqlx::query_as(
         "SELECT case_id, version_no FROM ai_case_summaries
          WHERE id = $1 AND status = 'ready' AND review_status = 'not_reviewed' FOR UPDATE",
@@ -669,11 +715,12 @@ struct PlanRow {
     model: String,
     records_through: Option<DateTime<Utc>>,
     source_count: i32,
+    uses_legal_memos: bool,
 }
 
 const PLAN_SELECT: &str = "SELECT id, case_id, summary_id, version_no, status, trigger_kind,
     trigger_note, started_by_name, started_at, finished_at, error, prompt_version, model, records_through,
-    source_count
+    source_count, uses_legal_memos
  FROM ai_action_plans";
 
 async fn plan_view(row: PlanRow) -> Result<PlanView, sqlx::Error> {
@@ -693,6 +740,9 @@ async fn plan_view(row: PlanRow) -> Result<PlanView, sqlx::Error> {
         model: row.model,
         records_through: stamp(row.records_through),
         source_count: row.source_count,
+        uses_legal_memos: row.uses_legal_memos,
+        restricted: false,
+        restricted_message: String::new(),
         actions,
         sources,
         id: row.id,
@@ -778,6 +828,13 @@ struct ActionRow {
     tasks: Option<String>,
     case_plan_action_id: Option<String>,
     carried_forward: Option<bool>,
+    prev_decision: Option<String>,
+    prev_reason: Option<String>,
+    prev_decided_by_name: Option<String>,
+    prev_decided_at: Option<DateTime<Utc>>,
+    prev_edits: Option<String>,
+    prev_tasks: Option<String>,
+    prev_case_plan_action_id: Option<String>,
     open_tasks: Option<i64>,
     closed_tasks: Option<i64>,
     completed_tasks: Option<i64>,
@@ -800,6 +857,21 @@ impl ActionRow {
                 tasks: json_or_default(self.tasks.as_deref()),
                 case_plan_action_id: self.case_plan_action_id.clone(),
                 carried_forward: self.carried_forward.unwrap_or(false),
+            });
+        let previous_decision = self
+            .prev_decision
+            .as_deref()
+            .and_then(ActionDecision::from_slug)
+            .filter(|_| decision.is_none())
+            .map(|decision| DecisionView {
+                decision,
+                reason: self.prev_reason.unwrap_or_default(),
+                decided_by_name: self.prev_decided_by_name.unwrap_or_default(),
+                decided_at: stamp(self.prev_decided_at),
+                edits: json_or_default(self.prev_edits.as_deref()),
+                tasks: json_or_default(self.prev_tasks.as_deref()),
+                case_plan_action_id: self.prev_case_plan_action_id,
+                carried_forward: false,
             });
         let progress = self.case_plan_action_id.as_ref().map(|_| PlanProgress {
             open_tasks: self.open_tasks.unwrap_or(0),
@@ -829,6 +901,7 @@ impl ActionRow {
             eligibility_note: self.eligibility_note,
             carried_from_action_id: self.carried_from_action_id,
             decision,
+            previous_decision,
             progress,
         }
     }
@@ -845,11 +918,16 @@ async fn plan_actions(plan_id: &str) -> Result<Vec<ActionView>, sqlx::Error> {
                 d.decision, d.reason, d.decided_by_name, d.decided_at,
                 d.edits::text AS edits, d.tasks::text AS tasks, d.case_plan_action_id,
                 d.carried_forward,
+                pd.decision AS prev_decision, pd.reason AS prev_reason,
+                pd.decided_by_name AS prev_decided_by_name, pd.decided_at AS prev_decided_at,
+                pd.edits::text AS prev_edits, pd.tasks::text AS prev_tasks,
+                pd.case_plan_action_id AS prev_case_plan_action_id,
                 p.open_tasks, p.closed_tasks, p.completed_tasks,
                 o.outcome_notes AS last_outcome_notes,
                 to_char(o.outcome_recorded_on, 'YYYY-MM-DD') AS last_outcome_on
          FROM ai_plan_actions a
          LEFT JOIN ai_plan_action_decisions d ON d.action_id = a.id
+         LEFT JOIN ai_plan_action_decisions pd ON pd.action_id = a.carried_from_action_id
          LEFT JOIN LATERAL (
              SELECT count(*) FILTER (WHERE t.outcome = '') AS open_tasks,
                     count(*) FILTER (WHERE t.outcome <> '') AS closed_tasks,
@@ -873,8 +951,9 @@ async fn plan_actions(plan_id: &str) -> Result<Vec<ActionView>, sqlx::Error> {
 }
 
 pub async fn action_header(action_id: &str) -> Result<Option<ActionHeader>, sqlx::Error> {
-    let row = sqlx::query_as::<_, (String, String, Option<i32>, String, String)>(
-        "SELECT p.case_id, p.id, p.version_no, a.title, a.team_assignments::text
+    let row = sqlx::query_as::<_, (String, String, Option<i32>, bool, String, String)>(
+        "SELECT p.case_id, p.id, p.version_no, p.uses_legal_memos, a.title,
+                a.team_assignments::text
          FROM ai_plan_actions a JOIN ai_action_plans p ON p.id = a.plan_id
          WHERE a.id = $1",
     )
@@ -882,10 +961,11 @@ pub async fn action_header(action_id: &str) -> Result<Option<ActionHeader>, sqlx
     .fetch_optional(pool())
     .await?;
     Ok(row.map(
-        |(case_id, plan_id, plan_version, title, team_assignments)| ActionHeader {
+        |(case_id, plan_id, plan_version, uses_legal_memos, title, team_assignments)| ActionHeader {
             case_id,
             plan_id,
             plan_version,
+            uses_legal_memos,
             title,
             team_assignments: json_or_default(Some(&team_assignments)),
         },
@@ -895,8 +975,9 @@ pub async fn action_header(action_id: &str) -> Result<Option<ActionHeader>, sqlx
 pub async fn decide(decision: NewDecision<'_>) -> Result<(), sqlx::Error> {
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, decision.actor_user_id).await?;
-    let (plan_id, plan_version, title): (String, i32, String) = sqlx::query_as(
-        "SELECT p.id, p.version_no, a.title
+    lock_case(&mut tx, decision.case_id).await?;
+    let (plan_id, plan_version, title, ord): (String, i32, String, i32) = sqlx::query_as(
+        "SELECT p.id, p.version_no, a.title, a.ord
          FROM ai_plan_actions a JOIN ai_action_plans p ON p.id = a.plan_id
          WHERE a.id = $1 AND p.case_id = $2 AND p.status = 'ready'
          FOR UPDATE OF a",
@@ -957,7 +1038,7 @@ pub async fn decide(decision: NewDecision<'_>) -> Result<(), sqlx::Error> {
                         })
                         .collect(),
                     audit_text: format!(
-                        "added \"{title}\" from AI plan version {plan_version}, assigned to {assigned}"
+                        "added action {ord} of AI plan version {plan_version}, assigned to {assigned}"
                     ),
                     actor_user_id: decision.actor_user_id,
                     actor: decision.actor,
@@ -999,7 +1080,10 @@ pub async fn decide(decision: NewDecision<'_>) -> Result<(), sqlx::Error> {
         decision.actor,
         "AI proposed action",
         "",
-        &format!("{} \"{title}\"", decision.decision.label()),
+        &format!(
+            "decided action {ord} of plan version {plan_version}: {}",
+            decision.decision.slug()
+        ),
         Visibility::VolunteerOnly,
     )
     .await?;
@@ -1007,8 +1091,21 @@ pub async fn decide(decision: NewDecision<'_>) -> Result<(), sqlx::Error> {
 }
 
 pub async fn prior_decided_actions(case_id: &str) -> Result<Vec<PriorDecided>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, (String, String, String, i32, String, String, DateTime<Utc>, bool)>(
-        "SELECT a.id, a.match_key, a.title, p.version_no, d.decision, d.reason, d.decided_at,
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: String,
+        match_key: String,
+        title: String,
+        version_no: i32,
+        uses_legal_memos: bool,
+        decision: String,
+        reason: String,
+        decided_at: DateTime<Utc>,
+        completed: bool,
+    }
+    let rows = sqlx::query_as::<_, Row>(
+        "SELECT a.id, a.match_key, a.title, p.version_no, p.uses_legal_memos, d.decision,
+                d.reason, d.decided_at,
                 COALESCE(d.case_plan_action_id IS NOT NULL
                     AND EXISTS (SELECT 1 FROM case_tasks t
                                 WHERE t.action_id = d.case_plan_action_id
@@ -1027,27 +1124,43 @@ pub async fn prior_decided_actions(case_id: &str) -> Result<Vec<PriorDecided>, s
     .await?;
     Ok(rows
         .into_iter()
-        .filter_map(
-            |(action_id, match_key, title, plan_version, decision, reason, decided_at, completed)| {
-                Some(PriorDecided {
-                    match_key,
-                    past: PastAction {
-                        action_id,
-                        title,
-                        plan_version,
-                        decision: ActionDecision::from_slug(&decision)?,
-                        reason,
-                        decided_at: local_stamp(decided_at),
-                        completed,
-                    },
-                })
-            },
-        )
+        .filter_map(|row| {
+            Some(PriorDecided {
+                match_key: row.match_key,
+                uses_legal_memos: row.uses_legal_memos,
+                past: PastAction {
+                    action_id: row.id,
+                    title: row.title,
+                    plan_version: row.version_no,
+                    decision: ActionDecision::from_slug(&row.decision)?,
+                    reason: row.reason,
+                    decided_at: local_stamp(row.decided_at),
+                    completed: row.completed,
+                },
+            })
+        })
         .collect())
 }
 
+pub const CASE_DETAIL_EXCLUDED_FIELDS: [&str; 7] = [
+    "status",
+    "case plan",
+    "case contact",
+    "case",
+    "message",
+    "message channel",
+    "message transcript export",
+];
+
 pub async fn newer_info(case_id: &str, since: DateTime<Utc>) -> Result<NewerInfo, sqlx::Error> {
-    let (notes, contacts, status_changes, legal_memos): (i64, i64, i64, i64) = sqlx::query_as(
+    let (notes, contacts, status_changes, legal_memos, tasks, case_details): (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+    ) = sqlx::query_as(
         "SELECT
              (SELECT count(*) FROM case_notes
               WHERE case_id = $1 AND state = 'finalized' AND finalized_at_utc > $2)
@@ -1058,48 +1171,63 @@ pub async fn newer_info(case_id: &str, since: DateTime<Utc>) -> Result<NewerInfo
               WHERE entity_type = 'case' AND entity_id = $1 AND field = 'status'
                 AND created_at > $2),
              (SELECT count(*) FROM legal_memo_versions v JOIN legal_memos m ON m.id = v.memo_id
-              WHERE m.case_id = $1 AND v.event = 'approved' AND v.created_at > $2)",
+              WHERE m.case_id = $1 AND v.event = 'approved' AND v.created_at > $2),
+             (SELECT count(*) FROM case_tasks t JOIN case_plan_actions a ON a.id = t.action_id
+              WHERE a.case_id = $1 AND t.created_at > $2)
+           + (SELECT count(*) FROM audit_log
+              WHERE entity_type = 'case' AND entity_id = $1 AND field LIKE 'task: %'
+                AND created_at > $2),
+             (SELECT count(*) FROM audit_log
+              WHERE entity_type = 'case' AND entity_id = $1 AND created_at > $2
+                AND field <> ALL($3) AND field NOT LIKE 'task: %' AND field NOT LIKE 'AI %'
+                AND field NOT LIKE 'legal memo %')",
     )
     .bind(case_id)
     .bind(since)
+    .bind(&CASE_DETAIL_EXCLUDED_FIELDS[..])
     .fetch_one(pool())
     .await?;
     Ok(NewerInfo {
-        count: notes + contacts + status_changes + legal_memos,
+        count: notes + contacts + status_changes + legal_memos + tasks + case_details,
         notes,
         contacts,
         status_changes,
         legal_memos,
+        tasks,
+        case_details,
     })
 }
 
-pub async fn latest_records_through(
-    case_id: &str,
-) -> Result<Option<Option<DateTime<Utc>>>, sqlx::Error> {
+pub async fn newer_info_since(case_id: &str) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    let latest = |table: &str| {
+        format!(
+            "SELECT records_through FROM {table}
+             WHERE case_id = $1 AND status = 'ready' ORDER BY version_no DESC LIMIT 1"
+        )
+    };
+    let summary: Option<Option<DateTime<Utc>>> =
+        sqlx::query_scalar(&latest("ai_case_summaries"))
+            .bind(case_id)
+            .fetch_optional(pool())
+            .await?;
+    let Some(summary) = summary else {
+        return Ok(None);
+    };
+    let plan: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(&latest("ai_action_plans"))
+        .bind(case_id)
+        .fetch_optional(pool())
+        .await?;
+    let summary = summary.unwrap_or(DateTime::UNIX_EPOCH);
+    Ok(Some(match plan {
+        Some(plan) => summary.min(plan.unwrap_or(DateTime::UNIX_EPOCH)),
+        None => summary,
+    }))
+}
+
+pub async fn auto_refresh_candidates(retry_after_hours: i32) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT records_through FROM ai_case_summaries
-         WHERE case_id = $1 AND status = 'ready' ORDER BY version_no DESC LIMIT 1",
-    )
-    .bind(case_id)
-    .fetch_optional(pool())
-    .await
-}
-
-pub struct AutoRefreshCandidate {
-    pub case_id: String,
-    pub records_through: Option<DateTime<Utc>>,
-}
-
-pub async fn auto_refresh_candidates(
-    retry_after_hours: i32,
-) -> Result<Vec<AutoRefreshCandidate>, sqlx::Error> {
-    sqlx::query_as::<_, (String, Option<DateTime<Utc>>)>(
-        "SELECT s.case_id, s.records_through
-         FROM (
-             SELECT DISTINCT ON (case_id) case_id, records_through
-             FROM ai_case_summaries WHERE status = 'ready'
-             ORDER BY case_id, version_no DESC
-         ) s
+        "SELECT s.case_id
+         FROM (SELECT DISTINCT case_id FROM ai_case_summaries WHERE status = 'ready') s
          JOIN cases c ON c.id = s.case_id
          WHERE c.status NOT IN ('declined', 'withdrawn', 'closed')
            AND NOT EXISTS (SELECT 1 FROM ai_case_summaries g
@@ -1116,14 +1244,6 @@ pub async fn auto_refresh_candidates(
     .bind(retry_after_hours)
     .fetch_all(pool())
     .await
-    .map(|rows| {
-        rows.into_iter()
-            .map(|(case_id, records_through)| AutoRefreshCandidate {
-                case_id,
-                records_through,
-            })
-            .collect()
-    })
 }
 
 pub async fn draft_note_count(case_id: &str) -> Result<i64, sqlx::Error> {
