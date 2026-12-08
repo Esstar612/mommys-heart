@@ -501,7 +501,8 @@ pub fn followups_for_answers(answers: &BTreeMap<String, String>) -> Vec<Required
     };
 
     let needs = |expected: &[&str]| answer_includes(SUPPORT_NEEDED_KEY, expected);
-    let family = answer_is("Family or matrimonial legal help needed", &["Yes"]) || needs(&["Legal"]);
+    let family = answer_is("Family or matrimonial legal help needed", &["Yes"])
+        || needs(&["Legal", "Post-judgment enforcement"]);
     let immigration = answer_is("Immigration help needed", &["Yes"]) || needs(&["Immigration"]);
 
     let mut required = Vec::new();
