@@ -202,9 +202,7 @@ impl ClientAgreementDetails {
         }
     }
 
-    /// Whether the block is complete and well-formed. The error is shown to the
-    /// recipient as-is. The minor block is never required — someone signing for
-    /// themselves leaves all of it blank.
+    /// The first of [`Self::field_errors`], shown to the recipient as-is.
     pub fn validate(&self) -> Result<(), String> {
         match self.field_errors().into_iter().next() {
             Some(error) => Err(error.message),
