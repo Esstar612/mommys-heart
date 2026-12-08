@@ -300,7 +300,12 @@ fn model_name(cfg: &AzureConfig, reply: &ChatReply) -> String {
 }
 
 fn unreadable(error: serde_json::Error) -> String {
-    tracing::warn!("AI case reply was not usable JSON: {error}");
+    tracing::warn!(
+        "AI case reply was not usable JSON: {:?} at line {} column {}",
+        error.classify(),
+        error.line(),
+        error.column()
+    );
     "The AI response couldn't be read. Try again.".into()
 }
 
