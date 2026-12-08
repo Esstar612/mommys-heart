@@ -268,7 +268,7 @@ pub const MIN_PASSWORD_LENGTH: usize = 8;
 
 /// Upper bound for free-text account fields (names).
 #[cfg(feature = "ssr")]
-const MAX_NAME_LENGTH: usize = 100;
+const MAX_NAME_LENGTH: usize = crate::helpers::client_details::MAX_NAME_PART_CHARS;
 
 /// Upper bound for an email address, matching the practical SMTP limit.
 #[cfg(feature = "ssr")]

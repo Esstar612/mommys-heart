@@ -83,6 +83,7 @@ pub const HEARD_ABOUT_OPTIONS: &[&str] = &[
 ];
 
 pub const MAX_NAME_CHARS: usize = 200;
+pub const MAX_NAME_PART_CHARS: usize = 100;
 pub const MAX_EMAIL_CHARS: usize = 254;
 pub const MAX_PHONE_CHARS: usize = 40;
 pub const MAX_REFERRAL_DETAIL_CHARS: usize = 500;
@@ -355,6 +356,19 @@ impl ClientAgreementDetails {
                     message: format!("Use {max} characters or fewer."),
                 });
             }
+        }
+        let (first, last) = self.account_names();
+        let name_part_too_long = [first, last]
+            .iter()
+            .any(|part| part.chars().count() > MAX_NAME_PART_CHARS);
+        if name_part_too_long && !errors.iter().any(|error| error.field == LegalName) {
+            errors.push(FieldError {
+                field: LegalName,
+                summary: format!("Full legal name: keep each part to {MAX_NAME_PART_CHARS} characters"),
+                message: format!(
+                    "Your last name and the names before it must each be {MAX_NAME_PART_CHARS} characters or fewer."
+                ),
+            });
         }
         errors.sort_by_key(|error| error.field);
         errors
