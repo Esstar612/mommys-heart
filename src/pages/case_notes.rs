@@ -1,22 +1,32 @@
+use std::time::Duration;
+
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_navigate, use_params_map};
 
+use crate::components::design::{
+    icon, Icon, BTN, BTN_PRIMARY, BTN_SM, CARD, CARD_HEAD, ERRMSG, FIELD, HINT, INPUT, LBL, LINK,
+    MUTED, SAVED, SERIF_H1, SERIF_H2,
+};
 use crate::components::guard::require_login;
 use crate::components::layout::Layout;
 use crate::components::loading::Loading;
-use crate::helpers::format::encode_query;
+use crate::helpers::format::{date_parts, encode_query};
 use crate::server_fns::case_notes::{
     add_case_note_addendum, admin_inspect_case_note_draft, case_note_access,
     create_case_note_draft, discard_case_note_draft, file_case_note_document,
-    finalize_case_note_draft, list_case_notes, load_case_note, load_case_note_document,
-    AddendumCategory, CaseNoteAddendumInput, CaseNoteDetail, CaseNoteDocument, CaseNoteDraftInput,
-    CaseNoteInteractionType, FinalizeOutcome, CaseNoteListFilters, CaseNoteListItem, CaseNoteState,
-    CaseNoteValidationError, CompletionOutcome, ContactCategory, ContactDirection,
-    InformationSource, ServiceArea, UrgencyFilter, UrgencyLevel, MAX_LONG_TEXT_CHARS, MAX_MEDIUM_TEXT_CHARS,
-    MAX_MULTISELECT_CHOICES, MAX_NARRATIVE_CHARS, MAX_SHORT_TEXT_CHARS, SAFETY_WARNING,
+    finalize_case_note_draft, follow_up_field, list_case_notes, load_case_note,
+    load_case_note_context, load_case_note_document, save_case_note_draft, AddendumCategory,
+    CaseNoteAddendumInput, CaseNoteContext, CaseNoteDetail, CaseNoteDocument, CaseNoteDraftInput,
+    CaseNoteFollowUp, CaseNoteInteractionType, CaseNoteListFilters, CaseNoteListItem,
+    CaseNoteState, CaseNoteValidationError, CompletionOutcome, ContactCategory, ContactDirection,
+    ContactStatus, FinalizeOutcome, InformationSource, NoteParticipant, ServiceArea, UrgencyFilter,
+    UrgencyLevel, CONTACT_METHODS, MAX_DURATION_MINUTES, MAX_FOLLOW_UPS, MAX_LONG_TEXT_CHARS,
+    MAX_MEDIUM_TEXT_CHARS, MAX_MULTISELECT_CHOICES, MAX_NARRATIVE_CHARS, MAX_SHORT_TEXT_CHARS,
+    NARRATIVE_PROMPTS, NOTE_PURPOSES, SAFETY_WARNING,
 };
+use crate::server_fns::case_plan::{list_note_follow_up_assignees, PlanAssignee};
 use crate::server_fns::err_text;
 use crate::state::{now_stamp, today, AppState};
 
@@ -481,440 +491,6 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
 }
 
 #[component]
-fn DraftForm(
-    draft: RwSignal<CaseNoteDraftInput>,
-    errors: RwSignal<Vec<CaseNoteValidationError>>,
-) -> impl IntoView {
-    let duration = move || draft.get().calculated_total_minutes();
-    let delayed_reason_visible = move || {
-        let current = draft.get();
-        !current.activity_date.is_empty()
-            && (current.activity_date != today() || !current.delayed_entry_reason.is_empty())
-    };
-    let urgency_details_visible = move || {
-        let current = draft.get();
-        matches!(
-            current.urgency,
-            Some(UrgencyLevel::Elevated | UrgencyLevel::Urgent)
-        ) || !current.urgency_details.is_empty()
-    };
-
-    view! {
-        <div class="space-y-5">
-            <section class=PANEL_CLASS>
-                <div class="mb-4">
-                    <h2 class="text-sm font-semibold text-slate-200">"Activity timing"</h2>
-                    <p class="mt-1 text-xs text-slate-500">"Dates and times must reflect the actual case activity. Duration is calculated from start and end time."</p>
-                </div>
-                <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    <div>
-                        <label class=LABEL_CLASS for="case-note-activity-date">"Activity date"</label>
-                        <input
-                            id="case-note-activity-date"
-                            type="date"
-                            class=INPUT_CLASS
-                            prop:value=move || draft.get().activity_date
-                            on:input=move |ev| draft.update(|d| d.activity_date = event_target_value(&ev))
-                        />
-                        <FieldError errors=errors field="activity_date" />
-                    </div>
-                    <div>
-                        <label class=LABEL_CLASS for="case-note-start-time">"Start time"</label>
-                        <input
-                            id="case-note-start-time"
-                            type="time"
-                            class=INPUT_CLASS
-                            prop:value=move || draft.get().start_time
-                            on:input=move |ev| draft.update(|d| d.start_time = event_target_value(&ev))
-                        />
-                        <FieldError errors=errors field="start_time" />
-                    </div>
-                    <div>
-                        <label class=LABEL_CLASS for="case-note-end-time">"End time"</label>
-                        <input
-                            id="case-note-end-time"
-                            type="time"
-                            class=INPUT_CLASS
-                            prop:value=move || draft.get().end_time
-                            on:input=move |ev| draft.update(|d| d.end_time = event_target_value(&ev))
-                        />
-                        <FieldError errors=errors field="end_time" />
-                    </div>
-                    <div>
-                        <span class=LABEL_CLASS>"Duration preview"</span>
-                        <div class="mt-1 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-200" aria-live="polite">
-                            {move || duration_label(duration())}
-                        </div>
-                        <FieldError errors=errors field="total_minutes" />
-                    </div>
-                </div>
-                <div class="mt-4">
-                    <label class=LABEL_CLASS for="case-note-location">"Location"</label>
-                    <input
-                        id="case-note-location"
-                        class=INPUT_CLASS
-                        maxlength=MAX_SHORT_TEXT_CHARS
-                        placeholder="Where the interaction or activity occurred"
-                        prop:value=move || draft.get().location
-                        on:input=move |ev| draft.update(|d| d.location = event_target_value(&ev))
-                    />
-                    <p class="mt-1 text-xs text-slate-600">{move || char_count(&draft.get().location, MAX_SHORT_TEXT_CHARS)}</p>
-                    <FieldError errors=errors field="location" />
-                </div>
-                <Show when=delayed_reason_visible>
-                    <div class="mt-4 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
-                        <label class=LABEL_CLASS for="case-note-delayed-reason">"Delayed entry reason"</label>
-                        <textarea
-                            id="case-note-delayed-reason"
-                            class=INPUT_CLASS
-                            rows="3"
-                            maxlength=MAX_MEDIUM_TEXT_CHARS
-                            placeholder="Required when the activity date is not today."
-                            prop:value=move || draft.get().delayed_entry_reason
-                            on:input=move |ev| draft.update(|d| d.delayed_entry_reason = event_target_value(&ev))
-                        ></textarea>
-                        <p class="mt-1 text-xs text-slate-600">{move || char_count(&draft.get().delayed_entry_reason, MAX_MEDIUM_TEXT_CHARS)}</p>
-                        <FieldError errors=errors field="delayed_entry_reason" />
-                    </div>
-                </Show>
-            </section>
-
-            <section class=PANEL_CLASS>
-                <div class="mb-4">
-                    <h2 class="text-sm font-semibold text-slate-200">"Interaction details"</h2>
-                    <p class="mt-1 text-xs text-slate-500">"Classify the contact, participants, service areas, and result."</p>
-                </div>
-                <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                    <div>
-                        <label class=LABEL_CLASS>"Primary interaction"</label>
-                        <select class=INPUT_CLASS on:change=move |ev| {
-                            let value = event_target_value(&ev);
-                            draft.update(|d| d.primary_interaction = CaseNoteInteractionType::from_slug(&value));
-                        }>
-                            <option value="" selected=move || draft.get().primary_interaction.is_none()>"Choose one"</option>
-                            {CaseNoteInteractionType::ALL.iter().copied().map(|choice| view! {
-                                <option value=choice.slug() selected=move || draft.get().primary_interaction == Some(choice)>{choice.label()}</option>
-                            }).collect_view()}
-                        </select>
-                        <FieldError errors=errors field="primary_interaction" />
-                    </div>
-                    <div>
-                        <label class=LABEL_CLASS>"Contact category"</label>
-                        <select class=INPUT_CLASS on:change=move |ev| {
-                            let value = event_target_value(&ev);
-                            draft.update(|d| d.contact_category = ContactCategory::from_slug(&value));
-                        }>
-                            <option value="" selected=move || draft.get().contact_category.is_none()>"Choose one"</option>
-                            {ContactCategory::ALL.iter().copied().map(|choice| view! {
-                                <option value=choice.slug() selected=move || draft.get().contact_category == Some(choice)>{choice.label()}</option>
-                            }).collect_view()}
-                        </select>
-                        <FieldError errors=errors field="contact_category" />
-                    </div>
-                    <div>
-                        <label class=LABEL_CLASS>"Contact direction"</label>
-                        <select class=INPUT_CLASS on:change=move |ev| {
-                            let value = event_target_value(&ev);
-                            draft.update(|d| d.contact_direction = ContactDirection::from_slug(&value));
-                        }>
-                            <option value="" selected=move || draft.get().contact_direction.is_none()>"Choose one"</option>
-                            {ContactDirection::ALL.iter().copied().map(|choice| view! {
-                                <option value=choice.slug() selected=move || draft.get().contact_direction == Some(choice)>{choice.label()}</option>
-                            }).collect_view()}
-                        </select>
-                        <FieldError errors=errors field="contact_direction" />
-                    </div>
-                    <div>
-                        <label class=LABEL_CLASS>"Completion outcome"</label>
-                        <select class=INPUT_CLASS on:change=move |ev| {
-                            let value = event_target_value(&ev);
-                            draft.update(|d| d.completion_outcome = CompletionOutcome::from_slug(&value));
-                        }>
-                            <option value="" selected=move || draft.get().completion_outcome.is_none()>"Choose one"</option>
-                            {CompletionOutcome::ALL.iter().copied().map(|choice| view! {
-                                <option value=choice.slug() selected=move || draft.get().completion_outcome == Some(choice)>{choice.label()}</option>
-                            }).collect_view()}
-                        </select>
-                        <FieldError errors=errors field="completion_outcome" />
-                    </div>
-                </div>
-                <div class="mt-4">
-                    <label class=LABEL_CLASS for="case-note-participants">"Participant summary"</label>
-                    <textarea
-                        id="case-note-participants"
-                        class=INPUT_CLASS
-                        rows="3"
-                        maxlength=MAX_MEDIUM_TEXT_CHARS
-                        placeholder="Who participated or was contacted; avoid unnecessary sensitive detail."
-                        prop:value=move || draft.get().participant_summary
-                        on:input=move |ev| draft.update(|d| d.participant_summary = event_target_value(&ev))
-                    ></textarea>
-                    <p class="mt-1 text-xs text-slate-600">{move || char_count(&draft.get().participant_summary, MAX_MEDIUM_TEXT_CHARS)}</p>
-                    <FieldError errors=errors field="participant_summary" />
-                </div>
-                <div class="mt-4">
-                    <span class=LABEL_CLASS>"Service areas"</span>
-                    <p class="mt-1 text-xs text-slate-500">"Choose up to " {MAX_MULTISELECT_CHOICES} "."</p>
-                    <div class="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                        {ServiceArea::ALL.iter().copied().map(|choice| view! {
-                            <label class="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-300">
-                                <input
-                                    type="checkbox"
-                                    class="h-4 w-4 rounded border-slate-600 bg-slate-950"
-                                    prop:checked=move || draft.get().service_areas.contains(&choice)
-                                    on:change=move |ev| {
-                                        let checked = event_target_checked(&ev);
-                                        draft.update(|d| toggle_choice(&mut d.service_areas, choice, checked));
-                                    }
-                                />
-                                {choice.label()}
-                            </label>
-                        }).collect_view()}
-                    </div>
-                    <FieldError errors=errors field="service_areas" />
-                </div>
-            </section>
-
-            <section class=PANEL_CLASS>
-                <div class="mb-4">
-                    <h2 class="text-sm font-semibold text-slate-200">"Purpose, information, and action"</h2>
-                    <p class="mt-1 text-xs text-slate-500">"Separate client-reported information from verified or directly observed information."</p>
-                </div>
-                <div class="space-y-4">
-                    <div>
-                        <label class=LABEL_CLASS for="case-note-purpose">"Purpose/objective"</label>
-                        <textarea
-                            id="case-note-purpose"
-                            class=INPUT_CLASS
-                            rows="4"
-                            maxlength=MAX_LONG_TEXT_CHARS
-                            prop:value=move || draft.get().purpose
-                            on:input=move |ev| draft.update(|d| d.purpose = event_target_value(&ev))
-                        ></textarea>
-                        <p class="mt-1 text-xs text-slate-600">{move || char_count(&draft.get().purpose, MAX_LONG_TEXT_CHARS)}</p>
-                        <FieldError errors=errors field="purpose" />
-                    </div>
-                    <div>
-                        <label class=LABEL_CLASS for="case-note-client-reported">"Client-reported information"</label>
-                        <textarea
-                            id="case-note-client-reported"
-                            class=INPUT_CLASS
-                            rows="4"
-                            maxlength=MAX_LONG_TEXT_CHARS
-                            prop:value=move || draft.get().client_reported_info
-                            on:input=move |ev| draft.update(|d| d.client_reported_info = event_target_value(&ev))
-                        ></textarea>
-                        <p class="mt-1 text-xs text-slate-600">{move || char_count(&draft.get().client_reported_info, MAX_LONG_TEXT_CHARS)}</p>
-                        <FieldError errors=errors field="client_reported_info" />
-                    </div>
-                    <div>
-                        <label class=LABEL_CLASS for="case-note-observed">"Verified/observed information"</label>
-                        <textarea
-                            id="case-note-observed"
-                            class=INPUT_CLASS
-                            rows="4"
-                            maxlength=MAX_LONG_TEXT_CHARS
-                            prop:value=move || draft.get().verified_observed_info
-                            on:input=move |ev| draft.update(|d| d.verified_observed_info = event_target_value(&ev))
-                        ></textarea>
-                        <p class="mt-1 text-xs text-slate-600">{move || char_count(&draft.get().verified_observed_info, MAX_LONG_TEXT_CHARS)}</p>
-                        <FieldError errors=errors field="verified_observed_info" />
-                    </div>
-                    <div>
-                        <span class=LABEL_CLASS>"Information sources"</span>
-                        <p class="mt-1 text-xs text-slate-500">"Choose up to " {MAX_MULTISELECT_CHOICES} "."</p>
-                        <div class="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                            {InformationSource::ALL.iter().copied().map(|choice| view! {
-                                <label class="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-300">
-                                    <input
-                                        type="checkbox"
-                                        class="h-4 w-4 rounded border-slate-600 bg-slate-950"
-                                        prop:checked=move || draft.get().information_sources.contains(&choice)
-                                        on:change=move |ev| {
-                                            let checked = event_target_checked(&ev);
-                                            draft.update(|d| toggle_choice(&mut d.information_sources, choice, checked));
-                                        }
-                                    />
-                                    {choice.label()}
-                                </label>
-                            }).collect_view()}
-                        </div>
-                        <FieldError errors=errors field="information_sources" />
-                    </div>
-                    <div>
-                        <label class=LABEL_CLASS for="case-note-actions">"Actions taken"</label>
-                        <textarea
-                            id="case-note-actions"
-                            class=INPUT_CLASS
-                            rows="4"
-                            maxlength=MAX_LONG_TEXT_CHARS
-                            prop:value=move || draft.get().actions_taken
-                            on:input=move |ev| draft.update(|d| d.actions_taken = event_target_value(&ev))
-                        ></textarea>
-                        <p class="mt-1 text-xs text-slate-600">{move || char_count(&draft.get().actions_taken, MAX_LONG_TEXT_CHARS)}</p>
-                        <FieldError errors=errors field="actions_taken" />
-                    </div>
-                    <div>
-                        <label class=LABEL_CLASS for="case-note-outcome">"Outcome/client response"</label>
-                        <textarea
-                            id="case-note-outcome"
-                            class=INPUT_CLASS
-                            rows="4"
-                            maxlength=MAX_LONG_TEXT_CHARS
-                            prop:value=move || draft.get().outcome_response
-                            on:input=move |ev| draft.update(|d| d.outcome_response = event_target_value(&ev))
-                        ></textarea>
-                        <p class="mt-1 text-xs text-slate-600">{move || char_count(&draft.get().outcome_response, MAX_LONG_TEXT_CHARS)}</p>
-                        <FieldError errors=errors field="outcome_response" />
-                    </div>
-                    <div>
-                        <label class=LABEL_CLASS for="case-note-progress-barriers">"Progress and barriers"</label>
-                        <textarea
-                            id="case-note-progress-barriers"
-                            class=INPUT_CLASS
-                            rows="4"
-                            maxlength=MAX_LONG_TEXT_CHARS
-                            placeholder="Describe progress made and barriers encountered."
-                            prop:value=move || draft.get().progress_barriers
-                            on:input=move |ev| draft.update(|d| d.progress_barriers = event_target_value(&ev))
-                        ></textarea>
-                        <p class="mt-1 text-xs text-slate-600">{move || char_count(&draft.get().progress_barriers, MAX_LONG_TEXT_CHARS)}</p>
-                        <FieldError errors=errors field="progress_barriers" />
-                    </div>
-                </div>
-            </section>
-
-            <section class=PANEL_CLASS>
-                <div class="mb-4">
-                    <h2 class="text-sm font-semibold text-slate-200">"Urgency, next steps, and narrative"</h2>
-                    <p class="mt-1 text-xs text-slate-500">"Urgent concerns still require direct escalation outside this note."</p>
-                </div>
-                <div class="grid gap-4 sm:grid-cols-2">
-                    <div>
-                        <label class=LABEL_CLASS>"Urgency"</label>
-                        <select class=INPUT_CLASS on:change=move |ev| {
-                            let value = event_target_value(&ev);
-                            draft.update(|d| d.urgency = UrgencyLevel::from_slug(&value));
-                        }>
-                            <option value="" selected=move || draft.get().urgency.is_none()>"Choose one"</option>
-                            {UrgencyLevel::ALL.iter().copied().map(|choice| view! {
-                                <option value=choice.slug() selected=move || draft.get().urgency == Some(choice)>{choice.label()}</option>
-                            }).collect_view()}
-                        </select>
-                        <FieldError errors=errors field="urgency" />
-                    </div>
-                    <div class="rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs text-amber-100">
-                        {SAFETY_WARNING}
-                    </div>
-                </div>
-                <Show when=urgency_details_visible>
-                    <div class="mt-4">
-                        <label class=LABEL_CLASS for="case-note-urgency-details">"Urgency details"</label>
-                        <textarea
-                            id="case-note-urgency-details"
-                            class=INPUT_CLASS
-                            rows="4"
-                            maxlength=MAX_LONG_TEXT_CHARS
-                            placeholder="Required for elevated or urgent notes; include escalation steps taken."
-                            prop:value=move || draft.get().urgency_details
-                            on:input=move |ev| draft.update(|d| d.urgency_details = event_target_value(&ev))
-                        ></textarea>
-                        <p class="mt-1 text-xs text-slate-600">{move || char_count(&draft.get().urgency_details, MAX_LONG_TEXT_CHARS)}</p>
-                        <FieldError errors=errors field="urgency_details" />
-                    </div>
-                </Show>
-                <div class="mt-4 space-y-2">
-                    <label class="inline-flex items-center gap-2 text-sm text-slate-300">
-                        <input
-                            type="checkbox"
-                            class="h-4 w-4 rounded border-slate-600 bg-slate-950"
-                            prop:checked=move || draft.get().next_steps_not_applicable
-                            on:change=move |ev| {
-                                let checked = event_target_checked(&ev);
-                                draft.update(|d| {
-                                    d.next_steps_not_applicable = checked;
-                                    if checked {
-                                        d.next_steps.clear();
-                                    }
-                                });
-                            }
-                        />
-                        "Next steps are not applicable"
-                    </label>
-                    <label class=LABEL_CLASS for="case-note-next-steps">"Next steps/follow-up"</label>
-                    <textarea
-                        id="case-note-next-steps"
-                        class=INPUT_CLASS
-                        rows="4"
-                        maxlength=MAX_LONG_TEXT_CHARS
-                        prop:disabled=move || draft.get().next_steps_not_applicable
-                        prop:value=move || draft.get().next_steps
-                        on:input=move |ev| draft.update(|d| d.next_steps = event_target_value(&ev))
-                    ></textarea>
-                    <p class="mt-1 text-xs text-slate-600">{move || char_count(&draft.get().next_steps, MAX_LONG_TEXT_CHARS)}</p>
-                    <FieldError errors=errors field="next_steps" />
-                </div>
-                <div class="mt-4">
-                    <label class=LABEL_CLASS for="case-note-narrative">"Concise factual narrative"</label>
-                    <textarea
-                        id="case-note-narrative"
-                        class=INPUT_CLASS
-                        rows="7"
-                        maxlength=MAX_NARRATIVE_CHARS
-                        placeholder="Use objective, factual language. Do not include attachments or PDF content here."
-                        prop:value=move || draft.get().narrative
-                        on:input=move |ev| draft.update(|d| d.narrative = event_target_value(&ev))
-                    ></textarea>
-                    <p class="mt-1 text-xs text-slate-600">{move || char_count(&draft.get().narrative, MAX_NARRATIVE_CHARS)}</p>
-                    <FieldError errors=errors field="narrative" />
-                </div>
-            </section>
-        </div>
-    }
-}
-
-#[component]
-fn FinalizePanel(
-    signature: RwSignal<String>,
-    accuracy_confirmed: RwSignal<bool>,
-    errors: RwSignal<Vec<CaseNoteValidationError>>,
-) -> impl IntoView {
-    view! {
-        <section class="rounded-xl border border-primary-500/30 bg-primary-500/5 p-4">
-            <h2 class="text-sm font-semibold text-primary-200">"Finalize note"</h2>
-            <p class="mt-1 text-sm text-slate-400">
-                "Finalized notes are read-only. Later corrections must be recorded as immutable addenda."
-            </p>
-            <label class="mt-3 flex items-start gap-2 text-sm text-slate-300">
-                <input
-                    type="checkbox"
-                    class="mt-1 h-4 w-4 rounded border-slate-600 bg-slate-950"
-                    prop:checked=move || accuracy_confirmed.get()
-                    on:change=move |ev| accuracy_confirmed.set(event_target_checked(&ev))
-                />
-                <span>"I confirm this note is accurate to the best of my knowledge and follows Mommy's Heart case note policy."</span>
-            </label>
-            <Show when=move || errors.get().iter().any(|err| err.field == "accuracy_confirmed")>
-                <p class="mt-1 text-xs text-rose-300">"Confirm accuracy before finalizing."</p>
-            </Show>
-            <div class="mt-3">
-                <label class=LABEL_CLASS for="case-note-signature">"Typed signature"</label>
-                <input
-                    id="case-note-signature"
-                    class=INPUT_CLASS
-                    maxlength=MAX_SHORT_TEXT_CHARS
-                    placeholder="Type your full account name"
-                    prop:value=move || signature.get()
-                    on:input=move |ev| signature.set(event_target_value(&ev))
-                />
-                <p class="mt-1 text-xs text-slate-500">"Your typed signature must match your current account name."</p>
-                <FieldError errors=errors field="signature_name" />
-            </div>
-        </section>
-    }
-}
-
-#[component]
 fn AddendumForm(
     note_id: String,
     input: RwSignal<CaseNoteAddendumInput>,
@@ -1241,144 +817,1137 @@ fn FiledRecordPanel(note_id: String, case_id: String, can_file: bool) -> impl In
     }
 }
 
-#[component]
-pub fn NewCaseNotePage() -> impl IntoView {
-    let state = expect_context::<AppState>();
-    let params = use_params_map();
-    let navigate = use_navigate();
-    let case_id = StoredValue::new(params.read_untracked().get("case_id").unwrap_or_default());
-    let draft = RwSignal::new(CaseNoteDraftInput::default());
-    let errors = RwSignal::new(Vec::<CaseNoteValidationError>::new());
-    let signature = RwSignal::new(
-        state
-            .current_user_summary
-            .get_untracked()
-            .map(|user| user.full_name())
-            .unwrap_or_default(),
-    );
-    let accuracy_confirmed = RwSignal::new(false);
-    let busy = RwSignal::new(false);
-    let message = RwSignal::new(None::<String>);
-    let access_checked = RwSignal::new(false);
-    let route_allowed = RwSignal::new(false);
+const AUTOSAVE_DELAY: Duration = Duration::from_millis(1500);
+const RETRY_DELAY: Duration = Duration::from_secs(5);
+const IDLE_POLL: Duration = Duration::from_millis(150);
+const REQUIRED_MARK: &str = "text-danger-700";
+const CHIP: &str = "inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full border px-3.5 text-[14px] font-semibold focus-within:ring-2 focus-within:ring-info-600";
+const CHIP_OFF: &str = "border-sand-500 bg-white text-ink-600 hover:bg-sand-100";
+const CHIP_ON: &str = "border-peach-300 bg-peach-100 text-peach-900";
+const SEG_ITEM: &str = "relative inline-flex min-h-10 cursor-pointer items-center border-l border-slate-800 px-3.5 text-[14px] font-semibold first:border-l-0 focus-within:z-10 focus-within:ring-2 focus-within:ring-info-600";
+const SEG_OFF: &str = "bg-white text-ink-600 hover:bg-sand-100";
+const SEG_ON: &str = "bg-peach-100 text-peach-900 shadow-[inset_0_0_0_1px_var(--color-peach-300)]";
+const INPUT_ERR: &str = "border-2 border-danger-600 bg-danger-50";
 
-    Effect::new(move |_| {
-        if !state.is_authenticated() {
-            return;
-        }
-        let id = case_id.get_value();
-        spawn_local(async move {
-            route_allowed.set(
-                case_note_access(id)
-                    .await
-                    .is_ok_and(|access| access.can_add),
-            );
-            access_checked.set(true);
-        });
-    });
+#[derive(Clone, Debug, PartialEq)]
+enum SaveStatus {
+    NotSaved,
+    Saving,
+    Saved(String),
+    Failed(String),
+}
 
-    let finalize = Callback::new({
-        let navigate = navigate.clone();
-        move |_: ()| {
-            if busy.get_untracked() {
-                return;
-            }
-            let case_id = case_id.get_value();
-            let input = draft.get_untracked();
-            let signature_value = signature.get_untracked();
-            let mut client_errors = Vec::new();
-            let today = now_stamp();
-            let current_name = state
-                .current_user_summary
-                .get_untracked()
-                .map(|user| user.full_name())
-                .unwrap_or_default();
-            if let Err(errs) = input.validate_for_finalization(
-                &today,
-                &signature_value,
-                &current_name,
-                accuracy_confirmed.get_untracked(),
-                None,
-            ) {
-                client_errors.extend(errs);
-            }
-            if !accuracy_confirmed.get_untracked() {
-                push_error(
-                    &mut client_errors,
-                    "accuracy_confirmed",
-                    "Confirm accuracy before finalizing.",
-                );
-            }
-            if !client_errors.is_empty() {
-                errors.set(client_errors);
-                return;
-            }
-            errors.set(Vec::new());
-            busy.set(true);
-            message.set(None);
-            let navigate = navigate.clone();
-            spawn_local(async move {
-                let _ = signature_value;
-                match create_case_note_draft(case_id.clone(), input).await {
-                    Ok(note_id) => navigate(
-                        &format!("/cases/{case_id}/notes/{note_id}"),
-                        Default::default(),
-                    ),
-                    Err(err) => message.set(Some(err_text(err))),
-                }
-                busy.set(false);
-            });
-        }
-    });
+#[derive(Clone)]
+enum Phase {
+    Loading,
+    Missing,
+    Edit(Option<CaseNoteDetail>),
+    Record,
+    Confirmed(CaseNoteDetail),
+}
 
-    require_login(state, move || {
-        if !access_checked.get() {
-            return view! { <Layout title="New case note".to_string()><Loading label="Checking access…" /></Layout> }.into_any();
+fn clock_label(stamp: &str) -> String {
+    let Some(time) = stamp.get(11..16) else {
+        return String::new();
+    };
+    let hour = time.get(..2).and_then(|h| h.parse::<u32>().ok()).unwrap_or(0);
+    let minute = time.get(3..5).unwrap_or("00");
+    let suffix = if hour >= 12 { "PM" } else { "AM" };
+    let hour12 = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    format!("{hour12}:{minute} {suffix}")
+}
+
+fn long_date(stamp: &str) -> String {
+    match date_parts(stamp) {
+        Some((month, day, year)) => format!("{month} {day}, {year}"),
+        None => stamp.to_string(),
+    }
+}
+
+fn short_stamp(stamp: &str) -> String {
+    match date_parts(stamp) {
+        Some((month, day, _)) if stamp.len() >= 16 => {
+            format!("{month} {day}, {}", clock_label(stamp))
         }
-        if !route_allowed.get() {
-            return view! { <Layout title="New case note".to_string()><p class="text-sm text-slate-400">"Case note not found."</p></Layout> }.into_any();
-        }
-        view! {
-            <Layout title="New case note".to_string()>
-                <div class="mx-auto max-w-6xl space-y-5">
-                    <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                        <div>
-                            <A href=format!("/cases") attr:class="text-sm text-primary-300 hover:text-primary-200">"← Back to cases"</A>
-                            <h1 class="mt-2 text-2xl font-semibold text-slate-100">"New structured case note"</h1>
-                            <p class="text-sm text-slate-500">"Case " {case_id.get_value()}</p>
-                        </div>
-                        <button type="button" prop:disabled=move || busy.get() on:click=move |_| finalize.run(()) class="rounded-full bg-primary-500 px-3 py-2 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-50">
-                            {move || if busy.get() { "Creating…" } else { "Create case note" }}
-                        </button>
-                    </div>
-                    <SafetyWarning />
-                    <DraftForm draft=draft errors=errors />
-                    <FinalizePanel signature=signature accuracy_confirmed=accuracy_confirmed errors=errors />
-                    <Show when=move || message.get().is_some()>
-                        <p class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">{move || message.get().unwrap_or_default()}</p>
-                    </Show>
-                </div>
-            </Layout>
-        }
-        .into_any()
+        Some((month, day, _)) => format!("{month} {day}"),
+        None => stamp.to_string(),
+    }
+}
+
+fn saved_label(stamp: &str) -> String {
+    if stamp.get(..10) == Some(today().as_str()) {
+        clock_label(stamp)
+    } else {
+        short_stamp(stamp)
+    }
+}
+
+fn method_phrase(method: CaseNoteInteractionType) -> &'static str {
+    match method {
+        CaseNoteInteractionType::TelephoneCall => "phone call",
+        CaseNoteInteractionType::Email => "email",
+        CaseNoteInteractionType::TextMessage => "text messages",
+        CaseNoteInteractionType::Videoconference => "video call",
+        CaseNoteInteractionType::InPersonMeeting => "in-person meeting",
+        _ => "contact",
+    }
+}
+
+fn note_title(draft: &CaseNoteDraftInput, client_name: &str) -> Option<String> {
+    let phrase = method_phrase(draft.primary_interaction?);
+    Some(if client_name.is_empty() {
+        phrase.to_string()
+    } else {
+        format!("{phrase} with {client_name}")
     })
 }
 
-#[component]
-pub fn CaseNoteDetailPage() -> impl IntoView {
-    let state = expect_context::<AppState>();
-    let params = use_params_map();
-    let case_id = StoredValue::new(params.read_untracked().get("case_id").unwrap_or_default());
-    let note_id = StoredValue::new(params.read_untracked().get("note_id").unwrap_or_default());
+fn prompts_block() -> String {
+    NARRATIVE_PROMPTS
+        .iter()
+        .map(|prompt| format!("{prompt}\n\n"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
-    let note = RwSignal::new(None::<CaseNoteDetail>);
-    let loading = RwSignal::new(true);
-    let load_error = RwSignal::new(None::<String>);
-    let can_add_to_case = RwSignal::new(false);
-    let draft = RwSignal::new(CaseNoteDraftInput::default());
+fn has_prompts(text: &str) -> bool {
+    text.lines().any(|line| NARRATIVE_PROMPTS.contains(&line.trim()))
+}
+
+fn strip_unanswered_prompts(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if NARRATIVE_PROMPTS.contains(&lines[i].trim()) {
+            let mut end = i + 1;
+            while end < lines.len() && !NARRATIVE_PROMPTS.contains(&lines[end].trim()) {
+                end += 1;
+            }
+            if lines[i + 1..end].iter().all(|line| line.trim().is_empty()) {
+                i = end;
+                continue;
+            }
+        }
+        kept.push(lines[i]);
+        i += 1;
+    }
+    kept.join("\n").trim().to_string()
+}
+
+fn replace_url(path: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        if let Ok(history) = window().history() {
+            let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(path));
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = path;
+}
+
+fn confirm(message: &str) -> bool {
+    #[cfg(feature = "hydrate")]
+    {
+        window().confirm_with_message(message).unwrap_or(false)
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = message;
+        false
+    }
+}
+
+fn scroll_to(id: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        if let Some(element) = document().get_element_by_id(id) {
+            set_timeout(move || element.scroll_into_view(), Duration::ZERO);
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = id;
+}
+
+fn field_anchor(field: &str) -> String {
+    match field {
+        "activity_date" | "start_time" => "n-when".to_string(),
+        "total_minutes" => "n-dur".to_string(),
+        "delayed_entry_reason" => "n-late".to_string(),
+        "primary_interaction" => "n-method".to_string(),
+        "contact_status" => "n-status".to_string(),
+        "narrative" => "n-text".to_string(),
+        "accuracy_confirmed" => "n-accuracy".to_string(),
+        "signature_name" => "n-signature".to_string(),
+        other => match other.strip_prefix("follow_ups.") {
+            Some(rest) => format!("n-fu-{}", rest.replace('.', "-")),
+            None => "n-contact".to_string(),
+        },
+    }
+}
+
+fn field_summary(error: &CaseNoteValidationError) -> String {
+    let field = error.field.as_str();
+    let label = match field {
+        "activity_date" | "start_time" => "Date and time",
+        "total_minutes" => "Duration",
+        "delayed_entry_reason" => "Late entry",
+        "primary_interaction" => "Contact method",
+        "contact_status" => "Contact status",
+        "narrative" => "What happened",
+        "accuracy_confirmed" => "Accuracy",
+        "signature_name" => "Signature",
+        f if f.ends_with(".title") => "Follow-up task",
+        f if f.ends_with(".assignee_id") => "Follow-up assignee",
+        f if f.ends_with(".due_on") => "Follow-up due date",
+        _ => "Note",
+    };
+    let detail = match field {
+        "primary_interaction" | "contact_status" => "choose one".to_string(),
+        f if f.ends_with(".due_on") && error.message.contains("has passed") => {
+            "pick today or a later date".to_string()
+        }
+        _ => {
+            let message = error.message.trim_end_matches('.');
+            let mut chars = message.chars();
+            match chars.next() {
+                Some(first) => first.to_lowercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        }
+    };
+    format!("{label}: {detail}")
+}
+
+async fn persist(
+    case_id: String,
+    note_id: Option<String>,
+    draft: CaseNoteDraftInput,
+) -> Result<String, ServerFnError> {
+    match note_id {
+        Some(id) => save_case_note_draft(id.clone(), draft).await.map(|_| id),
+        None => create_case_note_draft(case_id, draft).await,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NoteSaver {
+    case_id: StoredValue<String>,
+    note_id: RwSignal<Option<String>>,
+    draft: RwSignal<CaseNoteDraftInput>,
+    generation: RwSignal<u32>,
+    saving: RwSignal<bool>,
+    dirty: RwSignal<bool>,
+    busy: RwSignal<bool>,
+    status: RwSignal<SaveStatus>,
+}
+
+impl NoteSaver {
+    fn adopt_id(self, id: &str) {
+        if self.note_id.try_get_untracked().flatten().as_deref() == Some(id) {
+            return;
+        }
+        let _ = self.note_id.try_set(Some(id.to_string()));
+        if let Some(case_id) = self.case_id.try_get_value() {
+            replace_url(&format!("/cases/{case_id}/notes/{id}"));
+        }
+    }
+
+    fn mark_saved(self) {
+        let _ = self
+            .status
+            .try_set(SaveStatus::Saved(clock_label(&now_stamp())));
+    }
+
+    fn schedule(self) {
+        self.dirty.set(true);
+        self.generation.update(|value| *value += 1);
+        let generation = self.generation.get_untracked();
+        set_timeout(move || self.save(generation, false), AUTOSAVE_DELAY);
+    }
+
+    fn save(self, generation: u32, is_retry: bool) {
+        if self.generation.try_get_untracked() != Some(generation)
+            || self.saving.try_get_untracked() != Some(false)
+            || self.busy.try_get_untracked() != Some(false)
+        {
+            return;
+        }
+        let Some(current) = self.draft.try_get_untracked() else {
+            return;
+        };
+        self.saving.set(true);
+        self.status.set(SaveStatus::Saving);
+        spawn_local(async move {
+            let result = persist(
+                self.case_id.get_value(),
+                self.note_id.get_untracked(),
+                current,
+            )
+            .await;
+            let _ = self.saving.try_set(false);
+            let latest = self.generation.try_get_untracked();
+            match result {
+                Ok(id) => {
+                    self.adopt_id(&id);
+                    if latest == Some(generation) {
+                        let _ = self.dirty.try_set(false);
+                    }
+                    self.mark_saved();
+                }
+                Err(e) => {
+                    let _ = self.status.try_set(SaveStatus::Failed(err_text(e)));
+                    if !is_retry && latest == Some(generation) {
+                        set_timeout(move || self.save(generation, true), RETRY_DELAY);
+                    }
+                }
+            }
+            if let Some(latest) = latest {
+                if latest != generation {
+                    self.save(latest, false);
+                }
+            }
+        });
+    }
+
+    fn when_idle(self, then: impl FnOnce() + 'static) {
+        if self.saving.try_get_untracked() == Some(true) {
+            set_timeout(move || self.when_idle(then), IDLE_POLL);
+        } else {
+            then();
+        }
+    }
+
+    fn resume_after_busy(self, started_at: u32) {
+        let _ = self.busy.try_set(false);
+        if let Some(latest) = self.generation.try_get_untracked() {
+            if latest != started_at {
+                self.save(latest, false);
+            }
+        }
+    }
+
+    fn flush_on_leave(self) {
+        if self.dirty.try_get_untracked() != Some(true)
+            || self.busy.try_get_untracked() != Some(false)
+        {
+            return;
+        }
+        let (Some(case_id), Some(note_id), Some(draft)) = (
+            self.case_id.try_get_value(),
+            self.note_id.try_get_untracked(),
+            self.draft.try_get_untracked(),
+        ) else {
+            return;
+        };
+        spawn_local(async move {
+            let _ = persist(case_id, note_id, draft).await;
+        });
+    }
+}
+
+#[component]
+fn FieldMessage(
+    errors: RwSignal<Vec<CaseNoteValidationError>>,
+    #[prop(into)] field: String,
+    #[prop(optional, into)] id: Option<String>,
+) -> impl IntoView {
+    let field = StoredValue::new(field);
+    let message = move || {
+        errors.with(|all| {
+            field.with_value(|field| {
+                all.iter()
+                    .find(|err| err.field == *field)
+                    .map(|err| err.message.clone())
+            })
+        })
+    };
+    view! {
+        {move || message().map(|text| view! {
+            <p id=id.clone() class=ERRMSG>
+                {icon(Icon::Warning, "mt-0.5 h-4 w-4 flex-none")}
+                {text}
+            </p>
+        })}
+    }
+}
+
+fn input_class(invalid: bool) -> String {
+    if invalid {
+        INPUT.replace("border border-sand-500 bg-white", INPUT_ERR)
+    } else {
+        INPUT.to_string()
+    }
+}
+
+fn has_error(errors: RwSignal<Vec<CaseNoteValidationError>>, field: &str) -> bool {
+    errors.with(|all| all.iter().any(|err| err.field == field))
+}
+
+#[component]
+fn SaveStatusLine(status: RwSignal<SaveStatus>) -> impl IntoView {
+    move || match status.get() {
+        SaveStatus::NotSaved => view! {
+            <span class="inline-flex items-center gap-1.5 text-[13.5px] text-slate-500" role="status">
+                <svg class="h-4 w-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 7.5v.01"></path></svg>
+                "Not saved yet. Saves automatically as you type."
+            </span>
+        }
+        .into_any(),
+        SaveStatus::Saving => view! {
+            <span class="inline-flex items-center gap-1.5 text-[13.5px] text-slate-500" role="status">"Saving\u{2026}"</span>
+        }
+        .into_any(),
+        SaveStatus::Saved(at) => view! {
+            <span class=SAVED role="status">
+                {icon(Icon::Check, "h-4 w-4 flex-none")}
+                {format!("Draft saved {at}")}
+            </span>
+        }
+        .into_any(),
+        SaveStatus::Failed(message) => view! {
+            <span class=ERRMSG role="status">
+                {icon(Icon::Warning, "mt-0.5 h-4 w-4 flex-none")}
+                {format!("Not saved: {message}")}
+            </span>
+        }
+        .into_any(),
+    }
+}
+
+#[component]
+fn CaseNoteEditor(
+    case_id: String,
+    initial: Option<CaseNoteDetail>,
+    context: CaseNoteContext,
+    on_finalized: Callback<CaseNoteDetail>,
+) -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let user = state.current_user_summary.get_untracked();
+    let user_id = StoredValue::new(user.as_ref().map(|u| u.id.clone()).unwrap_or_default());
+    let user_name = user.as_ref().map(|u| u.full_name()).unwrap_or_default();
+    let author = initial
+        .as_ref()
+        .map(|detail| detail.author.clone())
+        .unwrap_or_else(|| user_name.clone());
+    let entry_date = initial
+        .as_ref()
+        .map(|detail| long_date(&detail.created_at))
+        .unwrap_or_else(|| long_date(&today()));
+    let start = initial.as_ref().map(|detail| detail.draft.clone()).unwrap_or_else(|| {
+        let now = now_stamp();
+        CaseNoteDraftInput {
+            activity_date: now.get(..10).unwrap_or_default().to_string(),
+            start_time: now.get(11..16).unwrap_or_default().to_string(),
+            ..CaseNoteDraftInput::default()
+        }
+    });
+    let initial_status = match &initial {
+        Some(detail) => SaveStatus::Saved(saved_label(&detail.updated_at)),
+        None => SaveStatus::NotSaved,
+    };
+    let row_count = start.follow_ups.len();
+    let show_prompts = RwSignal::new(has_prompts(&start.narrative));
+    let draft = RwSignal::new(start);
+    let case_sv = StoredValue::new(case_id);
+    let client_name = StoredValue::new(context.client_name.clone());
+    let saver = NoteSaver {
+        case_id: case_sv,
+        note_id: RwSignal::new(initial.as_ref().map(|detail| detail.id.clone())),
+        draft,
+        generation: RwSignal::new(0),
+        saving: RwSignal::new(false),
+        dirty: RwSignal::new(false),
+        busy: RwSignal::new(false),
+        status: RwSignal::new(initial_status),
+    };
     let errors = RwSignal::new(Vec::<CaseNoteValidationError>::new());
+    let message = RwSignal::new(None::<String>);
+    let attest_open = RwSignal::new(false);
+    let accuracy = RwSignal::new(false);
     let signature = RwSignal::new(String::new());
-    let accuracy_confirmed = RwSignal::new(false);
+    let assignees = RwSignal::new(Vec::<PlanAssignee>::new());
+    let row_keys = RwSignal::new((0..row_count as u32).collect::<Vec<u32>>());
+    let next_key = StoredValue::new(row_count as u32);
+    let back_href = StoredValue::new(format!("/cases?case={}", case_sv.get_value()));
+    let navigate = use_navigate();
+
+    spawn_local(async move {
+        if let Ok(found) = list_note_follow_up_assignees(case_sv.get_value()).await {
+            let _ = assignees.try_set(found);
+        }
+    });
+
+    let unload = window_event_listener(leptos::ev::beforeunload, move |event| {
+        if saver.dirty.try_get_untracked() == Some(true) {
+            event.prevent_default();
+            event.set_return_value("");
+        }
+    });
+    on_cleanup(move || {
+        unload.remove();
+        saver.flush_on_leave();
+    });
+
+    Effect::new(move |previous: Option<()>| {
+        draft.track();
+        if previous.is_some() {
+            saver.schedule();
+        }
+    });
+
+    let title = move || {
+        draft
+            .with(|d| note_title(d, &client_name.get_value()))
+            .map(|t| format!("Case note: {t}"))
+            .unwrap_or_else(|| "New case note".to_string())
+    };
+
+    let datetime_value = move || {
+        draft.with(|d| {
+            if d.activity_date.is_empty() {
+                String::new()
+            } else {
+                format!("{}T{}", d.activity_date, d.start_time)
+            }
+        })
+    };
+    let late_entry = move || {
+        draft.with(|d| !d.activity_date.is_empty() && d.activity_date < today())
+            || draft.with(|d| !d.delayed_entry_reason.is_empty())
+    };
+
+    let toggle_prompts = move |on: bool| {
+        show_prompts.set(on);
+        draft.update(|d| {
+            if on {
+                if !has_prompts(&d.narrative) {
+                    d.narrative = if d.narrative.trim().is_empty() {
+                        prompts_block()
+                    } else {
+                        format!("{}\n{}", prompts_block(), d.narrative)
+                    };
+                }
+            } else {
+                d.narrative = strip_unanswered_prompts(&d.narrative);
+            }
+        });
+    };
+
+    let add_follow_up = move |_| {
+        let me = user_id.get_value();
+        let default_assignee = assignees.with_untracked(|all| {
+            all.iter()
+                .find(|a| a.id == me)
+                .or_else(|| all.first())
+                .map(|a| a.id.clone())
+                .unwrap_or_default()
+        });
+        let key = next_key.get_value();
+        next_key.set_value(key + 1);
+        row_keys.update(|keys| keys.push(key));
+        draft.update(|d| {
+            d.follow_ups.push(CaseNoteFollowUp {
+                assignee_id: default_assignee,
+                ..CaseNoteFollowUp::default()
+            })
+        });
+    };
+
+    let close_nav = navigate.clone();
+    let save_and_close = move |_| {
+        if saver.busy.get_untracked() {
+            return;
+        }
+        saver.busy.set(true);
+        saver.generation.update(|value| *value += 1);
+        let started_at = saver.generation.get_untracked();
+        let navigate = close_nav.clone();
+        saver.when_idle(move || {
+            if saver.dirty.try_get_untracked() != Some(true) {
+                navigate(&back_href.get_value(), Default::default());
+                return;
+            }
+            let current = draft.get_untracked();
+            spawn_local(async move {
+                match persist(case_sv.get_value(), saver.note_id.get_untracked(), current).await {
+                    Ok(id) => {
+                        saver.adopt_id(&id);
+                        saver.dirty.set(false);
+                        navigate(&back_href.get_value(), Default::default());
+                    }
+                    Err(e) => {
+                        saver.status.set(SaveStatus::Failed(err_text(e)));
+                        saver.resume_after_busy(started_at);
+                    }
+                }
+            });
+        });
+    };
+
+    let discard_nav = navigate;
+    let discard = move |_| {
+        if saver.busy.get_untracked() || !confirm("Discard this draft? Everything in it will be removed.") {
+            return;
+        }
+        saver.busy.set(true);
+        saver.generation.update(|value| *value += 1);
+        let started_at = saver.generation.get_untracked();
+        let navigate = discard_nav.clone();
+        saver.when_idle(move || {
+            let Some(id) = saver.note_id.get_untracked() else {
+                saver.dirty.set(false);
+                navigate(&back_href.get_value(), Default::default());
+                return;
+            };
+            spawn_local(async move {
+                match discard_case_note_draft(id).await {
+                    Ok(()) => {
+                        saver.dirty.set(false);
+                        navigate(&back_href.get_value(), Default::default());
+                    }
+                    Err(e) => {
+                        message.set(Some(err_text(e)));
+                        saver.resume_after_busy(started_at);
+                    }
+                }
+            });
+        });
+    };
+
+    let open_attestation = move |_| {
+        attest_open.set(true);
+        scroll_to("n-attest");
+    };
+
+    let finalize = move |_| {
+        if saver.busy.get_untracked() {
+            return;
+        }
+        saver.busy.set(true);
+        message.set(None);
+        let started_at = saver.generation.get_untracked();
+        saver.when_idle(move || {
+            let current = draft.get_untracked();
+            let typed = signature.get_untracked();
+            let confirmed = accuracy.get_untracked();
+            spawn_local(async move {
+                let id = match saver.note_id.get_untracked() {
+                    Some(id) => id,
+                    None => match persist(case_sv.get_value(), None, current.clone()).await {
+                        Ok(id) => {
+                            saver.adopt_id(&id);
+                            id
+                        }
+                        Err(e) => {
+                            message.set(Some(err_text(e)));
+                            saver.resume_after_busy(started_at);
+                            return;
+                        }
+                    },
+                };
+                match finalize_case_note_draft(id, current, typed, confirmed).await {
+                    Ok(FinalizeOutcome::Finalized(detail)) => {
+                        saver.dirty.set(false);
+                        on_finalized.run(detail);
+                    }
+                    Ok(FinalizeOutcome::Invalid(found)) => {
+                        if saver.generation.get_untracked() == started_at {
+                            saver.dirty.set(false);
+                        }
+                        saver.mark_saved();
+                        errors.set(found);
+                        saver.resume_after_busy(started_at);
+                        scroll_to("n-errors");
+                    }
+                    Err(e) => {
+                        message.set(Some(err_text(e)));
+                        saver.resume_after_busy(started_at);
+                    }
+                }
+            });
+        });
+    };
+
+    let error_summary = move || {
+        let all = errors.get();
+        if all.is_empty() {
+            return ().into_any();
+        }
+        let count = all.len();
+        let heading = if count == 1 {
+            "1 thing needs fixing before you can finalize this note".to_string()
+        } else {
+            format!("{count} things need fixing before you can finalize this note")
+        };
+        view! {
+            <div id="n-errors" role="alert" tabindex="-1" class="scroll-mt-4 rounded-2xl border-2 border-danger-600 bg-danger-50 px-5 py-4">
+                <p class="flex items-center gap-2 font-bold text-danger-700">
+                    {icon(Icon::Warning, "h-4 w-4 flex-none")}
+                    {heading}
+                </p>
+                <ul class="mt-2 flex list-disc flex-col gap-1 pl-[26px]">
+                    {all.iter().map(|err| {
+                        let href = format!("#{}", field_anchor(&err.field));
+                        view! { <li><a class=LINK href=href>{field_summary(err)}</a></li> }
+                    }).collect_view()}
+                </ul>
+                <p class=format!("mt-2 text-[13.5px] {MUTED}")>"Your draft is saved. Nothing you typed was lost."</p>
+            </div>
+        }
+        .into_any()
+    };
+
+    let method_group = move || {
+        CONTACT_METHODS
+            .iter()
+            .map(|(method, label)| {
+                let method = *method;
+                let on = move || draft.with(|d| d.primary_interaction == Some(method));
+                view! {
+                    <label class=move || format!("{SEG_ITEM} {}", if on() { SEG_ON } else { SEG_OFF })>
+                        <input
+                            type="radio"
+                            name="n-method"
+                            class="sr-only"
+                            prop:checked=on
+                            on:change=move |_| draft.update(|d| d.primary_interaction = Some(method))
+                        />
+                        {*label}
+                    </label>
+                }
+            })
+            .collect_view()
+    };
+
+    let status_group = move || {
+        ContactStatus::ALL
+            .iter()
+            .copied()
+            .map(|status| {
+                let on = move || draft.with(|d| d.contact_status == Some(status));
+                view! {
+                    <label class=move || format!("{SEG_ITEM} {}", if on() { SEG_ON } else { SEG_OFF })>
+                        <input
+                            type="radio"
+                            name="n-status"
+                            class="sr-only"
+                            prop:checked=on
+                            on:change=move |_| draft.update(|d| d.contact_status = Some(status))
+                        />
+                        {status.label()}
+                    </label>
+                }
+            })
+            .collect_view()
+    };
+
+    let participant_chips = move || {
+        NoteParticipant::ALL
+            .iter()
+            .copied()
+            .map(|who| {
+                let on = move || draft.with(|d| d.participants.contains(&who));
+                view! {
+                    <label class=move || format!("{CHIP} {}", if on() { CHIP_ON } else { CHIP_OFF })>
+                        <input
+                            type="checkbox"
+                            class="h-4 w-4 accent-primary-600"
+                            prop:checked=on
+                            on:change=move |ev| {
+                                let checked = event_target_checked(&ev);
+                                draft.update(|d| toggle_choice(&mut d.participants, who, checked));
+                            }
+                        />
+                        {who.label()}
+                    </label>
+                }
+            })
+            .collect_view()
+    };
+
+    let purpose_chips = move || {
+        NOTE_PURPOSES
+            .iter()
+            .copied()
+            .map(|area| {
+                let on = move || draft.with(|d| d.service_areas.contains(&area));
+                view! {
+                    <label class=move || format!("{CHIP} {}", if on() { CHIP_ON } else { CHIP_OFF })>
+                        <input
+                            type="checkbox"
+                            class="h-4 w-4 accent-primary-600"
+                            prop:checked=on
+                            on:change=move |ev| {
+                                let checked = event_target_checked(&ev);
+                                draft.update(|d| toggle_choice(&mut d.service_areas, area, checked));
+                            }
+                        />
+                        {area.label()}
+                    </label>
+                }
+            })
+            .collect_view()
+    };
+
+    let me_id = user_id;
+    let follow_up_row = move |key: u32| {
+        let index = move || row_keys.with(|keys| keys.iter().position(|k| *k == key));
+        let read = move |f: fn(&CaseNoteFollowUp) -> String| {
+            index()
+                .and_then(|i| draft.with(|d| d.follow_ups.get(i).map(f)))
+                .unwrap_or_default()
+        };
+        let write = move |f: Box<dyn FnOnce(&mut CaseNoteFollowUp)>| {
+            if let Some(i) = index() {
+                draft.update(|d| {
+                    if let Some(row) = d.follow_ups.get_mut(i) {
+                        f(row);
+                    }
+                });
+            }
+        };
+        let field = move |name: &str| follow_up_field(index().unwrap_or(0), name);
+        let remove = move |_| {
+            if let Some(i) = index() {
+                row_keys.update(|keys| {
+                    keys.remove(i);
+                });
+                draft.update(|d| {
+                    if i < d.follow_ups.len() {
+                        d.follow_ups.remove(i);
+                    }
+                });
+                errors.update(|all| all.retain(|err| !err.field.starts_with("follow_ups.")));
+            }
+        };
+        let title_id = move || format!("n-fu-{}-title", index().unwrap_or(0));
+        let who_id = move || format!("n-fu-{}-assignee_id", index().unwrap_or(0));
+        let due_id = move || format!("n-fu-{}-due_on", index().unwrap_or(0));
+        view! {
+            <div class="grid grid-cols-1 items-start gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+                <div class=FIELD>
+                    <label class=LBL for=title_id>"What needs to happen"</label>
+                    <input
+                        id=title_id
+                        class=move || input_class(has_error(errors, &field("title")))
+                        maxlength=MAX_SHORT_TEXT_CHARS
+                        aria-invalid=move || has_error(errors, &field("title")).then_some("true")
+                        prop:value=move || read(|f| f.title.clone())
+                        on:input=move |ev| {
+                            let value = event_target_value(&ev);
+                            write(Box::new(move |row| row.title = value));
+                        }
+                    />
+                    {move || view! { <FieldMessage errors=errors field=field("title") /> }}
+                </div>
+                <div class=FIELD>
+                    <label class=LBL for=who_id>"Who"</label>
+                    <select
+                        id=who_id
+                        class=move || input_class(has_error(errors, &field("assignee_id")))
+                        aria-invalid=move || has_error(errors, &field("assignee_id")).then_some("true")
+                        on:change=move |ev| {
+                            let value = event_target_value(&ev);
+                            write(Box::new(move |row| row.assignee_id = value));
+                        }
+                    >
+                        <option value="" selected=move || read(|f| f.assignee_id.clone()).is_empty()>"Choose someone"</option>
+                        {move || assignees.get().into_iter().map(|a| {
+                            let id = a.id.clone();
+                            let label = if a.id == me_id.get_value() { format!("Me ({})", a.name) } else { a.name.clone() };
+                            view! {
+                                <option value=a.id.clone() selected=move || read(|f| f.assignee_id.clone()) == id>{label}</option>
+                            }
+                        }).collect_view()}
+                    </select>
+                    {move || view! { <FieldMessage errors=errors field=field("assignee_id") /> }}
+                </div>
+                <div class=FIELD>
+                    <label class=LBL for=due_id>"Due date"</label>
+                    <input
+                        id=due_id
+                        type="date"
+                        class=move || input_class(has_error(errors, &field("due_on")))
+                        aria-invalid=move || has_error(errors, &field("due_on")).then_some("true")
+                        prop:value=move || read(|f| f.due_on.clone())
+                        on:input=move |ev| {
+                            let value = event_target_value(&ev);
+                            write(Box::new(move |row| row.due_on = value));
+                        }
+                    />
+                    {move || view! { <FieldMessage errors=errors field=field("due_on") /> }}
+                </div>
+                <button type="button" class=format!("{BTN_SM} sm:mt-[27px]") aria-label="Remove follow-up task" on:click=remove>
+                    {icon(Icon::Cross, "h-4 w-4 flex-none")}
+                </button>
+            </div>
+        }
+    };
+
+    let follow_ups = move || {
+        let has_rows = row_keys.with(|keys| !keys.is_empty());
+        if !has_rows {
+            return view! {
+                <p class=format!("mt-2 text-[13.5px] {MUTED}")>
+                    "Anything you or someone else needs to do next. It becomes a task in the Approved case plan."
+                </p>
+                <button type="button" class=format!("{BTN} mt-3") on:click=add_follow_up>
+                    {icon(Icon::Plus, "h-4 w-4 flex-none")}
+                    "Add a follow-up task"
+                </button>
+            }
+            .into_any();
+        }
+        view! {
+            <div class="mt-3 flex flex-col gap-4">
+                <For each=move || row_keys.get() key=|key| *key children=follow_up_row />
+            </div>
+            <p class=format!("mt-2.5 flex items-center gap-1.5 text-[13.5px] {MUTED}")>
+                <svg class="h-4 w-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M8 12l3 3 5-6"></path></svg>
+                "Added to the Approved case plan as a task when you finalize."
+            </p>
+            <Show when=move || row_keys.with(|keys| keys.len() < MAX_FOLLOW_UPS)>
+                <button type="button" class=format!("{BTN_SM} mt-2.5") on:click=add_follow_up>
+                    {icon(Icon::Plus, "h-4 w-4 flex-none")}
+                    "Add another follow-up"
+                </button>
+            </Show>
+        }
+        .into_any()
+    };
+
+    let busy = saver.busy;
+    let back_label = context.case_name.clone();
+    view! {
+        <div class="flex flex-col gap-4">
+            <div class="flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
+                <div class="min-w-0">
+                    <A href=back_href.get_value() attr:class="inline-flex min-h-8 items-center gap-1.5 text-[13.5px] font-semibold text-slate-400 no-underline hover:text-slate-200">
+                        {icon(Icon::ArrowLeft, "h-4 w-4 flex-none")}
+                        {back_label}
+                    </A>
+                    <h1 class=format!("{SERIF_H1} mt-1")>{title}</h1>
+                </div>
+                <SaveStatusLine status=saver.status />
+            </div>
+
+            <dl aria-label="Filled in automatically" class="flex flex-wrap gap-x-6 gap-y-2 rounded-[14px] border border-slate-800 bg-sand-50 px-[18px] py-3 text-[14px]">
+                <div class="flex gap-1.5"><dt class=MUTED>"Client"</dt><dd class="font-semibold">{context.client_name.clone()}</dd></div>
+                <div class="flex gap-1.5"><dt class=MUTED>"Case"</dt><dd class="font-semibold">{context.case_name.clone()}</dd></div>
+                <div class="flex gap-1.5"><dt class=MUTED>"Written by"</dt><dd class="font-semibold">{author}</dd></div>
+                <div class="flex gap-1.5"><dt class=MUTED>"Entry date"</dt><dd class="font-semibold">{entry_date}</dd></div>
+                <div class=format!("flex items-center gap-1.5 text-[13.5px] sm:ml-auto {MUTED}")>
+                    {icon(Icon::Lock, "h-4 w-4 flex-none")}
+                    "Filled in automatically"
+                </div>
+            </dl>
+
+            {error_summary}
+
+            <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
+                <section id="n-contact" class=format!("{CARD} flex flex-col gap-[18px] px-[22px] pt-[18px] pb-[22px]") aria-labelledby="n-contact-h">
+                    <div class=CARD_HEAD>
+                        <h2 id="n-contact-h" class=SERIF_H2>"The contact"</h2>
+                        <span class=HINT><span class=REQUIRED_MARK>"*"</span>" Required to finalize"</span>
+                    </div>
+                    <div class="grid gap-3 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+                        <div class=FIELD>
+                            <label class=LBL for="n-when">"Date and time "<span class=REQUIRED_MARK>"*"</span></label>
+                            <input
+                                id="n-when"
+                                type="datetime-local"
+                                class=move || input_class(has_error(errors, "activity_date"))
+                                aria-invalid=move || has_error(errors, "activity_date").then_some("true")
+                                aria-describedby="n-when-hint"
+                                prop:value=datetime_value
+                                on:input=move |ev| {
+                                    let value = event_target_value(&ev);
+                                    let (date, time) = value.split_once('T').unwrap_or(("", ""));
+                                    let (date, time) = (date.to_string(), time.get(..5).unwrap_or(time).to_string());
+                                    draft.update(|d| {
+                                        d.activity_date = date;
+                                        d.start_time = time;
+                                    });
+                                }
+                            />
+                            <span id="n-when-hint" class=HINT>"Starts as now. Change it if the contact was earlier."</span>
+                            <FieldMessage errors=errors field="activity_date" />
+                        </div>
+                        <div class=FIELD>
+                            <label class=LBL for="n-dur">"Duration (minutes)"</label>
+                            <input
+                                id="n-dur"
+                                type="number"
+                                inputmode="numeric"
+                                min="1"
+                                max=MAX_DURATION_MINUTES
+                                placeholder="e.g. 15"
+                                class=move || input_class(has_error(errors, "total_minutes"))
+                                aria-invalid=move || has_error(errors, "total_minutes").then_some("true")
+                                prop:value=move || draft.with(|d| d.total_minutes.map(|m| m.to_string()).unwrap_or_default())
+                                on:input=move |ev| {
+                                    let value = event_target_value(&ev).trim().parse::<i32>().ok();
+                                    draft.update(|d| d.total_minutes = value);
+                                }
+                            />
+                            <FieldMessage errors=errors field="total_minutes" />
+                        </div>
+                    </div>
+                    <Show when=late_entry>
+                        <div class=FIELD>
+                            <label class=LBL for="n-late">"Why is this being written after the day of the contact? "<span class=REQUIRED_MARK>"*"</span></label>
+                            <input
+                                id="n-late"
+                                class=move || input_class(has_error(errors, "delayed_entry_reason"))
+                                maxlength=MAX_MEDIUM_TEXT_CHARS
+                                aria-invalid=move || has_error(errors, "delayed_entry_reason").then_some("true")
+                                prop:value=move || draft.with(|d| d.delayed_entry_reason.clone())
+                                on:input=move |ev| {
+                                    let value = event_target_value(&ev);
+                                    draft.update(|d| d.delayed_entry_reason = value);
+                                }
+                            />
+                            <FieldMessage errors=errors field="delayed_entry_reason" />
+                        </div>
+                    </Show>
+                    <fieldset id="n-method" class="min-w-0 scroll-mt-4">
+                        <legend class=LBL>"Contact method "<span class=REQUIRED_MARK>"*"</span></legend>
+                        <div class="mt-2">
+                            <div role="radiogroup" class=move || format!("inline-flex flex-wrap overflow-hidden rounded-xl bg-white {}", if has_error(errors, "primary_interaction") { "border-2 border-danger-600" } else { "border border-sand-500" })>
+                                {method_group}
+                            </div>
+                        </div>
+                        <div class="mt-1.5"><FieldMessage errors=errors field="primary_interaction" /></div>
+                    </fieldset>
+                    <fieldset id="n-status" class="min-w-0 scroll-mt-4">
+                        <legend class=LBL>"Contact status "<span class=REQUIRED_MARK>"*"</span></legend>
+                        <div class="mt-2">
+                            <div role="radiogroup" class=move || format!("inline-flex flex-wrap overflow-hidden rounded-xl bg-white {}", if has_error(errors, "contact_status") { "border-2 border-danger-600" } else { "border border-sand-500" })>
+                                {status_group}
+                            </div>
+                        </div>
+                        <div class="mt-1.5"><FieldMessage errors=errors field="contact_status" /></div>
+                    </fieldset>
+                    <fieldset class="min-w-0">
+                        <legend class=LBL>"Who took part"</legend>
+                        <div class="mt-2 flex flex-wrap gap-2">{participant_chips}</div>
+                    </fieldset>
+                    <fieldset class="min-w-0">
+                        <legend class=LBL>"Purpose"</legend>
+                        <div class="mt-2 flex flex-wrap gap-2">{purpose_chips}</div>
+                    </fieldset>
+                </section>
+
+                <div class="flex min-w-0 flex-col gap-5">
+                    <section class=format!("{CARD} px-[22px] pt-[18px] pb-[22px]") aria-labelledby="n-narr">
+                        <div class=CARD_HEAD>
+                            <h2 id="n-narr" class=SERIF_H2>"What happened "<span class=REQUIRED_MARK>"*"</span></h2>
+                            <label class="inline-flex items-center gap-2 text-[13.5px] font-semibold text-ink-600">
+                                <input
+                                    type="checkbox"
+                                    class="h-[18px] w-[18px] accent-primary-600"
+                                    prop:checked=move || show_prompts.get()
+                                    on:change=move |ev| toggle_prompts(event_target_checked(&ev))
+                                />
+                                "Show prompts for new interns"
+                            </label>
+                        </div>
+                        <label for="n-text" class=format!("{HINT} mt-3 mb-2 block")>
+                            "One box for the whole note. The prompts are optional: answer them, delete them or write your own way."
+                        </label>
+                        <textarea
+                            id="n-text"
+                            rows="14"
+                            maxlength=MAX_NARRATIVE_CHARS
+                            class=move || format!("min-h-[330px] w-full scroll-mt-4 rounded-[14px] px-4 py-3.5 text-[15px] leading-relaxed text-slate-200 focus:border-primary-600 focus:outline-none {}", if has_error(errors, "narrative") { INPUT_ERR } else { "border border-sand-500 bg-white" })
+                            aria-invalid=move || has_error(errors, "narrative").then_some("true")
+                            prop:value=move || draft.with(|d| d.narrative.clone())
+                            on:input=move |ev| {
+                                let value = event_target_value(&ev);
+                                draft.update(|d| d.narrative = value);
+                            }
+                        ></textarea>
+                        <FieldMessage errors=errors field="narrative" />
+                    </section>
+
+                    <section class=format!("{CARD} px-[22px] pt-[18px] pb-5") aria-labelledby="n-follow">
+                        <div class=CARD_HEAD>
+                            <h2 id="n-follow" class=SERIF_H2>"Follow-up"</h2>
+                            <span class=format!("text-[13.5px] {MUTED}")>"Optional"</span>
+                        </div>
+                        {follow_ups}
+                    </section>
+                </div>
+            </div>
+
+            <div class="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-white px-5 py-3.5 shadow-[0_-2px_12px_rgba(80,60,30,.05)]">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <SaveStatusLine status=saver.status />
+                    <div class="flex flex-wrap gap-2">
+                        <button type="button" class=format!("{BTN} text-danger-700") prop:disabled=move || busy.get() on:click=discard>"Discard draft"</button>
+                        <button type="button" class=BTN prop:disabled=move || busy.get() on:click=save_and_close>"Save and close"</button>
+                        <button type="button" class=BTN_PRIMARY prop:disabled=move || busy.get() aria-expanded=move || attest_open.get().to_string() aria-controls="n-attest" on:click=open_attestation>
+                            {icon(Icon::Check, "h-4 w-4 flex-none")}
+                            "Finalize note"
+                        </button>
+                    </div>
+                </div>
+                <Show when=move || attest_open.get()>
+                    <section id="n-attest" aria-labelledby="n-attest-h" class="scroll-mt-4 flex flex-col gap-3 rounded-[14px] border border-peach-200 bg-peach-50 px-4 py-3.5">
+                        <h3 id="n-attest-h" class="text-[15px] font-bold">"Sign and finalize"</h3>
+                        <p class=format!("text-[13.5px] {MUTED}")>
+                            "Finalized notes can't be edited. To correct one later, add an addendum."
+                        </p>
+                        <label id="n-accuracy" class="flex items-start gap-2 text-[14px] text-ink-600">
+                            <input
+                                type="checkbox"
+                                class="mt-1 h-4 w-4 accent-primary-600"
+                                aria-invalid=move || has_error(errors, "accuracy_confirmed").then_some("true")
+                                prop:checked=move || accuracy.get()
+                                on:change=move |ev| accuracy.set(event_target_checked(&ev))
+                            />
+                            <span>"I confirm this note is accurate and complete to the best of my knowledge."</span>
+                        </label>
+                        <FieldMessage errors=errors field="accuracy_confirmed" />
+                        <div class=format!("{FIELD} max-w-sm")>
+                            <label class=LBL for="n-signature">"Type your full name to sign"</label>
+                            <input
+                                id="n-signature"
+                                class=move || input_class(has_error(errors, "signature_name"))
+                                maxlength=MAX_SHORT_TEXT_CHARS
+                                autocomplete="name"
+                                placeholder=user_name.clone()
+                                aria-invalid=move || has_error(errors, "signature_name").then_some("true")
+                                prop:value=move || signature.get()
+                                on:input=move |ev| signature.set(event_target_value(&ev))
+                            />
+                            <FieldMessage errors=errors field="signature_name" />
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            <button type="button" class=BTN_PRIMARY prop:disabled=move || busy.get() on:click=finalize>
+                                {move || if busy.get() { "Finalizing\u{2026}" } else { "Sign and finalize" }}
+                            </button>
+                            <button type="button" class=BTN on:click=move |_| attest_open.set(false)>"Not yet"</button>
+                        </div>
+                    </section>
+                </Show>
+                {move || message.get().map(|text| view! { <p class=ERRMSG role="alert">{text}</p> })}
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn CaseNoteRecord(
+    note: RwSignal<Option<CaseNoteDetail>>,
+    can_add: bool,
+    reload: RwSignal<u32>,
+) -> impl IntoView {
+    let state = expect_context::<AppState>();
     let busy = RwSignal::new(false);
     let message = RwSignal::new(None::<String>);
     let addendum_errors = RwSignal::new(Vec::<CaseNoteValidationError>::new());
@@ -1391,53 +1960,8 @@ pub fn CaseNoteDetailPage() -> impl IntoView {
             .map(|user| user.full_name())
             .unwrap_or_default(),
     ));
-    let reload = RwSignal::new(0u32);
-
-    Effect::new(move |_| {
-        if !state.is_authenticated() {
-            return;
-        }
-        let id = note_id.get_value();
-        let route_case_id = case_id.get_value();
-        if id.is_empty() || route_case_id.is_empty() {
-            return;
-        }
-        reload.track();
-        loading.set(true);
-        load_error.set(None);
-        note.set(None);
-        spawn_local(async move {
-            let access = case_note_access(route_case_id).await.ok();
-            if !access.is_some_and(|value| value.can_view) {
-                load_error.set(Some("Case note not found.".to_string()));
-                loading.set(false);
-                return;
-            }
-            can_add_to_case.set(access.is_some_and(|value| value.can_add));
-            match load_case_note(id).await {
-                Ok(Some(detail)) => {
-                    if detail.state == CaseNoteState::Draft && detail.content_revealed {
-                        draft.set(detail.draft.clone());
-                    }
-                    note.set(Some(detail));
-                }
-                Ok(None) | Err(_) => load_error.set(Some("Case note not found.".to_string())),
-            }
-            loading.set(false);
-        });
-    });
 
     let current_user_id = move || state.current_user_summary.get().map(|user| user.id);
-    let note_matches_route = move || {
-        note.get()
-            .is_some_and(|detail| detail.case_id == case_id.get_value())
-    };
-    let is_own_draft = move || {
-        note.get().is_some_and(|detail| {
-            detail.state == CaseNoteState::Draft
-                && current_user_id().as_deref() == Some(detail.author_user_id.as_str())
-        })
-    };
     let is_admin_visible_draft = move || {
         note.get().is_some_and(|detail| {
             detail.state == CaseNoteState::Draft
@@ -1454,117 +1978,11 @@ pub fn CaseNoteDetailPage() -> impl IntoView {
         })
     };
 
-    let save_draft = move |_| {
-        if busy.get_untracked() || !is_own_draft() {
-            return;
-        }
-        let Some(detail) = note.get_untracked() else {
-            return;
-        };
-        let input = draft.get_untracked();
-        match input.validate_draft() {
-            Ok(()) => errors.set(Vec::new()),
-            Err(errs) => {
-                errors.set(errs);
-                return;
-            }
-        }
-        busy.set(true);
-        message.set(None);
-        spawn_local(async move {
-            match crate::server_fns::case_notes::save_case_note_draft(detail.id.clone(), input)
-                .await
-            {
-                Ok(updated) => {
-                    draft.set(updated.draft.clone());
-                    note.set(Some(updated));
-                    message.set(Some("Draft saved.".to_string()));
-                }
-                Err(err) => message.set(Some(err_text(err))),
-            }
-            busy.set(false);
-        });
-    };
-
-    let finalize_draft = move |_| {
-        if busy.get_untracked() || !is_own_draft() {
-            return;
-        }
-        let Some(detail) = note.get_untracked() else {
-            return;
-        };
-        let input = draft.get_untracked();
-        let signature_value = signature.get_untracked();
-        let mut client_errors = Vec::new();
-        let today = now_stamp();
-        let current_name = state
-            .current_user_summary
-            .get_untracked()
-            .map(|user| user.full_name())
-            .unwrap_or_default();
-        if let Err(errs) = input.validate_for_finalization(
-            &today,
-            &signature_value,
-            &current_name,
-            accuracy_confirmed.get_untracked(),
-            None,
-        ) {
-            client_errors.extend(errs);
-        }
-        if !accuracy_confirmed.get_untracked() {
-            push_error(
-                &mut client_errors,
-                "accuracy_confirmed",
-                "Confirm accuracy before finalizing.",
-            );
-        }
-        if !client_errors.is_empty() {
-            errors.set(client_errors);
-            return;
-        }
-        errors.set(Vec::new());
-        busy.set(true);
-        message.set(None);
-        spawn_local(async move {
-            match finalize_case_note_draft(detail.id, input, signature_value, true).await {
-                Ok(FinalizeOutcome::Finalized(updated)) => {
-                    note.set(Some(updated));
-                    message.set(Some("Note finalized.".to_string()));
-                }
-                Ok(FinalizeOutcome::Invalid(found)) => errors.set(found),
-                Err(err) => message.set(Some(err_text(err))),
-            }
-            busy.set(false);
-        });
-    };
-
-    let discard_draft = move |_| {
-        if busy.get_untracked() || !is_own_draft() {
-            return;
-        }
-        let Some(detail) = note.get_untracked() else {
-            return;
-        };
-        busy.set(true);
-        message.set(None);
-        spawn_local(async move {
-            match discard_case_note_draft(detail.id).await {
-                Ok(()) => {
-                    message.set(Some("Draft discarded.".to_string()));
-                    reload.update(|n| *n += 1);
-                }
-                Err(err) => message.set(Some(err_text(err))),
-            }
-            busy.set(false);
-        });
-    };
-
     let inspect_draft = move |_| {
         if busy.get_untracked() || !is_redacted_admin_draft() {
             return;
         }
-        let note_id = note.get_untracked().map(|detail| detail.id);
-        let Some(note_id) = note_id else {
+        let Some(note_id) = note.get_untracked().map(|detail| detail.id) else {
             return;
         };
         busy.set(true);
@@ -1594,17 +2012,6 @@ pub fn CaseNoteDetailPage() -> impl IntoView {
     });
 
     let content = move || {
-        if loading.get() {
-            return view! { <div class=PANEL_CLASS><Loading label="Loading case note…" /></div> }
-                .into_any();
-        }
-        if let Some(err) = load_error.get() {
-            return view! { <p class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">{err}</p> }.into_any();
-        }
-        if !note_matches_route() {
-            return view! { <p class="text-sm text-slate-400">"Case note not found."</p> }
-                .into_any();
-        }
         let Some(detail) = note.get() else {
             return ().into_any();
         };
@@ -1615,6 +2022,7 @@ pub fn CaseNoteDetailPage() -> impl IntoView {
         let has_finalized_at = !finalized_at.is_empty();
         let show_discarded_at =
             detail.state == CaseNoteState::Discarded && !discarded_at.is_empty();
+        let back_href = format!("/cases?case={}", detail.case_id);
         let header = view! {
             <div class=PANEL_CLASS>
                 <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -1634,25 +2042,12 @@ pub fn CaseNoteDetailPage() -> impl IntoView {
                             <p class="mt-1 text-xs text-slate-500">"Discarded " {discarded_at.clone()}</p>
                         </Show>
                     </div>
-                    <A href="/cases" attr:class="rounded-full border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-300 hover:bg-slate-800">"Back to cases"</A>
+                    <A href=back_href attr:class="rounded-full border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-300 hover:bg-slate-800">"Back to case"</A>
                 </div>
             </div>
         };
 
-        let body = if is_own_draft() {
-            view! {
-                <>
-                    <DraftForm draft=draft errors=errors />
-                    <FinalizePanel signature=signature accuracy_confirmed=accuracy_confirmed errors=errors />
-                    <div class="flex flex-wrap gap-2">
-                        <button type="button" prop:disabled=move || busy.get() on:click=save_draft class="rounded-full border border-slate-700 px-3 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-50">"Save draft"</button>
-                        <button type="button" prop:disabled=move || busy.get() on:click=finalize_draft class="rounded-full bg-primary-500 px-3 py-2 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-50">"Finalize"</button>
-                        <button type="button" prop:disabled=move || busy.get() on:click=discard_draft class="rounded-full border border-rose-500/40 px-3 py-2 text-sm font-semibold text-rose-300 hover:bg-rose-500/10 disabled:opacity-50">"Discard draft"</button>
-                    </div>
-                </>
-            }
-            .into_any()
-        } else if is_redacted_admin_draft() {
+        let body = if is_redacted_admin_draft() {
             view! {
                 <div class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-100">
                     <p>"This is another user's draft. Content remains hidden until you explicitly inspect it, which writes an audit event."</p>
@@ -1664,7 +2059,7 @@ pub fn CaseNoteDetailPage() -> impl IntoView {
             view! {
                 <div class="space-y-4">
                     <p class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-300">"Read-only administrative inspection; the author remains the only editor."</p>
-                    <StructuredNoteReadOnly draft=detail.draft.clone() total_minutes=detail.total_minutes />
+                    <NoteContent detail=detail.clone() />
                 </div>
             }
             .into_any()
@@ -1676,34 +2071,34 @@ pub fn CaseNoteDetailPage() -> impl IntoView {
                 </section>
             }
             .into_any()
-        } else if detail.state == CaseNoteState::Legacy {
+        } else if detail.state == CaseNoteState::Draft {
             view! {
-                <div class="space-y-4">
-                    <section class=PANEL_CLASS>
-                        <h2 class="text-sm font-semibold text-slate-200">"Legacy shared note"</h2>
-                        <p class="mt-3 whitespace-pre-wrap text-sm text-slate-200">{value_or_placeholder(detail.legacy_body.clone())}</p>
-                    </section>
-                    <FiledRecordPanel note_id=detail.id.clone() case_id=detail.case_id.clone() can_file=can_add_to_case.get() />
-                    <section class=PANEL_CLASS>
-                        <h2 class="text-sm font-semibold text-slate-200">"Addenda"</h2>
-                        <div class="mt-3 space-y-3"><AddendaList note=detail.clone() /></div>
-                    </section>
-                    <Show when=move || can_add_to_case.get()>
-                        <AddendumForm note_id=detail.id.clone() input=addendum_input errors=addendum_errors busy=addendum_busy message=addendum_message on_added=on_added />
-                    </Show>
-                </div>
+                <section class=PANEL_CLASS>
+                    <p class="text-sm text-slate-500">"Only the author can open this draft."</p>
+                </section>
             }
             .into_any()
         } else {
+            let legacy = detail.state == CaseNoteState::Legacy;
             view! {
                 <div class="space-y-4">
-                    <StructuredNoteReadOnly draft=detail.draft.clone() total_minutes=detail.total_minutes />
-                    <FiledRecordPanel note_id=detail.id.clone() case_id=detail.case_id.clone() can_file=can_add_to_case.get() />
+                    {if legacy {
+                        view! {
+                            <section class=PANEL_CLASS>
+                                <h2 class="text-sm font-semibold text-slate-200">"Legacy shared note"</h2>
+                                <p class="mt-3 whitespace-pre-wrap text-sm text-slate-200">{value_or_placeholder(detail.legacy_body.clone())}</p>
+                            </section>
+                        }
+                        .into_any()
+                    } else {
+                        view! { <NoteContent detail=detail.clone() /> }.into_any()
+                    }}
+                    <FiledRecordPanel note_id=detail.id.clone() case_id=detail.case_id.clone() can_file=can_add />
                     <section class=PANEL_CLASS>
                         <h2 class="text-sm font-semibold text-slate-200">"Addenda"</h2>
                         <div class="mt-3 space-y-3"><AddendaList note=detail.clone() /></div>
                     </section>
-                    <Show when=move || can_add_to_case.get()>
+                    <Show when=move || can_add>
                         <AddendumForm note_id=detail.id.clone() input=addendum_input errors=addendum_errors busy=addendum_busy message=addendum_message on_added=on_added />
                     </Show>
                 </div>
@@ -1723,14 +2118,107 @@ pub fn CaseNoteDetailPage() -> impl IntoView {
         .into_any()
     };
 
+    view! {
+        <div class="space-y-5">
+            <SafetyWarning />
+            {content}
+        </div>
+    }
+}
+
+#[component]
+fn NoteContent(detail: CaseNoteDetail) -> impl IntoView {
+    view! { <StructuredNoteReadOnly draft=detail.draft.clone() total_minutes=detail.total_minutes /> }
+}
+
+#[component]
+pub fn CaseNotePage() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let params = use_params_map();
+    let case_id = StoredValue::new(params.read_untracked().get("case_id").unwrap_or_default());
+    let route_note = StoredValue::new(params.read_untracked().get("note_id"));
+    let phase = RwSignal::new(Phase::Loading);
+    let note = RwSignal::new(None::<CaseNoteDetail>);
+    let context = RwSignal::new(CaseNoteContext::default());
+    let can_add = RwSignal::new(false);
+    let reload = RwSignal::new(0u32);
+
+    Effect::new(move |_| {
+        if !state.is_authenticated() {
+            return;
+        }
+        reload.track();
+        let route_case = case_id.get_value();
+        let note_id = route_note.get_value();
+        let viewer = state
+            .current_user_summary
+            .get_untracked()
+            .map(|user| user.id)
+            .unwrap_or_default();
+        spawn_local(async move {
+            let access = case_note_access(route_case.clone()).await.unwrap_or_default();
+            if !access.can_view {
+                phase.set(Phase::Missing);
+                return;
+            }
+            can_add.set(access.can_add);
+            if let Ok(found) = load_case_note_context(route_case.clone()).await {
+                context.set(found);
+            }
+            let Some(note_id) = note_id else {
+                phase.set(if access.can_add { Phase::Edit(None) } else { Phase::Missing });
+                return;
+            };
+            match load_case_note(note_id).await {
+                Ok(Some(detail)) if detail.case_id == route_case => {
+                    let own_draft = detail.state == CaseNoteState::Draft
+                        && detail.content_revealed
+                        && detail.author_user_id == viewer;
+                    if own_draft && access.can_add {
+                        phase.set(Phase::Edit(Some(detail)));
+                    } else {
+                        note.set(Some(detail));
+                        phase.set(Phase::Record);
+                    }
+                }
+                _ => phase.set(Phase::Missing),
+            }
+        });
+    });
+
+    let on_finalized = Callback::new(move |detail: CaseNoteDetail| {
+        phase.set(Phase::Confirmed(detail));
+        scroll_to("n-top");
+    });
+
+    let body = move || match phase.get() {
+        Phase::Loading => view! { <Loading label="Loading case note\u{2026}" /> }.into_any(),
+        Phase::Missing => {
+            view! { <p class="text-sm text-slate-400">"Case note not found."</p> }.into_any()
+        }
+        Phase::Edit(initial) => view! {
+            <CaseNoteEditor
+                case_id=case_id.get_value()
+                initial=initial
+                context=context.get_untracked()
+                on_finalized=on_finalized
+            />
+        }
+        .into_any(),
+        Phase::Record => view! {
+            <CaseNoteRecord note=note can_add=can_add.get_untracked() reload=reload />
+        }
+        .into_any(),
+        Phase::Confirmed(detail) => view! {
+            <CaseNoteRecord note=RwSignal::new(Some(detail)) can_add=can_add.get_untracked() reload=reload />
+        }
+        .into_any(),
+    };
+
     require_login(state, move || {
         view! {
-            <Layout title="Case note".to_string()>
-                <div class="mx-auto max-w-6xl space-y-5">
-                    <SafetyWarning />
-                    <p class="sr-only">"Case " {case_id.get_value()} " note " {note_id.get_value()}</p>
-                    {content}
-                </div>
+            <Layout title="Case note".to_string() hide_heading=true>
+                <div id="n-top" class="mx-auto max-w-[1440px]">{body}</div>
             </Layout>
         }
         .into_any()
