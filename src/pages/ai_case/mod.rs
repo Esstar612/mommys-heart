@@ -136,6 +136,7 @@ pub(super) fn AiPageShell(
     case_id: Memo<String>,
     #[prop(into)] badge: String,
     #[prop(optional)] actions: Option<ViewFn>,
+    #[prop(optional)] narrow: bool,
     children: ChildrenFn,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -147,7 +148,7 @@ pub(super) fn AiPageShell(
     require_login(state, move || {
         view! {
             <Layout title=title_sv.get_value() hide_heading=true>
-                <div class="flex flex-col gap-6">
+                <div class=if narrow { "mx-auto flex w-full max-w-[1040px] flex-col gap-6" } else { "flex flex-col gap-6" }>
                     {move || {
                         if !state.is_volunteer_or_admin() {
                             return staff_only(&case_id.get());
