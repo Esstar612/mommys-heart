@@ -1,46 +1,154 @@
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::helpers::case_questionnaires::{
-    answers_for, is_complete, is_questionnaire_section, GENERAL_QUESTIONNAIRE,
-    SAFETY_SCREEN_TITLE,
+    is_questionnaire_section, CaseQuestionnaire, COMPLETED_KEY, COMPLETED_VALUE,
+    GENERAL_QUESTIONNAIRE, QUESTIONNAIRES, SAFETY_SCREEN_TITLE,
 };
 use crate::helpers::format::date_parts;
-use crate::server::db::ai_case::NewSourceRecord;
-use crate::server::db::case_notes::AiNoteRecord;
 use crate::helpers::sections;
-use crate::server::db::{
-    audit, case_contacts, case_notes, case_plan, case_properties, cases, legal_memos,
-};
-use crate::server_fns::auth::{SIGNUP_SERVICES_KEY, SIGNUP_SUMMARY_KEY};
+use crate::server::db::ai_case::NewSourceRecord;
+use crate::server::db::ai_inputs::{self, AiContact, AiPlanAction, AiProperty};
+use crate::server::db::case_notes::AiNoteRecord;
+use crate::server::db::{audit, case_notes, legal_memos, pool};
 use crate::server_fns::ai_case::SourceKind;
+use crate::server_fns::auth::{SIGNUP_SERVICES_KEY, SIGNUP_SUMMARY_KEY};
+use crate::server_fns::case_contacts::CaseContactRole;
 use crate::server_fns::case_notes::{CaseNoteInteractionType, InformationSource};
 use crate::server_fns::cases::CaseStatus;
 
 const MAX_INPUT_CHARS: usize = 60_000;
 const MAX_RECORD_CHARS: usize = 12_000;
-const EXCLUDED_INTAKE_KEYS: [&str; 3] = ["Safe mailing address", "Phone", "Email"];
+const MAX_MEMO_CHARS: usize = 8_000;
+const MAX_TASK_CHARS: usize = 1_500;
+const CLIENT_CASE: &str = "the client's case";
+
+const GENERAL_INTAKE_KEYS: &[&str] = &[
+    "Preferred language",
+    "Interpreter needed",
+    "Is the client located in New York State",
+    "Out-of-state county",
+    "Out-of-state resource need",
+    "Referral source category",
+    "Referring organization",
+    "Referral date",
+    "Written referral received",
+    "Warm handoff",
+    "Known funding or program source",
+    "Household size",
+    "Number of dependent children",
+    "Disability or access condition",
+    "Accommodation requested",
+    "Current immigration status",
+    "Veteran status",
+    "Current employment status",
+    "Income sources",
+    "Income verification status",
+    "Benefits currently received",
+    "Help with benefits requested",
+    "Number of other household earners",
+    "Current housing situation",
+    "Can safely remain for 30 days",
+    "Eviction or utility papers",
+    "Enough food for several days",
+    "Enough income for monthly expenses",
+    "Systems currently involved",
+    "Ability to manage paperwork",
+    "Reliable childcare",
+    "Reliable transportation",
+    "Digital access level",
+    "Digital tasks needing help",
+    "Schedule barrier",
+    "How manageable things feel",
+    "Trusted support person available",
+    "Top client priority",
+    "Priority 2",
+    "Priority 3",
+    "Family or matrimonial legal help needed",
+    "Immigration help needed",
+    "Mental health support wanted",
+    "Employment help wanted",
+    "Supervised visitation needed",
+    "Resource or stabilization help needed",
+];
+
+const REPEAT_FIELD_KEYS: &[(&str, &[&str])] = &[
+    (
+        "Child",
+        &[
+            "lives with client",
+            "educational supports",
+            "medical or developmental needs",
+            "included in current court case",
+            "included in supervised visitation",
+        ],
+    ),
+    ("Income source", &["name", "amount", "frequency"]),
+    ("Benefit", &["name", "status"]),
+    ("Household earner", &["source", "amount", "frequency"]),
+];
+
+const CHILD_BIRTH_DATE_FIELD: &str = "date of birth";
+
+const LEGAL_MATTER_KEYS: &[&str] = &[
+    "Legal issue type",
+    "Court type",
+    "Court location",
+    "Next court date",
+    "Support matter type",
+    "Current legal custody arrangement",
+    "Governing court order",
+    "Visitation court details",
+    "Immigration court or removal matter",
+    "Immigration need",
+    "Primary career goal",
+    "Need or service category",
+];
+
+const CASE_FIELD_ALLOWED: &[&str] = &[
+    "court",
+    "docket type",
+    "case type",
+    "matter type",
+    "status",
+    "hearing",
+    "referral source",
+    "outcome",
+    "closed on",
+    "completed on",
+    "county",
+    "jurisdiction",
+];
+
+const CASE_FIELD_BLOCKED: &[&str] = &[
+    "phone", "email", "address", "birth", "dob", "name", "contact", "number", "volunteer",
+];
 
 pub struct InputRecord {
     pub source: NewSourceRecord,
+    pub model_label: String,
     pub text: String,
 }
 
 pub struct CaseInputs {
-    pub case_name: String,
     pub records: Vec<InputRecord>,
     pub records_through: Option<DateTime<Utc>>,
     pub omitted_notes: usize,
+    pub omitted_other: usize,
+}
+
+pub fn escape(text: &str) -> String {
+    text.replace("<<<", "< < <").replace(">>>", "> > >")
 }
 
 impl CaseInputs {
     pub fn render(&self) -> String {
-        let mut out = format!("Case: {}\n", self.case_name);
-        if self.omitted_notes > 0 {
+        let mut out = format!("Case: {CLIENT_CASE}\n");
+        if self.omitted_notes + self.omitted_other > 0 {
             out.push_str(&format!(
-                "{} older notes were left out to fit the input limit.\n",
-                self.omitted_notes
+                "{} older notes and {} other older records were left out to fit the input limit.\n",
+                self.omitted_notes, self.omitted_other
             ));
         }
         out.push_str(
@@ -50,10 +158,10 @@ impl CaseInputs {
         for record in &self.records {
             out.push_str(&format!(
                 "\n<<<RECORD {id}>>>\nLabel: {}\nVersion: {}\n{}\n<<<END RECORD {id}>>>\n",
-                record.source.label,
-                record.source.version_label,
-                record.text.replace("<<<", "< < <").replace(">>>", "> > >"),
-                id = record.source.ref_id,
+                escape(&record.model_label),
+                escape(&record.source.version_label),
+                escape(&record.text),
+                id = escape(&record.source.ref_id),
             ));
         }
         out
@@ -61,6 +169,12 @@ impl CaseInputs {
 
     pub fn has_ref(&self, ref_id: &str) -> bool {
         self.records.iter().any(|r| r.source.ref_id == ref_id)
+    }
+
+    pub fn uses_legal_memos(&self) -> bool {
+        self.records
+            .iter()
+            .any(|r| r.source.kind == SourceKind::LegalMemo)
     }
 
     pub fn sources(&self) -> Vec<NewSourceRecord> {
@@ -79,218 +193,52 @@ impl CaseInputs {
 }
 
 pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
-    let now = Utc::now();
-    let case_name = cases::name(case_id).await?.unwrap_or_default();
+    let mut tx = pool().begin().await?;
+    let started = ai_inputs::begin_snapshot(&mut tx).await?;
+    let notes = case_notes::finalized_for_ai(&mut tx, case_id).await?;
+    let properties = ai_inputs::properties(&mut tx, case_id).await?;
+    let status = ai_inputs::case_status(&mut tx, case_id)
+        .await?
+        .and_then(|s| CaseStatus::from_slug(&s));
+    let contacts = ai_inputs::contacts(&mut tx, case_id).await?;
+    let history = audit::case_status_history(&mut tx, case_id).await?;
+    let plan = ai_inputs::plan_actions(&mut tx, case_id).await?;
+    let memos = legal_memos::approved_for_ai(&mut tx, case_id).await?;
+    let task_or_detail_change = ai_inputs::latest_task_or_detail_change(&mut tx, case_id).await?;
+    tx.commit().await?;
+
     let mut through: Option<DateTime<Utc>> = None;
     let mut seen = |at: DateTime<Utc>| {
         through = Some(through.map_or(at, |t| t.max(at)));
     };
-
-    let mut notes = Vec::new();
-    for note in case_notes::finalized_for_ai(case_id).await? {
+    for note in &notes {
         seen(note.recorded_at);
         for addendum in &note.addenda {
             seen(addendum.signed_at);
         }
-        notes.push(note);
     }
-
-    let mut fixed = Vec::new();
-    let properties = case_properties::get_case_properties(case_id, true).await?;
-    let is_application = |p: &crate::server_fns::case_properties::CaseProperty| {
-        p.section == sections::INTAKE && (p.key == SIGNUP_SUMMARY_KEY || p.key == SIGNUP_SERVICES_KEY)
-    };
-    let info: Vec<String> = properties
-        .iter()
-        .filter(|p| {
-            !is_questionnaire_section(&p.section) && !is_application(p) && !p.value.trim().is_empty()
-        })
-        .map(|p| {
-            if p.section.is_empty() {
-                format!("{}: {}", p.key, p.value.trim())
-            } else {
-                format!("{} / {}: {}", p.section, p.key, p.value.trim())
-            }
-        })
-        .collect();
-    let status = cases::status(case_id).await?;
-    fixed.push(record(
-        "c1",
-        SourceKind::CaseInfo,
-        case_id,
-        "Case information".into(),
-        format!("As of {}", long_date(&local_date(now))),
-        Some(now),
-        format!(
-            "Case name: {case_name}\nCurrent status: {}\n{}",
-            status.map(CaseStatus::label).unwrap_or("Unknown"),
-            if info.is_empty() {
-                "No case fields are filled in.".to_string()
-            } else {
-                info.join("\n")
-            }
-        ),
-    ));
-
-    let added_at = case_contacts::added_at(case_id).await?;
-    for (index, contact) in case_contacts::list(case_id).await?.into_iter().enumerate() {
-        let added = added_at.get(&contact.id).copied();
-        if let Some(at) = added {
-            seen(at);
-        }
-        let mut text = format!("{} is on this case as {}.", contact.contact_name, contact.role.label());
-        if !contact.organization_name.is_empty() {
-            text.push_str(&format!(" Organization: {}.", contact.organization_name));
-        }
-        if contact.is_primary {
-            text.push_str(" Primary contact for this role.");
-        }
-        if !contact.note.trim().is_empty() {
-            text.push_str(&format!(" Note: {}", contact.note.trim()));
-        }
-        fixed.push(record(
-            &format!("p{}", index + 1),
-            SourceKind::People,
-            &contact.id,
-            format!("{} \u{b7} {}", contact.contact_name, contact.role.label()),
-            added
-                .map(|at| format!("Added {}", long_date(&local_date(at))))
-                .unwrap_or_default(),
-            added,
-            text,
-        ));
+    for contact in &contacts {
+        seen(contact.added_at);
     }
-
-    let history = audit::case_status_history(case_id).await?;
-    let mut history_text = vec![format!(
-        "Current status: {}",
-        status.map(CaseStatus::label).unwrap_or("Unknown")
-    )];
     for change in &history {
         seen(change.at);
-        history_text.push(format!(
-            "{}: {} to {} (by {})",
-            long_date(&local_date(change.at)),
-            status_label(&change.old_value),
-            status_label(&change.new_value),
-            change.actor
-        ));
     }
-    let history_as_of = history.last().map(|c| c.at);
-    fixed.push(record(
-        "s1",
-        SourceKind::StatusHistory,
-        case_id,
-        "Case status history".into(),
-        history_as_of
-            .map(|at| format!("As of {}", long_date(&local_date(at))))
-            .unwrap_or_else(|| "No recorded changes".into()),
-        history_as_of,
-        history_text.join("\n"),
-    ));
-
-    for (index, action) in case_plan::list(case_id).await?.into_iter().enumerate() {
-        let added = date_at(&action.added_on);
-        if let Some(at) = added {
-            seen(at);
-        }
-        let closed = action.tasks.iter().all(|t| t.outcome.is_some());
-        let mut lines = vec![format!(
-            "Approved case plan action \"{}\", added by {} on {}{}.",
-            action.title,
-            action.added_by_name,
-            long_date(&action.added_on),
-            if action.source_label.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", action.source_label)
-            }
-        )];
-        for task in &action.tasks {
-            let mut line = format!("Task assigned to {}", task.assignee_name);
-            if !task.follow_up_on.is_empty() {
-                line.push_str(&format!(", follow up by {}", long_date(&task.follow_up_on)));
-            }
-            match task.outcome {
-                Some(outcome) => {
-                    line.push_str(&format!(". Outcome: {}", outcome.label()));
-                    if !task.outcome_notes.trim().is_empty() {
-                        line.push_str(&format!(" \u{2014} {}", task.outcome_notes.trim()));
-                    }
-                }
-                None => line.push_str(". Still open"),
-            }
-            if let Some(attempt) = &task.last_attempt {
-                line.push_str(&format!(
-                    ". Last attempt {}: {}",
-                    long_date(&attempt.recorded_on),
-                    attempt.result.label()
-                ));
-            }
-            line.push('.');
-            lines.push(line);
-        }
-        fixed.push(record(
-            &format!("t{}", index + 1),
-            SourceKind::Task,
-            &action.id,
-            format!("Task \u{b7} {}", action.title),
-            if closed && !action.tasks.is_empty() { "Closed" } else { "Active" }.into(),
-            added,
-            lines.join("\n"),
-        ));
-    }
-
-    let application: Vec<String> = properties
-        .iter()
-        .filter(|p| is_application(p) && !p.value.trim().is_empty())
-        .map(|p| format!("{}: {}", p.key, p.value.trim()))
-        .collect();
-    if !application.is_empty() {
-        fixed.push(record(
-            "a1",
-            SourceKind::Intake,
-            case_id,
-            "Application".into(),
-            "Submitted at signup".into(),
-            None,
-            application.join("\n"),
-        ));
-    }
-
-    for (index, memo) in legal_memos::approved_for_ai(case_id).await?.into_iter().enumerate() {
+    for memo in &memos {
         seen(memo.approved_at);
-        fixed.push(record(
-            &format!("m{}", index + 1),
-            SourceKind::LegalMemo,
-            &memo.version_id,
-            format!("Legal memo \u{b7} {}", memo.title),
-            format!(
-                "Version {}, approved {}",
-                memo.version,
-                long_date(&local_date(memo.approved_at))
-            ),
-            Some(memo.approved_at),
-            memo_text(&memo),
-        ));
     }
-
-    let answers = answers_for(&properties, &GENERAL_QUESTIONNAIRE);
-    let intake = intake_text(&answers);
-    if !intake.is_empty() {
-        let complete = is_complete(&properties, &GENERAL_QUESTIONNAIRE);
-        fixed.push(record(
-            "i1",
-            SourceKind::Intake,
-            case_id,
-            "General intake answers".into(),
-            if complete { "Completed" } else { "In progress" }.into(),
-            Some(now),
-            intake,
-        ));
+    if let Some(at) = task_or_detail_change {
+        seen(at);
     }
+    let records_through = through.map(|t| t.min(started));
 
-    let mut note_records: Vec<InputRecord> = Vec::new();
+    let status_text = status.map(CaseStatus::label).unwrap_or("Unknown");
+    let mut fixed = vec![case_info_record(case_id, &properties, status_text, started)];
+    fixed.push(status_record(case_id, &history, status_text));
+    fixed.extend(application_record(case_id, &properties));
+    fixed.extend(intake_record(case_id, &properties, started));
+    fixed.extend(legal_matter_record(case_id, &properties));
+
+    let mut droppable: Vec<(bool, InputRecord)> = Vec::new();
     let (mut staff, mut legacy) = (0, 0);
     for note in &notes {
         let is_legacy = note.state == "legacy";
@@ -301,32 +249,48 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
             staff += 1;
             format!("n{staff}")
         };
-        note_records.push(note_record(note, ref_id, is_legacy));
+        droppable.push((true, note_record(note, ref_id, is_legacy)));
+    }
+    for (index, memo) in memos.iter().enumerate() {
+        droppable.push((false, memo_record(index, memo)));
+    }
+    for (index, action) in plan.iter().enumerate() {
+        droppable.push((false, task_record(index, action)));
+    }
+    for (index, contact) in contacts.iter().enumerate() {
+        droppable.push((false, contact_record(index, contact)));
     }
 
     let fixed_chars: usize = fixed.iter().map(|r| r.text.len()).sum();
-    let mut note_chars: usize = note_records.iter().map(|r| r.text.len()).sum();
-    let mut omitted_notes = 0;
-    while fixed_chars + note_chars > MAX_INPUT_CHARS && !note_records.is_empty() {
-        note_chars -= note_records.remove(0).text.len();
-        omitted_notes += 1;
+    let mut droppable_chars: usize = droppable.iter().map(|(_, r)| r.text.len()).sum();
+    let (mut omitted_notes, mut omitted_other) = (0, 0);
+    while fixed_chars + droppable_chars > MAX_INPUT_CHARS && !droppable.is_empty() {
+        let (is_note, dropped) = droppable.remove(0);
+        droppable_chars -= dropped.text.len();
+        if is_note {
+            omitted_notes += 1;
+        } else {
+            omitted_other += 1;
+        }
     }
 
-    let mut records = note_records;
+    let mut records: Vec<InputRecord> = droppable.into_iter().map(|(_, r)| r).collect();
     records.extend(fixed);
     Ok(CaseInputs {
-        case_name,
         records,
-        records_through: through,
+        records_through,
         omitted_notes,
+        omitted_other,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record(
     ref_id: &str,
     kind: SourceKind,
     record_id: &str,
     label: String,
+    model_label: String,
     version_label: String,
     as_of: Option<DateTime<Utc>>,
     text: String,
@@ -340,8 +304,337 @@ fn record(
             version_label,
             as_of,
         },
+        model_label,
         text: truncate(&text, MAX_RECORD_CHARS),
     }
+}
+
+fn allowed_case_field(key: &str) -> bool {
+    let key = key.to_lowercase();
+    CASE_FIELD_ALLOWED.iter().any(|a| key.contains(a))
+        && !CASE_FIELD_BLOCKED.iter().any(|b| key.contains(b))
+}
+
+fn is_application(property: &AiProperty) -> bool {
+    property.section == sections::INTAKE
+        && (property.key == SIGNUP_SUMMARY_KEY || property.key == SIGNUP_SERVICES_KEY)
+}
+
+fn case_info_record(
+    case_id: &str,
+    properties: &[AiProperty],
+    status: &str,
+    as_of: DateTime<Utc>,
+) -> InputRecord {
+    let info: Vec<String> = properties
+        .iter()
+        .filter(|p| {
+            !is_questionnaire_section(&p.section)
+                && !is_application(p)
+                && !p.value.trim().is_empty()
+                && allowed_case_field(&p.key)
+        })
+        .map(|p| format!("{}: {}", p.key, p.value.trim()))
+        .collect();
+    let text = format!(
+        "Current status: {status}\n{}",
+        if info.is_empty() {
+            "No case fields are filled in.".to_string()
+        } else {
+            info.join("\n")
+        }
+    );
+    let label = "Case information".to_string();
+    record(
+        "c1",
+        SourceKind::CaseInfo,
+        case_id,
+        label.clone(),
+        label,
+        format!("As of {}", long_date(&local_date(as_of))),
+        Some(as_of),
+        text,
+    )
+}
+
+fn status_record(case_id: &str, history: &[audit::StatusChange], status: &str) -> InputRecord {
+    let mut lines = vec![format!("Current status: {status}")];
+    for change in history {
+        lines.push(format!(
+            "{}: {} to {} (by {})",
+            long_date(&local_date(change.at)),
+            status_label(&change.old_value),
+            status_label(&change.new_value),
+            change.actor
+        ));
+    }
+    let as_of = history.last().map(|c| c.at);
+    let label = "Case status history".to_string();
+    record(
+        "s1",
+        SourceKind::StatusHistory,
+        case_id,
+        label.clone(),
+        label,
+        as_of
+            .map(|at| format!("As of {}", long_date(&local_date(at))))
+            .unwrap_or_else(|| "No recorded changes".into()),
+        as_of,
+        lines.join("\n"),
+    )
+}
+
+fn application_record(case_id: &str, properties: &[AiProperty]) -> Option<InputRecord> {
+    let lines: Vec<String> = properties
+        .iter()
+        .filter(|p| is_application(p) && !p.value.trim().is_empty())
+        .map(|p| format!("{}: {}", p.key, p.value.trim()))
+        .collect();
+    (!lines.is_empty()).then(|| {
+        let label = "Application".to_string();
+        record(
+            "a1",
+            SourceKind::Intake,
+            case_id,
+            label.clone(),
+            label,
+            "Submitted at signup".into(),
+            None,
+            lines.join("\n"),
+        )
+    })
+}
+
+fn answers(properties: &[AiProperty], questionnaire: &CaseQuestionnaire) -> BTreeMap<String, String> {
+    properties
+        .iter()
+        .filter(|p| p.section == questionnaire.section && p.key != COMPLETED_KEY)
+        .map(|p| (p.key.clone(), p.value.clone()))
+        .collect()
+}
+
+fn is_complete(properties: &[AiProperty], questionnaire: &CaseQuestionnaire) -> bool {
+    properties.iter().any(|p| {
+        p.section == questionnaire.section && p.key == COMPLETED_KEY && p.value == COMPLETED_VALUE
+    })
+}
+
+fn intake_record(
+    case_id: &str,
+    properties: &[AiProperty],
+    today: DateTime<Utc>,
+) -> Option<InputRecord> {
+    let answers = answers(properties, &GENERAL_QUESTIONNAIRE);
+    let value = |key: &str| {
+        answers
+            .get(key)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let mut lines = Vec::new();
+    for block in GENERAL_QUESTIONNAIRE.blocks {
+        if block.title == SAFETY_SCREEN_TITLE || !block.show_when.holds(&answers) {
+            continue;
+        }
+        for question in block.questions {
+            if GENERAL_INTAKE_KEYS.contains(&question.key) && question.show_when.holds(&answers) {
+                if let Some(v) = value(question.key) {
+                    lines.push(format!("{}: {v}", question.label));
+                }
+            }
+        }
+        for repeat in block.repeats {
+            let allowed = REPEAT_FIELD_KEYS
+                .iter()
+                .find(|(noun, _)| *noun == repeat.noun)
+                .map(|(_, keys)| *keys)
+                .unwrap_or(&[]);
+            for index in 0..repeat.entries(&answers) {
+                for field in repeat.fields {
+                    let key = repeat.field_key(index, field);
+                    if field.key == CHILD_BIRTH_DATE_FIELD {
+                        if let Some(age) = value(&key).and_then(|dob| age_on(&dob, today)) {
+                            lines.push(format!("{} {} age: {age}", repeat.noun, index + 1));
+                        }
+                    } else if allowed.contains(&field.key) && field.show_when.holds(&answers) {
+                        if let Some(v) = value(&key) {
+                            lines.push(format!("{}: {v}", repeat.field_label(index, field)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let label = "General intake answers".to_string();
+    Some(record(
+        "i1",
+        SourceKind::Intake,
+        case_id,
+        label.clone(),
+        label,
+        if is_complete(properties, &GENERAL_QUESTIONNAIRE) {
+            "Completed"
+        } else {
+            "In progress"
+        }
+        .into(),
+        None,
+        lines.join("\n"),
+    ))
+}
+
+fn legal_matter_record(case_id: &str, properties: &[AiProperty]) -> Option<InputRecord> {
+    let mut lines = Vec::new();
+    for questionnaire in QUESTIONNAIRES
+        .iter()
+        .filter(|q| q.slug != GENERAL_QUESTIONNAIRE.slug)
+    {
+        let answers = answers(properties, questionnaire);
+        for question in questionnaire.all_questions() {
+            if !LEGAL_MATTER_KEYS.contains(&question.key) {
+                continue;
+            }
+            if let Some(v) = answers.get(question.key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+                lines.push(format!("{} ({}): {v}", question.label, questionnaire.title));
+            }
+        }
+    }
+    (!lines.is_empty()).then(|| {
+        let label = "Specialized intake answers".to_string();
+        record(
+            "i2",
+            SourceKind::Intake,
+            case_id,
+            label.clone(),
+            label,
+            "As entered".into(),
+            None,
+            lines.join("\n"),
+        )
+    })
+}
+
+fn age_on(birth_date: &str, today: DateTime<Utc>) -> Option<i32> {
+    let birth = NaiveDate::parse_from_str(birth_date, "%Y-%m-%d").ok()?;
+    let today = today.date_naive();
+    let mut age = today.year() - birth.year();
+    if (today.month(), today.day()) < (birth.month(), birth.day()) {
+        age -= 1;
+    }
+    (age >= 0).then_some(age)
+}
+
+fn is_professional(role: CaseContactRole) -> bool {
+    matches!(
+        role,
+        CaseContactRole::Attorney
+            | CaseContactRole::Caseworker
+            | CaseContactRole::ProviderContact
+            | CaseContactRole::CourtProfessional
+    )
+}
+
+fn contact_record(index: usize, contact: &AiContact) -> InputRecord {
+    let role = contact.role.label();
+    let who = if contact.role == CaseContactRole::Client {
+        "The client".to_string()
+    } else if is_professional(contact.role) && !contact.name.is_empty() {
+        format!("{} ({role})", contact.name)
+    } else {
+        "Someone".to_string()
+    };
+    let mut text = format!("{who} is on this case as {role}.");
+    if !contact.organization.is_empty() {
+        text.push_str(&format!(" Organization: {}.", contact.organization));
+    }
+    if contact.is_primary {
+        text.push_str(" Primary contact for this role.");
+    }
+    let model_label = if contact.role == CaseContactRole::Client {
+        "The client".to_string()
+    } else if is_professional(contact.role) && !contact.name.is_empty() {
+        format!("{} \u{b7} {role}", contact.name)
+    } else {
+        role.to_string()
+    };
+    let display = if contact.name.is_empty() {
+        role.to_string()
+    } else {
+        format!("{} \u{b7} {role}", contact.name)
+    };
+    record(
+        &format!("p{}", index + 1),
+        SourceKind::People,
+        &contact.id,
+        display,
+        model_label,
+        format!("Added {}", long_date(&local_date(contact.added_at))),
+        Some(contact.added_at),
+        text,
+    )
+}
+
+fn task_record(index: usize, action: &AiPlanAction) -> InputRecord {
+    let closed = !action.tasks.is_empty() && action.tasks.iter().all(|t| !t.outcome.is_empty());
+    let mut lines = vec![format!(
+        "Approved case plan action \"{}\", added by {} on {}{}.",
+        action.title,
+        action.added_by_name,
+        long_date(&action.added_on),
+        if action.source_label.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", action.source_label)
+        }
+    )];
+    for task in &action.tasks {
+        let mut line = format!("Task assigned to {}", task.assignee_name);
+        if !task.follow_up_on.is_empty() {
+            line.push_str(&format!(", follow up by {}", long_date(&task.follow_up_on)));
+        }
+        if task.outcome.is_empty() {
+            line.push_str(". Still open.");
+        } else {
+            line.push_str(&format!(". Outcome: {}", task.outcome.replace('_', " ")));
+            if !task.outcome_notes.trim().is_empty() {
+                line.push_str(&format!(" \u{2014} {}", task.outcome_notes.trim()));
+            }
+            line.push('.');
+        }
+        lines.push(line);
+    }
+    let label = format!("Task \u{b7} {}", action.title);
+    record(
+        &format!("t{}", index + 1),
+        SourceKind::Task,
+        &action.id,
+        label.clone(),
+        label,
+        if closed { "Closed" } else { "Active" }.into(),
+        date_at(&action.added_on),
+        truncate(&lines.join("\n"), MAX_TASK_CHARS),
+    )
+}
+
+fn memo_record(index: usize, memo: &legal_memos::ApprovedMemo) -> InputRecord {
+    let label = format!("Legal memo \u{b7} {}", memo.title);
+    record(
+        &format!("m{}", index + 1),
+        SourceKind::LegalMemo,
+        &memo.version_id,
+        label.clone(),
+        label,
+        format!(
+            "Version {}, approved {}",
+            memo.version,
+            long_date(&local_date(memo.approved_at))
+        ),
+        Some(memo.approved_at),
+        truncate(&memo_text(memo), MAX_MEMO_CHARS),
+    )
 }
 
 fn note_record(note: &AiNoteRecord, ref_id: String, is_legacy: bool) -> InputRecord {
@@ -431,6 +724,7 @@ fn note_record(note: &AiNoteRecord, ref_id: String, is_legacy: bool) -> InputRec
         &ref_id,
         kind,
         &note.id,
+        label.clone(),
         label,
         version_label,
         Some(note.recorded_at),
@@ -462,38 +756,6 @@ fn memo_text(memo: &legal_memos::ApprovedMemo) -> String {
     list("Analysis", analysis.iter().map(String::as_str).collect());
     list("Outstanding questions", content.outstanding.iter().map(|q| q.text.as_str()).collect());
     list("Next steps", content.next_steps.iter().map(|n| n.action.as_str()).collect());
-    lines.join("\n")
-}
-
-fn intake_text(answers: &BTreeMap<String, String>) -> String {
-    let mut lines = Vec::new();
-    let mut push = |key: &str, label: &str| {
-        if EXCLUDED_INTAKE_KEYS.contains(&key) {
-            return;
-        }
-        if let Some(value) = answers.get(key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
-            lines.push(format!("{label}: {value}"));
-        }
-    };
-    for block in GENERAL_QUESTIONNAIRE.blocks {
-        if block.title == SAFETY_SCREEN_TITLE || !block.show_when.holds(answers) {
-            continue;
-        }
-        for question in block.questions {
-            if question.show_when.holds(answers) {
-                push(question.key, question.label);
-            }
-        }
-        for repeat in block.repeats {
-            for index in 0..repeat.entries(answers) {
-                for field in repeat.fields {
-                    if field.show_when.holds(answers) {
-                        push(&repeat.field_key(index, field), &repeat.field_label(index, field));
-                    }
-                }
-            }
-        }
-    }
     lines.join("\n")
 }
 

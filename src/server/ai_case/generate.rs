@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::inputs::{self, truncate, CaseInputs};
+use super::inputs::{self, escape, truncate, CaseInputs};
 use super::prompts::{
     PLAN_PROMPT_VERSION, PLAN_SYSTEM_PROMPT, SUMMARY_PROMPT_VERSION, SUMMARY_SYSTEM_PROMPT,
 };
@@ -17,14 +17,14 @@ use crate::server::notifications::{notify_case, Audience};
 use crate::server::rag::azure::{chat_json_reply, ChatError, ChatReply, ChatTurn};
 use crate::server_fns::ai_case::{
     ActionArea, ActionDecision, ActionPriority, AiStatement, AiTrigger, EligibilityCriterion,
-    EligibilityStatus, FactKind, PlanView, SummaryContent, TeamAssignment, WhyFact,
+    EligibilityStatus, FactKind, PlanView, SummaryContent, SummarySection, TeamAssignment, WhyFact,
     AI_NOT_CONFIGURED, ELIGIBILITY_ESTABLISHED, POTENTIALLY_ELIGIBLE,
 };
 use crate::server_fns::settings::NotificationKind;
 
 const MAX_OUTPUT_TOKENS: u32 = 20_000;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-const STALE_AFTER_MINUTES: i32 = 10;
+const STALE_AFTER_MINUTES: i32 = 15;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const AUTO_REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const AUTO_RETRY_AFTER_HOURS: i32 = 24;
@@ -39,6 +39,12 @@ const MAX_STATEMENT_CHARS: usize = 600;
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_FIELD_CHARS: usize = 1_500;
 const MAX_SHORT_CHARS: usize = 300;
+const MAX_PRIOR_DECISIONS: usize = 30;
+const MAX_SUMMARY_PROMPT_CHARS: usize = 15_000;
+const REFUSED: &str =
+    "The AI service declined to process these records. Try again later or contact an admin.";
+const TOO_LONG: &str =
+    "This case has too many records for one summary. An admin needs to raise the limit.";
 
 const READ_FAILED: &str = "The case records couldn't be read. Try again.";
 const SAVE_FAILED: &str = "The AI output couldn't be saved. Try again.";
@@ -96,9 +102,11 @@ pub fn start_auto_refresh_sweep() {
 }
 
 async fn auto_refresh_once() -> Result<(), sqlx::Error> {
-    for candidate in ai_case::auto_refresh_candidates(AUTO_RETRY_AFTER_HOURS).await? {
-        let since = candidate.records_through.unwrap_or(chrono::DateTime::UNIX_EPOCH);
-        let newer = ai_case::newer_info(&candidate.case_id, since).await?;
+    for case_id in ai_case::auto_refresh_candidates(AUTO_RETRY_AFTER_HOURS).await? {
+        let Some(since) = ai_case::newer_info_since(&case_id).await? else {
+            continue;
+        };
+        let newer = ai_case::newer_info(&case_id, since).await?;
         if newer.count == 0 {
             continue;
         }
@@ -107,7 +115,7 @@ async fn auto_refresh_once() -> Result<(), sqlx::Error> {
             n => format!("{n} newer records"),
         };
         let started = start_generation(
-            &candidate.case_id,
+            &case_id,
             Starter {
                 trigger: AiTrigger::Auto,
                 trigger_note: &note,
@@ -117,7 +125,7 @@ async fn auto_refresh_once() -> Result<(), sqlx::Error> {
         )
         .await;
         if let Err(message) = started {
-            tracing::info!("AI auto-refresh for {} not started: {message}", candidate.case_id);
+            tracing::info!("AI auto-refresh for {case_id} not started: {message}");
         }
     }
     Ok(())
@@ -166,6 +174,7 @@ async fn run(cfg: AzureConfig, job: Job, ids: GenerationIds) {
         &content,
         Completion {
             model: &model,
+            uses_legal_memos: inputs.uses_legal_memos(),
             records_through: inputs.records_through,
             sources: &sources,
         },
@@ -177,6 +186,9 @@ async fn run(cfg: AzureConfig, job: Job, ids: GenerationIds) {
         return;
     }
 
+    if let Err(e) = ai_case::begin_plan_phase(&ids.plan_id).await {
+        tracing::warn!("starting AI plan phase {} failed: {e}", ids.plan_id);
+    }
     let prior = match ai_case::prior_decided_actions(case_id).await {
         Ok(prior) => prior,
         Err(e) => {
@@ -198,6 +210,7 @@ async fn run(cfg: AzureConfig, job: Job, ids: GenerationIds) {
         &actions,
         Completion {
             model: &model,
+            uses_legal_memos: inputs.uses_legal_memos(),
             records_through: inputs.records_through,
             sources: &sources,
         },
@@ -267,7 +280,14 @@ async fn call(cfg: &AzureConfig, system: &str, user: String) -> Result<ChatReply
     match reply {
         Err(_) => Err("The AI service took too long to respond. Try again.".into()),
         Ok(Ok(reply)) => Ok(reply),
-        Ok(Err(ChatError::Refused(message))) => Err(message),
+        Ok(Err(ChatError::Refused(detail))) => {
+            tracing::warn!("AI case call refused: {detail}");
+            Err(REFUSED.into())
+        }
+        Ok(Err(ChatError::TooLong(detail))) => {
+            tracing::warn!("AI case input exceeded the model's context: {detail}");
+            Err(TOO_LONG.into())
+        }
         Ok(Err(ChatError::Truncated)) => {
             Err("The AI response was cut off before it finished. Try again.".into())
         }
@@ -330,7 +350,7 @@ async fn summarize(
             .collect::<Vec<_>>()
     };
     let mut recent = section(parsed.recent_developments, true);
-    recent.sort_by(|a, b| a.date.cmp(&b.date));
+    recent.sort_by(|a, b| (a.date.is_empty(), &a.date).cmp(&(b.date.is_empty(), &b.date)));
     let content = SummaryContent {
         needs_goals: section(parsed.needs_goals, false),
         background: section(parsed.background, false),
@@ -476,6 +496,7 @@ fn prior_text(prior: &[PriorDecided]) -> String {
     }
     prior
         .iter()
+        .take(MAX_PRIOR_DECISIONS)
         .map(|p| {
             let state = match (p.past.decision, p.past.completed) {
                 (ActionDecision::Approved, true) => "completed",
@@ -486,12 +507,39 @@ fn prior_text(prior: &[PriorDecided]) -> String {
             let reason = if p.past.reason.trim().is_empty() {
                 String::new()
             } else {
-                format!(" Reason: {}", p.past.reason.trim())
+                format!(" Reason: {}", truncate(p.past.reason.trim(), MAX_SHORT_CHARS))
             };
-            format!("- \"{}\" ({state}, plan version {}).{reason}", p.past.title, p.past.plan_version)
+            format!(
+                "- \"{}\" ({state}, plan version {}).{reason}",
+                p.past.title, p.past.plan_version
+            )
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn summary_text(summary: &SummaryContent) -> String {
+    let mut lines = Vec::new();
+    for section in SummarySection::ALL {
+        let statements = summary.section(*section);
+        if statements.is_empty() {
+            continue;
+        }
+        lines.push(format!("{}:", section.label()));
+        for statement in statements {
+            let date = if statement.date.is_empty() {
+                String::new()
+            } else {
+                format!("{} \u{b7} ", statement.date)
+            };
+            lines.push(format!(
+                "- {date}{} (sources: {})",
+                statement.text,
+                statement.sources.join(", ")
+            ));
+        }
+    }
+    truncate(&lines.join("\n"), MAX_SUMMARY_PROMPT_CHARS)
 }
 
 async fn propose(
@@ -500,11 +548,11 @@ async fn propose(
     summary: &SummaryContent,
     prior: &[PriorDecided],
 ) -> Result<(Vec<NewAiAction>, String), String> {
-    let summary_json = serde_json::to_string(summary).map_err(unreadable)?;
     let user = format!(
-        "{}\n\nAI case summary (JSON):\n{summary_json}\n\nActions staff already decided on earlier plan versions:\n{}",
+        "{}\n\n<<<AI SUMMARY>>>\n{}\n<<<END AI SUMMARY>>>\n\n<<<PRIOR DECISIONS>>>\n{}\n<<<END PRIOR DECISIONS>>>\n",
         inputs.render(),
-        prior_text(prior)
+        escape(&summary_text(summary)),
+        escape(&prior_text(prior))
     );
     let reply = call(cfg, PLAN_SYSTEM_PROMPT, user).await?;
     let parsed: PlanReply = serde_json::from_str(&reply.content).map_err(unreadable)?;

@@ -1128,7 +1128,10 @@ pub struct AiNoteRecord {
     pub addenda: Vec<AiNoteAddendum>,
 }
 
-pub async fn finalized_for_ai(case_id: &str) -> Result<Vec<AiNoteRecord>, sqlx::Error> {
+pub async fn finalized_for_ai(
+    conn: &mut sqlx::PgConnection,
+    case_id: &str,
+) -> Result<Vec<AiNoteRecord>, sqlx::Error> {
     let mut notes = sqlx::query_as::<_, AiNoteRecord>(
         "SELECT id, state, author, body,
                 COALESCE(activity_date::text, '') AS activity_date,
@@ -1146,14 +1149,14 @@ pub async fn finalized_for_ai(case_id: &str) -> Result<Vec<AiNoteRecord>, sqlx::
          ORDER BY recorded_at, seq",
     )
     .bind(case_id)
-    .fetch_all(pool())
+    .fetch_all(&mut *conn)
     .await?;
     let addenda = sqlx::query_as::<_, (String, String, String, String, String, chrono::DateTime<chrono::Utc>)>(
         "SELECT note_id, author, reason, information, follow_up, signed_at_utc
          FROM case_note_addenda WHERE case_id = $1 ORDER BY seq",
     )
     .bind(case_id)
-    .fetch_all(pool())
+    .fetch_all(&mut *conn)
     .await?;
     for (note_id, author, reason, information, follow_up, signed_at) in addenda {
         if let Some(note) = notes.iter_mut().find(|n| n.id == note_id) {

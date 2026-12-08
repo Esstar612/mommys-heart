@@ -14,6 +14,7 @@ CREATE TABLE ai_case_summaries (
     model           TEXT NOT NULL DEFAULT '',
     records_through TIMESTAMPTZ,
     source_count    INTEGER NOT NULL DEFAULT 0,
+    uses_legal_memos BOOLEAN NOT NULL DEFAULT false,
     content         JSONB,
     review_status   TEXT NOT NULL DEFAULT 'not_reviewed',
     reviewed_by_id  TEXT REFERENCES users(id) ON DELETE RESTRICT,
@@ -76,6 +77,7 @@ CREATE TABLE ai_action_plans (
     model           TEXT NOT NULL DEFAULT '',
     records_through TIMESTAMPTZ,
     source_count    INTEGER NOT NULL DEFAULT 0,
+    uses_legal_memos BOOLEAN NOT NULL DEFAULT false,
     seq             BIGSERIAL,
     CONSTRAINT ai_action_plans_status_check
         CHECK (status IN ('generating', 'ready', 'failed')),
@@ -175,6 +177,8 @@ CREATE UNIQUE INDEX ai_source_records_plan_ref_idx
     ON ai_source_records (plan_id, ref) WHERE plan_id IS NOT NULL;
 
 CREATE FUNCTION prevent_ready_ai_summary_change() RETURNS trigger AS $$
+DECLARE
+    unreviewed ai_case_summaries%ROWTYPE;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         IF OLD.status = 'ready' THEN
@@ -182,17 +186,24 @@ BEGIN
         END IF;
         RETURN OLD;
     END IF;
-    IF OLD.status = 'ready'
-       AND (NEW.status, NEW.case_id, NEW.version_no, NEW.trigger_kind, NEW.trigger_note,
-            NEW.started_by_id,
-            NEW.started_at, NEW.finished_at, NEW.error, NEW.prompt_version, NEW.model,
-            NEW.records_through, NEW.source_count, NEW.content)
-           IS DISTINCT FROM
-           (OLD.status, OLD.case_id, OLD.version_no, OLD.trigger_kind, OLD.trigger_note,
-            OLD.started_by_id,
-            OLD.started_at, OLD.finished_at, OLD.error, OLD.prompt_version, OLD.model,
-            OLD.records_through, OLD.source_count, OLD.content) THEN
-        RAISE EXCEPTION 'A generated AI case summary cannot be changed.';
+    IF OLD.status = 'ready' THEN
+        unreviewed := NEW;
+        unreviewed.review_status := OLD.review_status;
+        unreviewed.reviewed_by_id := OLD.reviewed_by_id;
+        unreviewed.reviewed_by_name := OLD.reviewed_by_name;
+        unreviewed.reviewed_at := OLD.reviewed_at;
+        unreviewed.review_reason := OLD.review_reason;
+        IF ROW(unreviewed.*) IS DISTINCT FROM ROW(OLD.*) THEN
+            RAISE EXCEPTION 'A generated AI case summary cannot be changed.';
+        END IF;
+        IF OLD.reviewed_at IS NOT NULL
+           AND (NEW.review_status, NEW.reviewed_by_id, NEW.reviewed_by_name, NEW.reviewed_at,
+                NEW.review_reason)
+               IS DISTINCT FROM
+               (OLD.review_status, OLD.reviewed_by_id, OLD.reviewed_by_name, OLD.reviewed_at,
+                OLD.review_reason) THEN
+            RAISE EXCEPTION 'A reviewed AI case summary cannot be reviewed again.';
+        END IF;
     END IF;
     RETURN NEW;
 END;
@@ -242,3 +253,25 @@ CREATE TRIGGER ai_summary_edits_no_update
 CREATE TRIGGER ai_source_records_no_update
     BEFORE UPDATE OR DELETE ON ai_source_records
     FOR EACH ROW EXECUTE FUNCTION prevent_ai_record_change();
+
+CREATE FUNCTION prevent_finished_ai_version_child() RETURNS trigger AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'ai_plan_actions' THEN
+        IF EXISTS (SELECT 1 FROM ai_action_plans WHERE id = NEW.plan_id AND status <> 'generating') THEN
+            RAISE EXCEPTION 'A finished AI action plan cannot gain actions.';
+        END IF;
+    ELSIF EXISTS (SELECT 1 FROM ai_case_summaries WHERE id = NEW.summary_id AND status <> 'generating')
+       OR EXISTS (SELECT 1 FROM ai_action_plans WHERE id = NEW.plan_id AND status <> 'generating') THEN
+        RAISE EXCEPTION 'A finished AI version cannot gain source records.';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER ai_plan_actions_parent_generating
+    BEFORE INSERT ON ai_plan_actions
+    FOR EACH ROW EXECUTE FUNCTION prevent_finished_ai_version_child();
+
+CREATE TRIGGER ai_source_records_parent_generating
+    BEFORE INSERT ON ai_source_records
+    FOR EACH ROW EXECUTE FUNCTION prevent_finished_ai_version_child();
