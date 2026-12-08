@@ -1446,7 +1446,13 @@ pub fn GuidedIntake(
     };
 
     view! {
-        <div class="flex flex-col gap-4">
+        <div class=move || {
+            if on_review() {
+                "mx-auto flex max-w-[1036px] flex-col gap-4"
+            } else {
+                "flex flex-col gap-4"
+            }
+        }>
             <div class="flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
                 <div class="min-w-0">
                     <a

@@ -197,7 +197,7 @@ pub fn CaseIntakePage() -> impl IntoView {
                             return view! {
                                 <div class=PAGE_WIDTH>
                                 {(!was_sent).then(|| view! { <h1 class=PAGE_TITLE>"Case intake"</h1> })}
-                                <div class="mx-auto max-w-4xl space-y-6">
+                                <div class=if was_sent { "mx-auto max-w-[1036px] space-y-6" } else { "mx-auto max-w-4xl space-y-6" }>
                                 {(!was_sent).then(|| view! {
                                     <A
                                         href="/cases"
