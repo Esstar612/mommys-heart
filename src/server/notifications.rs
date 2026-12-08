@@ -457,7 +457,7 @@ pub fn notify_case_signup(client_name: String, client_email: String, case_name: 
     });
 }
 
-pub fn notify_intake_ready_for_triage(case_id: String, actor_id: String) {
+pub fn notify_intake_ready_for_triage(case_id: String, actor_id: String, flagged: bool) {
     let Some(cfg) = configured_email() else {
         return;
     };
@@ -473,7 +473,7 @@ pub fn notify_intake_ready_for_triage(case_id: String, actor_id: String) {
         if recipients.is_empty() {
             return;
         }
-        let email = templates::intake_ready_for_triage(&Brand::from_env(), &case_id);
+        let email = templates::intake_ready_for_triage(&Brand::from_env(), &case_id, flagged);
         dispatch(&cfg, recipients, &email, "Intake triage notification").await;
     });
 }
