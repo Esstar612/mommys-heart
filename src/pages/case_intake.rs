@@ -14,6 +14,7 @@ use crate::components::guided_intake::{
 };
 
 const PAGE_TITLE: &str = "mb-6 text-2xl font-semibold tracking-tight";
+const PAGE_WIDTH: &str = "mx-auto max-w-[1232px]";
 use crate::components::layout::Layout;
 use crate::components::loading::Loading;
 use crate::helpers::case_questionnaires::{answers_for, is_complete, GENERAL_QUESTIONNAIRE};
@@ -101,16 +102,18 @@ pub fn CaseIntakePage() -> impl IntoView {
                     {move || {
                         if !state.is_volunteer_or_admin() {
                             return view! {
-                                <h1 class=PAGE_TITLE>"Case intake"</h1>
-                                <div class="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
-                                    "Volunteer access is required to view case intake questionnaires."
+                                <div class=PAGE_WIDTH>
+                                    <h1 class=PAGE_TITLE>"Case intake"</h1>
+                                    <div class="mx-auto max-w-6xl rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
+                                        "Volunteer access is required to view case intake questionnaires."
+                                    </div>
                                 </div>
                             }
                                 .into_any();
                         }
                         if loading.get() {
                             return view! {
-                                <div class="mx-auto max-w-7xl rounded-card border border-slate-800 bg-slate-900 shadow-card p-4">
+                                <div class="mx-auto max-w-6xl rounded-card border border-slate-800 bg-slate-900 shadow-card p-4">
                                     <Loading label="Loading intake\u{2026}" />
                                 </div>
                             }
@@ -192,9 +195,10 @@ pub fn CaseIntakePage() -> impl IntoView {
                                 )
                             });
                             return view! {
+                                <div class=PAGE_WIDTH>
+                                {(!was_sent).then(|| view! { <h1 class=PAGE_TITLE>"Case intake"</h1> })}
                                 <div class="mx-auto max-w-4xl space-y-6">
                                 {(!was_sent).then(|| view! {
-                                    <h1 class=PAGE_TITLE>"Case intake"</h1>
                                     <A
                                         href="/cases"
                                         attr:class="inline-flex items-center gap-1 text-sm font-medium text-slate-400 hover:text-slate-200"
@@ -231,19 +235,22 @@ pub fn CaseIntakePage() -> impl IntoView {
                                     markers=markers
                                 />
                                 </div>
+                                </div>
                             }
                                 .into_any();
                         }
                         view! {
-                            <h1 class=PAGE_TITLE>"Case intake"</h1>
-                            <div class="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
-                                {move || {
-                                    if error.get().is_empty() {
-                                        "Case intake is unavailable.".to_string()
-                                    } else {
-                                        error.get()
-                                    }
-                                }}
+                            <div class=PAGE_WIDTH>
+                                <h1 class=PAGE_TITLE>"Case intake"</h1>
+                                <div class="mx-auto max-w-6xl rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
+                                    {move || {
+                                        if error.get().is_empty() {
+                                            "Case intake is unavailable.".to_string()
+                                        } else {
+                                            error.get()
+                                        }
+                                    }}
+                                </div>
                             </div>
                         }
                             .into_any()
