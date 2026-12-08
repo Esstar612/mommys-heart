@@ -1134,9 +1134,7 @@ async fn persist(
         (state.note_id.clone(), state.version.clone())
     };
     let result = match note_id {
-        Some(id) => save_case_note_draft(id.clone(), draft, version)
-            .await
-            .map(|detail| SavedDraft { id, version: detail.version }),
+        Some(id) => save_case_note_draft(id, draft, version).await,
         None => create_case_note_draft(case_id, draft).await,
     };
     let mut state = lock_chain(chain);

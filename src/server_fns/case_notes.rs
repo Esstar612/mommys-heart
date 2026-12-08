@@ -1116,7 +1116,7 @@ pub async fn save_case_note_draft(
     note_id: String,
     draft: CaseNoteDraftInput,
     version: String,
-) -> Result<CaseNoteDetail, ServerFnError> {
+) -> Result<SavedDraft, ServerFnError> {
     use crate::server::db::case_notes;
     use crate::server::permissions::require_user;
     use crate::server_fns::capabilities::CaseCapability;
