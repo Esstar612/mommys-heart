@@ -1,3 +1,4 @@
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use leptos::prelude::*;
@@ -6,7 +7,7 @@ use leptos_router::components::A;
 use leptos_router::hooks::{use_navigate, use_params_map};
 
 use crate::components::design::{
-    icon, Icon, StatusPill, Tone, VolunteersOnlyBadge, BTN, BTN_PRIMARY, BTN_SM, CARD, CARD_HEAD, ERRMSG, FIELD, HINT, INPUT, LBL, LINK,
+    icon, Icon, StatusPill, Tone, VolunteersOnlyBadge, BTN, BTN_PRIMARY, BTN_SM, CARD, CARD_HEAD, ERRMSG, FIELD, HINT, INPUT, LBL,
     MUTED, SAVED, SERIF_H1, SERIF_H2, SERIF_PAGE_H2,
 };
 use crate::components::guard::require_login;
@@ -16,7 +17,7 @@ use crate::helpers::format::{date_parts, encode_query};
 use crate::server_fns::case_notes::{
     add_case_note_addendum, admin_inspect_case_note_draft, case_note_access,
     create_case_note_draft, discard_case_note_draft, file_case_note_document,
-    finalize_case_note_draft, follow_up_field, list_case_notes, load_case_note,
+    finalize_case_note_draft, fold_v1_fields, follow_up_field, has_prompts, strip_unanswered_prompts, list_case_notes, load_case_note,
     load_case_note_context, load_case_note_document, save_case_note_draft, AddendumCategory,
     CaseNoteAddendumInput, CaseNoteAudience, CaseNoteContext, CaseNoteDetail, CaseNoteDocument, CaseNoteDraftInput,
     CaseNoteFollowUp, CaseNoteInteractionType, CaseNoteListFilters, CaseNoteListItem,
@@ -24,16 +25,16 @@ use crate::server_fns::case_notes::{
     ContactStatus, FinalizeOutcome, InformationSource, NoteParticipant, ServiceArea, UrgencyFilter,
     UrgencyLevel, CONTACT_METHODS, LISTED_INTERACTIONS, MAX_DURATION_MINUTES, MAX_FOLLOW_UPS, MAX_LONG_TEXT_CHARS,
     MAX_MEDIUM_TEXT_CHARS, MAX_MULTISELECT_CHOICES, MAX_NARRATIVE_CHARS, MAX_SHORT_TEXT_CHARS,
-    NARRATIVE_PROMPTS, NOTE_PURPOSES, SAFETY_WARNING,
+    NARRATIVE_PROMPTS, NOTE_PURPOSES,
 };
 use crate::server_fns::case_plan::{list_note_follow_up_assignees, PlanAssignee};
 use crate::server_fns::err_text;
 use crate::state::{now_stamp, today, AppState};
 
 const PAGE_SIZE: i64 = 10;
-const INPUT_CLASS: &str = "w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:cursor-not-allowed disabled:opacity-60";
-const LABEL_CLASS: &str = "block text-xs font-medium text-slate-400";
-const PANEL_CLASS: &str = "rounded-card border border-slate-800 bg-slate-900 shadow-card p-4";
+const INPUT_CLASS: &str = "w-full rounded-xl border border-sand-500 bg-white px-3.5 py-2 text-[14.5px] text-slate-200 focus:border-primary-600 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60";
+const LABEL_CLASS: &str = "block text-[13.5px] font-bold text-ink-600";
+const PANEL_CLASS: &str = "rounded-card border border-slate-800 bg-white shadow-card px-[22px] pt-[18px] pb-5";
 
 trait ChoiceLabel: Copy {
     fn choice_label(self) -> &'static str;
@@ -127,25 +128,6 @@ fn value_or_placeholder(value: String) -> String {
     }
 }
 
-fn state_badge(state: CaseNoteState) -> &'static str {
-    match state {
-        CaseNoteState::Draft => "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30",
-        CaseNoteState::Finalized => "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30",
-        CaseNoteState::Discarded => "bg-slate-500/15 text-slate-400 ring-1 ring-slate-500/30",
-        CaseNoteState::Legacy => "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30",
-    }
-}
-
-#[component]
-fn SafetyWarning() -> impl IntoView {
-    view! {
-        <div class="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100" role="alert">
-            <strong class="font-semibold">"Safety warning: "</strong>
-            {SAFETY_WARNING}
-        </div>
-    }
-}
-
 #[component]
 fn FieldError(
     errors: RwSignal<Vec<CaseNoteValidationError>>,
@@ -153,7 +135,7 @@ fn FieldError(
 ) -> impl IntoView {
     view! {
         <Show when=move || errors.get().iter().any(|err| err.field.as_str() == field)>
-            <ul class="mt-1 space-y-0.5 text-xs text-rose-300" aria-live="polite">
+            <ul class="mt-1 space-y-0.5 text-[13.5px] font-semibold text-danger-700" aria-live="polite">
                 {move || {
                     errors
                         .get()
@@ -171,9 +153,9 @@ fn FieldError(
 fn DetailRow(label: &'static str, value: String) -> impl IntoView {
     let empty = value == "Not provided" || value.trim().is_empty();
     view! {
-        <div class="border-b border-slate-800 py-2 last:border-b-0">
-            <dt class="text-xs font-medium text-slate-500">{label}</dt>
-            <dd class=move || if empty { "mt-1 whitespace-pre-wrap text-sm italic text-slate-500" } else { "mt-1 whitespace-pre-wrap text-sm text-slate-200" }>
+        <div class="border-b border-sand-300 py-2 last:border-b-0">
+            <dt class="text-[13.5px] text-slate-500">{label}</dt>
+            <dd class=move || if empty { "mt-0.5 whitespace-pre-wrap text-[14.5px] italic text-slate-500" } else { "mt-0.5 whitespace-pre-wrap text-[14.5px] text-slate-200" }>
                 {if empty { "Not provided".to_string() } else { value }}
             </dd>
         </div>
@@ -185,7 +167,7 @@ fn StructuredNoteReadOnly(draft: CaseNoteDraftInput, total_minutes: Option<i32>)
     view! {
         <div class="grid gap-4 lg:grid-cols-2">
             <section class=PANEL_CLASS>
-                <h2 class="text-sm font-semibold text-slate-200">"Activity"</h2>
+                <h2 class=SERIF_H2>"Activity"</h2>
                 <dl class="mt-3">
                     <DetailRow label="Activity date" value=value_or_placeholder(draft.activity_date.clone()) />
                     <DetailRow label="Start time" value=value_or_placeholder(draft.start_time.clone()) />
@@ -196,7 +178,7 @@ fn StructuredNoteReadOnly(draft: CaseNoteDraftInput, total_minutes: Option<i32>)
                 </dl>
             </section>
             <section class=PANEL_CLASS>
-                <h2 class="text-sm font-semibold text-slate-200">"Interaction"</h2>
+                <h2 class=SERIF_H2>"Interaction"</h2>
                 <dl class="mt-3">
                     <DetailRow label="Primary interaction" value=draft.primary_interaction.map(|v| v.label().to_string()).unwrap_or_else(|| "Not provided".to_string()) />
                     <DetailRow label="Contact category" value=draft.contact_category.map(|v| v.label().to_string()).unwrap_or_else(|| "Not provided".to_string()) />
@@ -207,7 +189,7 @@ fn StructuredNoteReadOnly(draft: CaseNoteDraftInput, total_minutes: Option<i32>)
                 </dl>
             </section>
             <section class=PANEL_CLASS>
-                <h2 class="text-sm font-semibold text-slate-200">"Facts and actions"</h2>
+                <h2 class=SERIF_H2>"Facts and actions"</h2>
                 <dl class="mt-3">
                     <DetailRow label="Purpose/objective" value=value_or_placeholder(draft.purpose.clone()) />
                     <DetailRow label="Client-reported information" value=value_or_placeholder(draft.client_reported_info.clone()) />
@@ -219,7 +201,7 @@ fn StructuredNoteReadOnly(draft: CaseNoteDraftInput, total_minutes: Option<i32>)
                 </dl>
             </section>
             <section class=PANEL_CLASS>
-                <h2 class="text-sm font-semibold text-slate-200">"Urgency and follow-up"</h2>
+                <h2 class=SERIF_H2>"Urgency and follow-up"</h2>
                 <dl class="mt-3">
                     <DetailRow label="Urgency" value=draft.urgency.map(|v| v.label().to_string()).unwrap_or_else(|| "Not provided".to_string()) />
                     <DetailRow label="Urgency details" value=value_or_placeholder(draft.urgency_details.clone()) />
@@ -241,7 +223,7 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
     let items = RwSignal::new(Vec::<CaseNoteListItem>::new());
     let total = RwSignal::new(0i64);
     let window = RwSignal::new(PAGE_SIZE);
-    let loading = RwSignal::new(false);
+    let loading = RwSignal::new(true);
     let load_error = RwSignal::new(None::<String>);
     let client_first_name = RwSignal::new(String::new());
 
@@ -344,6 +326,7 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
                     other => view! { <StatusPill label=other.label() tone=Tone::Sand /> }.into_any(),
                 };
                 let urgency_pill = match note.urgency {
+                    _ if note.state == CaseNoteState::Discarded => ().into_any(),
                     None => view! { <StatusPill label="No urgency" tone=Tone::Sand /> }.into_any(),
                     Some(UrgencyLevel::Urgent) => {
                         view! { <StatusPill label="Urgent" tone=Tone::Red icon_kind=Icon::Warning /> }.into_any()
@@ -366,6 +349,9 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
                     }
                     CaseNoteState::Finalized => {
                         format!("By {} · finalized {}", note.author, short_stamp(&note.finalized_at))
+                    }
+                    CaseNoteState::Discarded => {
+                        format!("By {} · discarded {}", note.author, short_stamp(&note.discarded_at))
                     }
                     _ => format!(
                         "By {} · created {}, {} · urgency not calculated",
@@ -444,7 +430,7 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
     view! {
         <section class="flex flex-col gap-4">
             <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
-                <div class="max-w-[680px]">
+                <div class="min-w-0 max-w-[680px] flex-[1_1_320px]">
                     <h2 class=SERIF_PAGE_H2>"Case notes"</h2>
                     <p class=format!("mt-0.5 {MUTED}")>"Structured staff notes, finalized legacy notes, drafts you own, and administratively visible draft rows."</p>
                 </div>
@@ -515,7 +501,10 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
                             filters.update(|f| f.state = CaseNoteState::from_slug(&value));
                         }>
                             <option value="" selected=move || filters.get().state.is_none()>"All states"</option>
-                            {[CaseNoteState::Draft, CaseNoteState::Finalized, CaseNoteState::Legacy].into_iter().map(|choice| view! {
+                            {[CaseNoteState::Draft, CaseNoteState::Finalized, CaseNoteState::Legacy]
+                                .into_iter()
+                                .chain((can_add || state.has_operations_admin_permissions()).then_some(CaseNoteState::Discarded))
+                                .map(|choice| view! {
                                 <option value=choice.slug() selected=move || filters.get().state == Some(choice)>{choice.label()}</option>
                             }).collect_view()}
                         </select>
@@ -605,8 +594,8 @@ fn AddendumForm(
 
     view! {
         <section class=PANEL_CLASS>
-            <h2 class="text-sm font-semibold text-slate-200">"Add immutable addendum"</h2>
-            <p class="mt-1 text-sm text-slate-500">
+            <h2 class=SERIF_H2>"Add an addendum"</h2>
+            <p class=format!("mt-1 text-[13.5px] {MUTED}")>
                 "Use an addendum for corrections or supplemental facts. Existing finalized or legacy note text is never edited."
             </p>
             <div class="mt-4 space-y-4">
@@ -620,7 +609,7 @@ fn AddendumForm(
                         prop:value=move || input.get().reason
                         on:input=move |ev| input.update(|i| i.reason = event_target_value(&ev))
                     ></textarea>
-                    <p class="mt-1 text-xs text-slate-600">{move || char_count(&input.get().reason, MAX_MEDIUM_TEXT_CHARS)}</p>
+                    <p class=format!("mt-1 {HINT}")>{move || char_count(&input.get().reason, MAX_MEDIUM_TEXT_CHARS)}</p>
                     <FieldError errors=errors field="reason" />
                 </div>
                 <div>
@@ -633,17 +622,17 @@ fn AddendumForm(
                         prop:value=move || input.get().information
                         on:input=move |ev| input.update(|i| i.information = event_target_value(&ev))
                     ></textarea>
-                    <p class="mt-1 text-xs text-slate-600">{move || char_count(&input.get().information, MAX_LONG_TEXT_CHARS)}</p>
+                    <p class=format!("mt-1 {HINT}")>{move || char_count(&input.get().information, MAX_LONG_TEXT_CHARS)}</p>
                     <FieldError errors=errors field="information" />
                 </div>
                 <div>
                     <span class=LABEL_CLASS>"Affected categories"</span>
                     <div class="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                         {AddendumCategory::ALL.iter().copied().map(|choice| view! {
-                            <label class="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-300">
+                            <label class="flex items-center gap-2 rounded-xl border border-sand-500 bg-white px-3 py-2 text-[14px] text-ink-600">
                                 <input
                                     type="checkbox"
-                                    class="h-4 w-4 rounded border-slate-600 bg-slate-950"
+                                    class="h-4 w-4 accent-primary-600"
                                     prop:checked=move || input.get().affected_categories.contains(&choice)
                                     on:change=move |ev| {
                                         input.update(|i| toggle_choice(&mut i.affected_categories, choice, event_target_checked(&ev)));
@@ -665,7 +654,7 @@ fn AddendumForm(
                         prop:value=move || input.get().follow_up
                         on:input=move |ev| input.update(|i| i.follow_up = event_target_value(&ev))
                     ></textarea>
-                    <p class="mt-1 text-xs text-slate-600">{move || char_count(&input.get().follow_up, MAX_LONG_TEXT_CHARS)}</p>
+                    <p class=format!("mt-1 {HINT}")>{move || char_count(&input.get().follow_up, MAX_LONG_TEXT_CHARS)}</p>
                     <FieldError errors=errors field="follow_up" />
                 </div>
                 <div>
@@ -680,13 +669,13 @@ fn AddendumForm(
                     <FieldError errors=errors field="signature_name" />
                 </div>
                 <Show when=move || message.get().is_some()>
-                    <p class="text-sm text-slate-300">{move || message.get().unwrap_or_default()}</p>
+                    <p class=SAVED role="status">{move || message.get().unwrap_or_default()}</p>
                 </Show>
                 <button
                     type="button"
                     prop:disabled=move || busy.get()
                     on:click=submit
-                    class="rounded-full bg-primary-500 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-50"
+                    class=BTN_PRIMARY
                 >
                     {move || if busy.get() { "Adding…" } else { "Add addendum" }}
                 </button>
@@ -698,16 +687,16 @@ fn AddendumForm(
 #[component]
 fn AddendaList(note: CaseNoteDetail) -> impl IntoView {
     if note.addenda.is_empty() {
-        return view! { <p class="text-sm text-slate-500">"No addenda recorded."</p> }.into_any();
+        return view! { <p class=format!("text-[14.5px] {MUTED}")>"No addenda yet."</p> }.into_any();
     }
     note.addenda
         .into_iter()
         .map(|addendum| {
             view! {
-                <article class="rounded-lg border border-slate-800 bg-slate-950 p-3">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                        <h3 class="text-sm font-semibold text-slate-200">"Addendum signed " {addendum.signed_at.clone()}</h3>
-                        <span class="text-xs text-slate-500">{addendum.author.clone()}</span>
+                <article class="rounded-[14px] border border-sand-300 bg-sand-50 px-4 py-3">
+                    <div class="flex flex-wrap items-baseline justify-between gap-2">
+                        <h3 class="text-[15px] font-bold">{format!("Addendum, {}", long_date(&addendum.signed_at))}</h3>
+                        <span class=format!("text-[13.5px] {MUTED}")>{format!("By {} · {}", addendum.author, clock_label(&addendum.signed_at))}</span>
                     </div>
                     <dl class="mt-2 space-y-2">
                         <DetailRow label="Reason" value=value_or_placeholder(addendum.reason.clone()) />
@@ -781,8 +770,8 @@ fn FiledRecordPanel(note_id: String, case_id: String, can_file: bool) -> impl In
         };
         if !doc.is_filed() {
             return view! {
-                <div class="space-y-3">
-                    <p class="text-sm text-slate-400">
+                <div class="flex flex-col gap-3">
+                    <p class=format!("text-[14.5px] {MUTED}")>
                         "This note has not been written to the case's Case Notes folder yet. \
                          Filing runs in the background just after a note is finalized, so this \
                          usually clears on its own within a few seconds."
@@ -792,7 +781,7 @@ fn FiledRecordPanel(note_id: String, case_id: String, can_file: bool) -> impl In
                             type="button"
                             prop:disabled=move || busy.get()
                             on:click=file_now
-                            class="rounded-full border border-slate-700 px-3 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                            class=BTN_SM
                         >
                             {move || if busy.get() { "Filing\u{2026}" } else { "File it now" }}
                         </button>
@@ -813,13 +802,13 @@ fn FiledRecordPanel(note_id: String, case_id: String, can_file: bool) -> impl In
         view! {
             <div class="space-y-3">
                 <div>
-                    <p class="text-sm font-medium text-slate-200">{doc.file_name.clone()}</p>
-                    <p class="mt-1 text-xs text-slate-500">
-                        "In this case's Case Notes folder · filed " {doc.filed_at.clone()}
+                    <p class="text-[14.5px] font-bold">{doc.file_name.clone()}</p>
+                    <p class=format!("mt-0.5 text-[13.5px] {MUTED}")>
+                        "In this case's Case Notes folder · filed " {short_stamp(&doc.filed_at)}
                     </p>
                 </div>
                 <Show when=move || stale>
-                    <p class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+                    <p class="rounded-xl border border-caution-300 bg-caution-50 px-3 py-2 text-[13.5px] text-caution-800">
                         "An addendum was added after this document was written. The document is \
                          being written again; reload in a moment to get the complete record."
                     </p>
@@ -827,7 +816,7 @@ fn FiledRecordPanel(note_id: String, case_id: String, can_file: bool) -> impl In
                 <div class="flex flex-wrap gap-2">
                     <a
                         href=download_href
-                        class="rounded-full border border-primary-500/40 px-3 py-1.5 text-sm font-medium text-primary-300 hover:bg-primary-500/10"
+                        class=BTN_SM
                     >
                         "Download"
                     </a>
@@ -836,7 +825,7 @@ fn FiledRecordPanel(note_id: String, case_id: String, can_file: bool) -> impl In
                             href=web_url.clone()
                             target="_blank"
                             rel="noreferrer"
-                            class="rounded-full border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-300 hover:bg-slate-800"
+                            class=BTN_SM
                         >
                             "Open in SharePoint"
                         </a>
@@ -846,7 +835,7 @@ fn FiledRecordPanel(note_id: String, case_id: String, can_file: bool) -> impl In
                             type="button"
                             prop:disabled=move || busy.get()
                             on:click=file_now
-                            class="rounded-full border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                            class=BTN_SM
                         >
                             {move || if busy.get() { "Filing\u{2026}" } else { "Write it again now" }}
                         </button>
@@ -859,15 +848,13 @@ fn FiledRecordPanel(note_id: String, case_id: String, can_file: bool) -> impl In
 
     view! {
         <section class=PANEL_CLASS>
-            <h2 class="text-sm font-semibold text-slate-200">"Filed record"</h2>
-            <p class="mt-1 text-xs text-slate-500">
-                "Every finalized note is filed as a Word document in this case's Case Notes \
-                 folder, alongside the rest of the case's paperwork. That folder is where the \
-                 document lives."
-            </p>
-            <div class="mt-3">{body}</div>
+            <div class=CARD_HEAD>
+                <h2 class=SERIF_H2>"Filed record"</h2>
+                <span class=format!("text-[13.5px] {MUTED}")>"Case Notes folder · SharePoint"</span>
+            </div>
+            <div class="mt-3.5">{body}</div>
             <Show when=move || !error.get().is_empty()>
-                <p class="mt-3 text-sm text-rose-300">{move || error.get()}</p>
+                <p class=format!("mt-3 {ERRMSG}")>{move || error.get()}</p>
             </Show>
         </section>
     }
@@ -883,6 +870,7 @@ const CHIP_ON: &str = "border-peach-300 bg-peach-100 text-peach-900";
 const SEG_ITEM: &str = "relative inline-flex min-h-10 cursor-pointer items-center border-l border-slate-800 px-3.5 text-[14px] font-semibold first:border-l-0 focus-within:z-10 focus-within:ring-2 focus-within:ring-info-600";
 const SEG_OFF: &str = "bg-white text-ink-600 hover:bg-sand-100";
 const SEG_ON: &str = "bg-peach-100 text-peach-900 shadow-[inset_0_0_0_1px_var(--color-peach-300)]";
+const BTN_DANGER: &str = "inline-flex min-h-10 items-center justify-center gap-[7px] whitespace-nowrap rounded-full border border-slate-700 bg-white px-[18px] text-[14.5px] font-semibold leading-none text-danger-700 hover:bg-sand-100 disabled:cursor-not-allowed disabled:opacity-55";
 const INPUT_ERR: &str = "border-2 border-danger-600 bg-danger-50";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -897,6 +885,7 @@ enum SaveStatus {
 enum Phase {
     Loading,
     Missing,
+    Closed,
     Edit(Option<CaseNoteDetail>),
     Record,
     Confirmed(CaseNoteDetail),
@@ -969,31 +958,6 @@ fn prompts_block() -> String {
         .join("\n")
 }
 
-fn has_prompts(text: &str) -> bool {
-    text.lines().any(|line| NARRATIVE_PROMPTS.contains(&line.trim()))
-}
-
-fn strip_unanswered_prompts(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut kept = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        if NARRATIVE_PROMPTS.contains(&lines[i].trim()) {
-            let mut end = i + 1;
-            while end < lines.len() && !NARRATIVE_PROMPTS.contains(&lines[end].trim()) {
-                end += 1;
-            }
-            if lines[i + 1..end].iter().all(|line| line.trim().is_empty()) {
-                i = end;
-                continue;
-            }
-        }
-        kept.push(lines[i]);
-        i += 1;
-    }
-    kept.join("\n").trim().to_string()
-}
-
 fn replace_url(path: &str) {
     #[cfg(feature = "hydrate")]
     {
@@ -1015,6 +979,53 @@ fn confirm(message: &str) -> bool {
         let _ = message;
         false
     }
+}
+
+fn client_utc_offset_minutes() -> i32 {
+    #[cfg(feature = "hydrate")]
+    {
+        -(js_sys::Date::new_0().get_timezone_offset() as i32)
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        0
+    }
+}
+
+fn focus_field(id: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        let Some(element) = document().get_element_by_id(id) else {
+            return;
+        };
+        let focusable = matches!(element.tag_name().as_str(), "INPUT" | "SELECT" | "TEXTAREA")
+            || element.has_attribute("tabindex");
+        let target = if focusable {
+            Some(element.clone())
+        } else {
+            element.query_selector("input, select, textarea").ok().flatten()
+        };
+        element.scroll_into_view();
+        if let Some(target) = target.and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()) {
+            let _ = target.focus();
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = id;
+}
+
+fn focus_after_render(id: &'static str) {
+    set_timeout(move || focus_field(id), Duration::ZERO);
+}
+
+fn error_id(field: &str) -> String {
+    format!("n-err-{}", field.replace('.', "-"))
+}
+
+fn scroll_to_top() {
+    #[cfg(feature = "hydrate")]
+    set_timeout(|| window().scroll_to_with_x_and_y(0.0, 0.0), Duration::ZERO);
 }
 
 fn scroll_to(id: &str) {
@@ -1089,8 +1100,35 @@ async fn persist(
     }
 }
 
+#[derive(Default)]
+struct SaveChain {
+    note_id: Option<String>,
+    in_flight: bool,
+    queued_flush: Option<CaseNoteDraftInput>,
+}
+
+fn finish_in_flight(chain: &Arc<Mutex<SaveChain>>, saved_id: Option<&str>) {
+    let queued = {
+        let mut state = chain.lock().unwrap_or_else(|e| e.into_inner());
+        state.in_flight = false;
+        if let Some(id) = saved_id {
+            state.note_id = Some(id.to_string());
+        }
+        match (state.queued_flush.take(), state.note_id.clone()) {
+            (Some(draft), Some(id)) => Some((draft, id)),
+            _ => None,
+        }
+    };
+    if let Some((draft, id)) = queued {
+        spawn_local(async move {
+            let _ = save_case_note_draft(id, draft).await;
+        });
+    }
+}
+
 #[derive(Clone, Copy)]
 struct NoteSaver {
+    chain: StoredValue<Arc<Mutex<SaveChain>>>,
     case_id: StoredValue<String>,
     note_id: RwSignal<Option<String>>,
     draft: RwSignal<CaseNoteDraftInput>,
@@ -1103,6 +1141,9 @@ struct NoteSaver {
 
 impl NoteSaver {
     fn adopt_id(self, id: &str) {
+        if let Some(chain) = self.chain.try_get_value() {
+            chain.lock().unwrap_or_else(|e| e.into_inner()).note_id = Some(id.to_string());
+        }
         if self.note_id.try_get_untracked().flatten().as_deref() == Some(id) {
             return;
         }
@@ -1137,6 +1178,8 @@ impl NoteSaver {
         };
         self.saving.set(true);
         self.status.set(SaveStatus::Saving);
+        let chain = self.chain.get_value();
+        chain.lock().unwrap_or_else(|e| e.into_inner()).in_flight = true;
         spawn_local(async move {
             let result = persist(
                 self.case_id.get_value(),
@@ -1144,6 +1187,7 @@ impl NoteSaver {
                 current,
             )
             .await;
+            finish_in_flight(&chain, result.as_ref().ok().map(String::as_str));
             let _ = self.saving.try_set(false);
             let latest = self.generation.try_get_untracked();
             match result {
@@ -1192,15 +1236,21 @@ impl NoteSaver {
         {
             return;
         }
-        let (Some(case_id), Some(note_id), Some(draft)) = (
-            self.case_id.try_get_value(),
-            self.note_id.try_get_untracked(),
-            self.draft.try_get_untracked(),
-        ) else {
+        let (Some(chain), Some(draft)) = (self.chain.try_get_value(), self.draft.try_get_untracked())
+        else {
             return;
         };
+        let mut state = chain.lock().unwrap_or_else(|e| e.into_inner());
+        if state.in_flight {
+            state.queued_flush = Some(draft);
+            return;
+        }
+        let Some(id) = state.note_id.clone() else {
+            return;
+        };
+        drop(state);
         spawn_local(async move {
-            let _ = persist(case_id, note_id, draft).await;
+            let _ = save_case_note_draft(id, draft).await;
         });
     }
 }
@@ -1223,7 +1273,7 @@ fn FieldMessage(
     };
     view! {
         {move || message().map(|text| view! {
-            <p id=id.clone() class=ERRMSG>
+            <p id=id.clone().unwrap_or_else(|| field.with_value(|field| error_id(field))) class=ERRMSG>
                 {icon(Icon::Warning, "mt-0.5 h-4 w-4 flex-none")}
                 {text}
             </p>
@@ -1237,6 +1287,16 @@ fn input_class(invalid: bool) -> String {
     } else {
         INPUT.to_string()
     }
+}
+
+fn described(
+    errors: RwSignal<Vec<CaseNoteValidationError>>,
+    field: &str,
+    hint: Option<&str>,
+) -> Option<String> {
+    let error = has_error(errors, field).then(|| error_id(field));
+    let ids: Vec<String> = hint.map(str::to_string).into_iter().chain(error).collect();
+    (!ids.is_empty()).then(|| ids.join(" "))
 }
 
 fn has_error(errors: RwSignal<Vec<CaseNoteValidationError>>, field: &str) -> bool {
@@ -1293,11 +1353,19 @@ fn CaseNoteEditor(
         .as_ref()
         .map(|detail| long_date(&detail.created_at))
         .unwrap_or_else(|| long_date(&today()));
-    let start = initial.as_ref().map(|detail| detail.draft.clone()).unwrap_or_else(|| {
+    let needs_fold = initial.as_ref().is_some_and(|detail| detail.form_version < 2);
+    let start = initial.as_ref().map(|detail| {
+        let mut draft = detail.draft.clone();
+        if needs_fold {
+            fold_v1_fields(&mut draft);
+        }
+        draft
+    }).unwrap_or_else(|| {
         let now = now_stamp();
         CaseNoteDraftInput {
             activity_date: now.get(..10).unwrap_or_default().to_string(),
             start_time: now.get(11..16).unwrap_or_default().to_string(),
+            narrative: prompts_block(),
             ..CaseNoteDraftInput::default()
         }
     });
@@ -1311,6 +1379,10 @@ fn CaseNoteEditor(
     let case_sv = StoredValue::new(case_id);
     let client_name = StoredValue::new(context.client_name.clone());
     let saver = NoteSaver {
+        chain: StoredValue::new(Arc::new(Mutex::new(SaveChain {
+            note_id: initial.as_ref().map(|detail| detail.id.clone()),
+            ..SaveChain::default()
+        }))),
         case_id: case_sv,
         note_id: RwSignal::new(initial.as_ref().map(|detail| detail.id.clone())),
         draft,
@@ -1354,6 +1426,9 @@ fn CaseNoteEditor(
             saver.schedule();
         }
     });
+    if needs_fold {
+        saver.schedule();
+    }
 
     let title = move || {
         draft
@@ -1374,6 +1449,7 @@ fn CaseNoteEditor(
     let late_entry = move || {
         draft.with(|d| !d.activity_date.is_empty() && d.activity_date < today())
             || draft.with(|d| !d.delayed_entry_reason.is_empty())
+            || has_error(errors, "delayed_entry_reason")
     };
 
     let toggle_prompts = move |on: bool| {
@@ -1384,7 +1460,7 @@ fn CaseNoteEditor(
                     d.narrative = if d.narrative.trim().is_empty() {
                         prompts_block()
                     } else {
-                        format!("{}\n{}", prompts_block(), d.narrative)
+                        format!("{}\n\n{}", d.narrative.trim_end(), prompts_block())
                     };
                 }
             } else {
@@ -1505,7 +1581,8 @@ fn CaseNoteEditor(
                         }
                     },
                 };
-                match finalize_case_note_draft(id, current, typed, confirmed).await {
+                let utc_offset = client_utc_offset_minutes();
+                match finalize_case_note_draft(id, current, typed, confirmed, now_stamp(), utc_offset).await {
                     Ok(FinalizeOutcome::Finalized(detail)) => {
                         saver.dirty.set(false);
                         on_finalized.run(detail);
@@ -1517,7 +1594,7 @@ fn CaseNoteEditor(
                         saver.mark_saved();
                         errors.set(found);
                         saver.resume_after_busy(started_at);
-                        scroll_to("n-errors");
+                        focus_after_render("n-errors");
                     }
                     Err(e) => {
                         message.set(Some(err_text(e)));
@@ -1540,15 +1617,25 @@ fn CaseNoteEditor(
             format!("{count} things need fixing before you can finalize this note")
         };
         view! {
-            <div id="n-errors" role="alert" tabindex="-1" class="scroll-mt-4 rounded-2xl border-2 border-danger-600 bg-danger-50 px-5 py-4">
+            <div id="n-errors" role="alert" tabindex="-1" class="scroll-mt-4 outline-none rounded-2xl border-2 border-danger-600 bg-danger-50 px-5 py-4">
                 <p class="flex items-center gap-2 font-bold text-danger-700">
                     {icon(Icon::Warning, "h-4 w-4 flex-none")}
                     {heading}
                 </p>
                 <ul class="mt-2 flex list-disc flex-col gap-1 pl-[26px]">
                     {all.iter().map(|err| {
-                        let href = format!("#{}", field_anchor(&err.field));
-                        view! { <li><a class=LINK href=href>{field_summary(err)}</a></li> }
+                        let anchor = field_anchor(&err.field);
+                        view! {
+                            <li>
+                                <button
+                                    type="button"
+                                    class="text-left text-primary-300 underline underline-offset-[3px] hover:text-primary-800"
+                                    on:click=move |_| focus_field(&anchor)
+                                >
+                                    {field_summary(err)}
+                                </button>
+                            </li>
+                        }
                     }).collect_view()}
                 </ul>
                 <p class=format!("mt-2 text-[13.5px] {MUTED}")>"Your draft is saved. Nothing you typed was lost."</p>
@@ -1692,6 +1779,7 @@ fn CaseNoteEditor(
                         class=move || input_class(has_error(errors, &field("title")))
                         maxlength=MAX_SHORT_TEXT_CHARS
                         aria-invalid=move || has_error(errors, &field("title")).then_some("true")
+                        aria-describedby=move || described(errors, &field("title"), None)
                         prop:value=move || read(|f| f.title.clone())
                         on:input=move |ev| {
                             let value = event_target_value(&ev);
@@ -1706,6 +1794,7 @@ fn CaseNoteEditor(
                         id=who_id
                         class=move || input_class(has_error(errors, &field("assignee_id")))
                         aria-invalid=move || has_error(errors, &field("assignee_id")).then_some("true")
+                        aria-describedby=move || described(errors, &field("assignee_id"), None)
                         on:change=move |ev| {
                             let value = event_target_value(&ev);
                             write(Box::new(move |row| row.assignee_id = value));
@@ -1729,6 +1818,7 @@ fn CaseNoteEditor(
                         type="date"
                         class=move || input_class(has_error(errors, &field("due_on")))
                         aria-invalid=move || has_error(errors, &field("due_on")).then_some("true")
+                        aria-describedby=move || described(errors, &field("due_on"), None)
                         prop:value=move || read(|f| f.due_on.clone())
                         on:input=move |ev| {
                             let value = event_target_value(&ev);
@@ -1818,7 +1908,7 @@ fn CaseNoteEditor(
                                 type="datetime-local"
                                 class=move || input_class(has_error(errors, "activity_date"))
                                 aria-invalid=move || has_error(errors, "activity_date").then_some("true")
-                                aria-describedby="n-when-hint"
+                                aria-describedby=move || described(errors, "activity_date", Some("n-when-hint"))
                                 prop:value=datetime_value
                                 on:input=move |ev| {
                                     let value = event_target_value(&ev);
@@ -1844,6 +1934,7 @@ fn CaseNoteEditor(
                                 placeholder="e.g. 15"
                                 class=move || input_class(has_error(errors, "total_minutes"))
                                 aria-invalid=move || has_error(errors, "total_minutes").then_some("true")
+                                aria-describedby=move || described(errors, "total_minutes", None)
                                 prop:value=move || draft.with(|d| d.total_minutes.map(|m| m.to_string()).unwrap_or_default())
                                 on:input=move |ev| {
                                     let value = event_target_value(&ev).trim().parse::<i32>().ok();
@@ -1861,6 +1952,7 @@ fn CaseNoteEditor(
                                 class=move || input_class(has_error(errors, "delayed_entry_reason"))
                                 maxlength=MAX_MEDIUM_TEXT_CHARS
                                 aria-invalid=move || has_error(errors, "delayed_entry_reason").then_some("true")
+                                aria-describedby=move || described(errors, "delayed_entry_reason", None)
                                 prop:value=move || draft.with(|d| d.delayed_entry_reason.clone())
                                 on:input=move |ev| {
                                     let value = event_target_value(&ev);
@@ -1873,7 +1965,7 @@ fn CaseNoteEditor(
                     <fieldset id="n-method" class="min-w-0 scroll-mt-4">
                         <legend class=LBL>"Contact method "<span class=REQUIRED_MARK>"*"</span></legend>
                         <div class="mt-2">
-                            <div role="radiogroup" class=move || format!("inline-flex flex-wrap overflow-hidden rounded-xl bg-white {}", if has_error(errors, "primary_interaction") { "border-2 border-danger-600" } else { "border border-sand-500" })>
+                            <div role="radiogroup" aria-describedby=move || described(errors, "primary_interaction", None) class=move || format!("inline-flex flex-wrap overflow-hidden rounded-xl bg-white {}", if has_error(errors, "primary_interaction") { "border-2 border-danger-600" } else { "border border-sand-500" })>
                                 {method_group}
                             </div>
                         </div>
@@ -1882,7 +1974,7 @@ fn CaseNoteEditor(
                     <fieldset id="n-status" class="min-w-0 scroll-mt-4">
                         <legend class=LBL>"Contact status "<span class=REQUIRED_MARK>"*"</span></legend>
                         <div class="mt-2">
-                            <div role="radiogroup" class=move || format!("inline-flex flex-wrap overflow-hidden rounded-xl bg-white {}", if has_error(errors, "contact_status") { "border-2 border-danger-600" } else { "border border-sand-500" })>
+                            <div role="radiogroup" aria-describedby=move || described(errors, "contact_status", None) class=move || format!("inline-flex flex-wrap overflow-hidden rounded-xl bg-white {}", if has_error(errors, "contact_status") { "border-2 border-danger-600" } else { "border border-sand-500" })>
                                 {status_group}
                             </div>
                         </div>
@@ -1901,7 +1993,7 @@ fn CaseNoteEditor(
                 <div class="flex min-w-0 flex-col gap-5">
                     <section class=format!("{CARD} px-[22px] pt-[18px] pb-[22px]") aria-labelledby="n-narr">
                         <div class=CARD_HEAD>
-                            <h2 id="n-narr" class=SERIF_H2>"What happened "<span class=REQUIRED_MARK>"*"</span></h2>
+                            <h2 id="n-narr" class=SERIF_H2>"What happened"</h2>
                             <label class="inline-flex items-center gap-2 text-[13.5px] font-semibold text-ink-600">
                                 <input
                                     type="checkbox"
@@ -1921,6 +2013,7 @@ fn CaseNoteEditor(
                             maxlength=MAX_NARRATIVE_CHARS
                             class=move || format!("min-h-[330px] w-full scroll-mt-4 rounded-[14px] px-4 py-3.5 text-[15px] leading-relaxed text-slate-200 focus:border-primary-600 focus:outline-none {}", if has_error(errors, "narrative") { INPUT_ERR } else { "border border-sand-500 bg-white" })
                             aria-invalid=move || has_error(errors, "narrative").then_some("true")
+                            aria-describedby=move || described(errors, "narrative", None)
                             prop:value=move || draft.with(|d| d.narrative.clone())
                             on:input=move |ev| {
                                 let value = event_target_value(&ev);
@@ -1944,7 +2037,7 @@ fn CaseNoteEditor(
                 <div class="flex flex-wrap items-center justify-between gap-3">
                     <SaveStatusLine status=saver.status />
                     <div class="flex flex-wrap gap-2">
-                        <button type="button" class=format!("{BTN} text-danger-700") prop:disabled=move || busy.get() on:click=discard>"Discard draft"</button>
+                        <button type="button" class=BTN_DANGER prop:disabled=move || busy.get() on:click=discard>"Discard draft"</button>
                         <button type="button" class=BTN prop:disabled=move || busy.get() on:click=save_and_close>"Save and close"</button>
                         <button type="button" class=BTN_PRIMARY prop:disabled=move || busy.get() aria-expanded=move || attest_open.get().to_string() aria-controls="n-attest" on:click=open_attestation>
                             {icon(Icon::Check, "h-4 w-4 flex-none")}
@@ -1963,6 +2056,7 @@ fn CaseNoteEditor(
                                 type="checkbox"
                                 class="mt-1 h-4 w-4 accent-primary-600"
                                 aria-invalid=move || has_error(errors, "accuracy_confirmed").then_some("true")
+                                aria-describedby=move || described(errors, "accuracy_confirmed", None)
                                 prop:checked=move || accuracy.get()
                                 on:change=move |ev| accuracy.set(event_target_checked(&ev))
                             />
@@ -1978,6 +2072,7 @@ fn CaseNoteEditor(
                                 autocomplete="name"
                                 placeholder=user_name.clone()
                                 aria-invalid=move || has_error(errors, "signature_name").then_some("true")
+                                aria-describedby=move || described(errors, "signature_name", None)
                                 prop:value=move || signature.get()
                                 on:input=move |ev| signature.set(event_target_value(&ev))
                             />
@@ -2080,7 +2175,12 @@ fn narrative_view(text: &str) -> AnyView {
 }
 
 #[component]
-fn NoteSummary(detail: CaseNoteDetail, #[prop(into)] client_name: String) -> impl IntoView {
+fn NoteSummary(
+    detail: CaseNoteDetail,
+    #[prop(into)] client_name: String,
+    #[prop(optional)] as_page: bool,
+    #[prop(optional)] hide_follow_ups: bool,
+) -> impl IntoView {
     let draft = detail.draft.clone();
     let heading = note_title(&draft, &client_name)
         .map(|title| capitalized(&title))
@@ -2099,11 +2199,15 @@ fn NoteSummary(detail: CaseNoteDetail, #[prop(into)] client_name: String) -> imp
     };
     let late = (!draft.delayed_entry_reason.is_empty()).then(|| draft.delayed_entry_reason.clone());
     let follow_ups = draft.follow_ups.clone();
-    let has_follow_ups = !follow_ups.is_empty();
+    let has_follow_ups = !hide_follow_ups && !follow_ups.is_empty();
     view! {
         <section class=format!("{CARD} px-[22px] pt-[18px] pb-[22px]") aria-labelledby="s-note">
             <div class=CARD_HEAD>
-                <h2 id="s-note" class=SERIF_H2>{heading}</h2>
+                {if as_page {
+                    view! { <h1 id="s-note" class=format!("{SERIF_H2} min-w-0 flex-1")>{heading}</h1> }.into_any()
+                } else {
+                    view! { <h2 id="s-note" class=format!("{SERIF_H2} min-w-0 flex-1")>{heading}</h2> }.into_any()
+                }}
                 {pill}
             </div>
             <dl class="mt-3.5 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-x-[18px] gap-y-2.5 text-[14.5px]">
@@ -2157,7 +2261,7 @@ fn NoteConfirmation(detail: CaseNoteDetail, context: CaseNoteContext) -> impl In
             view! {
                 <section class=format!("{CARD} border-peach-200 px-[22px] pt-[18px] pb-5") aria-label="Task added to the Approved case plan">
                     <div class=CARD_HEAD>
-                        <h2 class=SERIF_H2>"Task added to the Approved case plan"</h2>
+                        <h2 class=format!("{SERIF_H2} min-w-0 flex-1")>"Task added to the Approved case plan"</h2>
                         <StatusPill label="Created" tone=Tone::Green icon_kind=Icon::Check />
                     </div>
                     <div class="mt-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
@@ -2189,7 +2293,7 @@ fn NoteConfirmation(detail: CaseNoteDetail, context: CaseNoteContext) -> impl In
                 </div>
             </div>
             {task_cards}
-            <NoteSummary detail=detail.clone() client_name=context.client_name.clone() />
+            <NoteSummary detail=detail.clone() client_name=context.client_name.clone() hide_follow_ups=true />
             <div class="flex flex-wrap gap-2">
                 <A href=case_href attr:class=BTN_PRIMARY>"Back to Overview"</A>
                 <a class=BTN href=new_href rel="external">
@@ -2207,9 +2311,11 @@ fn CaseNoteRecord(
     can_add: bool,
     reload: RwSignal<u32>,
     #[prop(into)] client_name: String,
+    #[prop(into)] case_name: String,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let client_name = StoredValue::new(client_name);
+    let case_name = StoredValue::new(case_name);
     let busy = RwSignal::new(false);
     let message = RwSignal::new(None::<String>);
     let addendum_errors = RwSignal::new(Vec::<CaseNoteValidationError>::new());
@@ -2277,50 +2383,62 @@ fn CaseNoteRecord(
         let Some(detail) = note.get() else {
             return ().into_any();
         };
-        let state_label = detail.state.label();
-        let finalized_at = detail.finalized_at.clone();
-        let discarded_at = detail.discarded_at.clone();
-        let signature_name = detail.signature_name.clone();
-        let has_finalized_at = !finalized_at.is_empty();
-        let show_discarded_at =
-            detail.state == CaseNoteState::Discarded && !discarded_at.is_empty();
         let back_href = format!("/cases?case={}", detail.case_id);
+        let as_summary = detail.state == CaseNoteState::Finalized && detail.form_version >= 2;
+        let byline = match detail.state {
+            CaseNoteState::Finalized => format!(
+                "By {} · finalized {} · signed {}",
+                detail.author,
+                short_stamp(&detail.finalized_at),
+                detail.signature_name
+            ),
+            CaseNoteState::Discarded => {
+                format!("By {} · discarded {}", detail.author, short_stamp(&detail.discarded_at))
+            }
+            CaseNoteState::Draft => {
+                format!("By {} · last edited {}", detail.author, short_stamp(&detail.updated_at))
+            }
+            CaseNoteState::Legacy => {
+                format!("By {} · created {}", detail.author, short_stamp(&detail.created_at))
+            }
+        };
+        let title = match detail.state {
+            CaseNoteState::Discarded => "Discarded draft",
+            CaseNoteState::Draft => "Draft case note",
+            CaseNoteState::Legacy => "Legacy case note",
+            CaseNoteState::Finalized => "Case note",
+        };
+        let state_label = detail.state.label();
         let header = view! {
-            <div class=PANEL_CLASS>
-                <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div class="flex flex-col gap-3">
+                <A href=back_href attr:class="inline-flex min-h-8 items-center gap-1.5 self-start text-[13.5px] font-semibold text-slate-400 no-underline hover:text-slate-200">
+                    {icon(Icon::ArrowLeft, "h-4 w-4 flex-none")}
+                    {case_name.get_value()}
+                </A>
+                {(!as_summary).then(|| view! {
                     <div>
-                        <div class="flex flex-wrap items-center gap-2">
-                            <span class=format!("inline-flex rounded-full px-2 py-0.5 text-xs font-medium {}", state_badge(detail.state))>{state_label}</span>
-                            <span class="text-xs text-slate-500">{detail.audience.label()}</span>
+                        <div class="flex flex-wrap items-center gap-3">
+                            <h1 class=SERIF_H1>{title}</h1>
+                            <StatusPill label=state_label tone=Tone::Sand />
                         </div>
-                        <h1 class="mt-2 text-xl font-semibold text-slate-100">"Case note " {detail.id.clone()}</h1>
-                        <p class="mt-1 text-sm text-slate-500">
-                            "By " {detail.author.clone()} " · created " {detail.created_at.clone()} " · updated " {detail.updated_at.clone()}
-                        </p>
-                        <Show when=move || has_finalized_at>
-                            <p class="mt-1 text-xs text-slate-500">"Finalized " {finalized_at.clone()} " by typed signature " {signature_name.clone()}</p>
-                        </Show>
-                        <Show when=move || show_discarded_at>
-                            <p class="mt-1 text-xs text-slate-500">"Discarded " {discarded_at.clone()}</p>
-                        </Show>
+                        <p class=format!("mt-1 text-[13.5px] {MUTED}")>{byline}</p>
                     </div>
-                    <A href=back_href attr:class="rounded-full border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-300 hover:bg-slate-800">"Back to case"</A>
-                </div>
+                })}
             </div>
         };
 
         let body = if is_redacted_admin_draft() {
             view! {
-                <div class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-100">
+                <div class="rounded-2xl border border-caution-300 bg-caution-50 px-[18px] py-4 text-[14.5px] text-caution-800">
                     <p>"This is another user's draft. Content remains hidden until you explicitly inspect it, which writes an audit event."</p>
-                    <button type="button" prop:disabled=move || busy.get() on:click=inspect_draft class="mt-3 rounded-full bg-amber-500/20 px-3 py-2 text-sm font-semibold text-amber-100 hover:bg-amber-500/30 disabled:opacity-50">"Inspect draft and record audit"</button>
+                    <button type="button" prop:disabled=move || busy.get() on:click=inspect_draft class=format!("{BTN_SM} mt-3")>"Inspect draft and record audit"</button>
                 </div>
             }
             .into_any()
         } else if is_admin_visible_draft() {
             view! {
-                <div class="space-y-4">
-                    <p class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-300">"Read-only administrative inspection; the author remains the only editor."</p>
+                <div class="flex flex-col gap-4">
+                    <p class="rounded-xl border border-sand-300 bg-sand-50 px-3 py-2 text-[14px] text-ink-600">"Read-only administrative inspection; the author remains the only editor."</p>
                     <NoteContent detail=detail.clone() client_name=client_name.get_value() />
                 </div>
             }
@@ -2328,70 +2446,72 @@ fn CaseNoteRecord(
         } else if detail.state == CaseNoteState::Discarded {
             view! {
                 <section class=PANEL_CLASS>
-                    <h2 class="text-sm font-semibold text-slate-200">"Discarded draft tombstone"</h2>
-                    <p class="mt-2 text-sm text-slate-500">"Draft content was removed. Its identity, author, lifecycle time, and audit history are preserved."</p>
+                    <p class=format!("text-[14.5px] {MUTED}")>"Draft content was removed. Its identity, author, lifecycle time, and audit history are preserved."</p>
                 </section>
             }
             .into_any()
         } else if detail.state == CaseNoteState::Draft {
             view! {
                 <section class=PANEL_CLASS>
-                    <p class="text-sm text-slate-500">"Only the author can open this draft."</p>
+                    <p class=format!("text-[14.5px] {MUTED}")>"Only the author can open this draft."</p>
                 </section>
             }
             .into_any()
         } else {
             let legacy = detail.state == CaseNoteState::Legacy;
+            let addendum_note_id = detail.id.clone();
             view! {
-                <div class="space-y-4">
+                <div class="flex flex-col gap-[18px]">
                     {if legacy {
                         view! {
                             <section class=PANEL_CLASS>
-                                <h2 class="text-sm font-semibold text-slate-200">"Legacy shared note"</h2>
-                                <p class="mt-3 whitespace-pre-wrap text-sm text-slate-200">{value_or_placeholder(detail.legacy_body.clone())}</p>
+                                <h2 class=SERIF_H2>"Legacy shared note"</h2>
+                                <p class="mt-3 whitespace-pre-wrap text-[14.5px]">{value_or_placeholder(detail.legacy_body.clone())}</p>
                             </section>
                         }
                         .into_any()
                     } else {
-                        view! { <NoteContent detail=detail.clone() client_name=client_name.get_value() /> }.into_any()
+                        view! { <NoteContent detail=detail.clone() client_name=client_name.get_value() as_page=true /> }.into_any()
                     }}
-                    <FiledRecordPanel note_id=detail.id.clone() case_id=detail.case_id.clone() can_file=can_add />
-                    <section class=PANEL_CLASS>
-                        <h2 class="text-sm font-semibold text-slate-200">"Addenda"</h2>
-                        <div class="mt-3 space-y-3"><AddendaList note=detail.clone() /></div>
+                    <section class=PANEL_CLASS aria-labelledby="n-addenda">
+                        <div class=CARD_HEAD>
+                            <h2 id="n-addenda" class=SERIF_H2>"Addenda"</h2>
+                            <span class=format!("text-[13.5px] {MUTED}")>"Corrections and later facts"</span>
+                        </div>
+                        <div class="mt-3.5 flex flex-col gap-3"><AddendaList note=detail.clone() /></div>
                     </section>
                     <Show when=move || can_add>
-                        <AddendumForm note_id=detail.id.clone() input=addendum_input errors=addendum_errors busy=addendum_busy message=addendum_message on_added=on_added />
+                        <AddendumForm note_id=addendum_note_id.clone() input=addendum_input errors=addendum_errors busy=addendum_busy message=addendum_message on_added=on_added />
                     </Show>
+                    <FiledRecordPanel note_id=detail.id.clone() case_id=detail.case_id.clone() can_file=can_add />
                 </div>
             }
             .into_any()
         };
 
         view! {
-            <div class="space-y-5">
+            <div class="mx-auto flex max-w-[980px] flex-col gap-[18px]">
                 {header}
                 {body}
                 <Show when=move || message.get().is_some()>
-                    <p class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-200">{move || message.get().unwrap_or_default()}</p>
+                    <p class=SAVED role="status">{move || message.get().unwrap_or_default()}</p>
                 </Show>
             </div>
         }
         .into_any()
     };
 
-    view! {
-        <div class="space-y-5">
-            <SafetyWarning />
-            {content}
-        </div>
-    }
+    content
 }
 
 #[component]
-fn NoteContent(detail: CaseNoteDetail, client_name: String) -> impl IntoView {
+fn NoteContent(
+    detail: CaseNoteDetail,
+    client_name: String,
+    #[prop(optional)] as_page: bool,
+) -> impl IntoView {
     if detail.form_version >= 2 {
-        view! { <NoteSummary detail=detail client_name=client_name /> }.into_any()
+        view! { <NoteSummary detail=detail client_name=client_name as_page=as_page /> }.into_any()
     } else {
         view! { <StructuredNoteReadOnly draft=detail.draft.clone() total_minutes=detail.total_minutes /> }
             .into_any()
@@ -2428,12 +2548,19 @@ pub fn CaseNotePage() -> impl IntoView {
                 phase.set(Phase::Missing);
                 return;
             }
-            can_add.set(access.can_add);
+            let writable = access.can_add && access.accepts_changes;
+            can_add.set(writable);
             if let Ok(found) = load_case_note_context(route_case.clone()).await {
                 context.set(found);
             }
             let Some(note_id) = note_id else {
-                phase.set(if access.can_add { Phase::Edit(None) } else { Phase::Missing });
+                phase.set(if writable {
+                    Phase::Edit(None)
+                } else if access.can_add {
+                    Phase::Closed
+                } else {
+                    Phase::Missing
+                });
                 return;
             };
             match load_case_note(note_id).await {
@@ -2441,7 +2568,7 @@ pub fn CaseNotePage() -> impl IntoView {
                     let own_draft = detail.state == CaseNoteState::Draft
                         && detail.content_revealed
                         && detail.author_user_id == viewer;
-                    if own_draft && access.can_add {
+                    if own_draft && writable {
                         phase.set(Phase::Edit(Some(detail)));
                     } else {
                         note.set(Some(detail));
@@ -2455,7 +2582,7 @@ pub fn CaseNotePage() -> impl IntoView {
 
     let on_finalized = Callback::new(move |detail: CaseNoteDetail| {
         phase.set(Phase::Confirmed(detail));
-        scroll_to("n-top");
+        scroll_to_top();
     });
 
     let body = move || match phase.get() {
@@ -2463,6 +2590,10 @@ pub fn CaseNotePage() -> impl IntoView {
         Phase::Missing => {
             view! { <p class="text-sm text-slate-400">"Case note not found."</p> }.into_any()
         }
+        Phase::Closed => view! {
+            <p class="text-sm text-slate-400">"This case is closed, so new case notes can't be added."</p>
+        }
+        .into_any(),
         Phase::Edit(initial) => view! {
             <CaseNoteEditor
                 case_id=case_id.get_value()
@@ -2478,6 +2609,7 @@ pub fn CaseNotePage() -> impl IntoView {
                 can_add=can_add.get_untracked()
                 reload=reload
                 client_name=context.get_untracked().client_name
+                case_name=context.get_untracked().case_name
             />
         }
         .into_any(),
@@ -2490,7 +2622,7 @@ pub fn CaseNotePage() -> impl IntoView {
     require_login(state, move || {
         view! {
             <Layout title="Case note".to_string() hide_heading=true>
-                <div id="n-top" class="mx-auto max-w-[1440px]">{body}</div>
+                <div class="mx-auto max-w-[1440px]">{body}</div>
             </Layout>
         }
         .into_any()

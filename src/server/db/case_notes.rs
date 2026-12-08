@@ -357,7 +357,7 @@ pub async fn page(
     let urgency = filters.urgency.map(|v| v.slug()).unwrap_or_default();
 
     const WHERE: &str = "n.case_id = $1
-        AND n.state <> 'discarded'
+        AND ($8 = 'discarded' OR n.state <> 'discarded')
         AND (n.state IN ('finalized', 'legacy')
              OR n.author_user_id = $2
              OR ($3 AND n.state IN ('draft', 'discarded')))
@@ -471,7 +471,7 @@ pub async fn create_draft(
     let note_id = ids::next(&mut *tx, "n").await?;
     let now = now_stamp();
     write_insert(&mut tx, &note_id, case_id, author, draft, &now).await?;
-    replace_follow_ups(&mut tx, &note_id, &draft.follow_ups).await?;
+    replace_follow_ups(&mut tx, case_id, &note_id, &draft.follow_ups).await?;
     record_audit(
         &mut tx,
         &note_id,
@@ -498,7 +498,7 @@ pub async fn save_draft(
     require_author_draft(&locked, author)?;
     let now = now_stamp();
     write_update(&mut tx, note_id, draft, &now).await?;
-    replace_follow_ups(&mut tx, note_id, &draft.follow_ups).await?;
+    replace_follow_ups(&mut tx, &locked.case_id, note_id, &draft.follow_ups).await?;
     let audited_recently: bool = sqlx::query_scalar(
         "SELECT EXISTS(
              SELECT 1 FROM case_note_audit_log
@@ -911,8 +911,17 @@ async fn lock_note(
 }
 
 fn require_author_draft(locked: &LockedNoteRow, author: &User) -> Result<(), sqlx::Error> {
-    if CaseNoteState::from_slug(&locked.state) != Some(CaseNoteState::Draft) {
-        return Err(domain_error("Only drafts can be changed."));
+    match CaseNoteState::from_slug(&locked.state) {
+        Some(CaseNoteState::Draft) => {}
+        Some(CaseNoteState::Finalized) => {
+            return Err(domain_error(
+                "This note is already finalized. To correct it, add an addendum.",
+            ))
+        }
+        Some(CaseNoteState::Discarded) => {
+            return Err(domain_error("This draft was discarded."))
+        }
+        _ => return Err(domain_error("Only drafts can be changed.")),
     }
     if locked.author_user_id != author.id {
         return Err(domain_error("Only the draft author may change this note."));
@@ -931,7 +940,7 @@ async fn finalize_in(
     let mut input = finalization.input.clone();
     input.total_minutes = finalization.total_minutes;
     write_update(tx, note_id, &input, now).await?;
-    replace_follow_ups(tx, note_id, &input.follow_ups).await?;
+    replace_follow_ups(tx, case_id, note_id, &input.follow_ups).await?;
     let source_label = format!(
         "From {}'s case note, {}",
         author.full_name(),
@@ -1034,6 +1043,7 @@ async fn case_assignee_in(
 
 async fn replace_follow_ups(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
     note_id: &str,
     follow_ups: &[CaseNoteFollowUp],
 ) -> Result<(), sqlx::Error> {
@@ -1042,24 +1052,41 @@ async fn replace_follow_ups(
         .execute(&mut **tx)
         .await?;
     for (ord, follow_up) in follow_ups.iter().enumerate() {
+        let assignee_name = if follow_up.assignee_id.is_empty() {
+            String::new()
+        } else {
+            case_assignee_in(tx, case_id, &follow_up.assignee_id)
+                .await?
+                .map(|assignee| assignee.name)
+                .ok_or_else(|| domain_error("Choose someone who is on this case for each follow-up."))?
+        };
         let id = ids::next(&mut **tx, "nf").await?;
         sqlx::query(
             "INSERT INTO case_note_follow_ups
                  (id, note_id, ord, title, assignee_id, assignee_name, due_on)
-             VALUES ($1, $2, $3, $4, $5,
-                 COALESCE((SELECT btrim(first_name || ' ' || last_name) FROM users WHERE id = $5), ''),
-                 NULLIF($6, '')::date)",
+             VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, '')::date)",
         )
         .bind(&id)
         .bind(note_id)
         .bind(ord as i32)
         .bind(&follow_up.title)
         .bind(&follow_up.assignee_id)
+        .bind(&assignee_name)
         .bind(&follow_up.due_on)
         .execute(&mut **tx)
         .await?;
     }
     Ok(())
+}
+
+pub async fn case_accepts_changes(case_id: &str) -> Result<bool, sqlx::Error> {
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM cases WHERE id = $1")
+        .bind(case_id)
+        .fetch_optional(pool())
+        .await?;
+    Ok(status
+        .and_then(|value| crate::server_fns::cases::CaseStatus::from_slug(&value))
+        .is_some_and(|status| status.accepts_changes()))
 }
 
 pub async fn context(case_id: &str) -> Result<Option<CaseNoteContext>, sqlx::Error> {
