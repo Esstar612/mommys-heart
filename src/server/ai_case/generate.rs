@@ -205,12 +205,16 @@ async fn run(cfg: AzureConfig, job: Job, ids: GenerationIds) {
         }
     };
     let previous = ai_case::latest_ready_plan(case_id).await.ok().flatten();
+    let prior_uses_memos = prior
+        .iter()
+        .take(MAX_PRIOR_DECISIONS)
+        .any(|p| p.uses_legal_memos);
     let saved = ai_case::complete_plan(
         &ids.plan_id,
         &actions,
         Completion {
             model: &model,
-            uses_legal_memos: inputs.uses_legal_memos(),
+            uses_legal_memos: inputs.uses_legal_memos() || prior_uses_memos,
             records_through: inputs.records_through,
             sources: &sources,
         },
