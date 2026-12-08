@@ -358,6 +358,27 @@ pub fn NoEmailNote() -> impl IntoView {
 
 const WIDE_BUTTON: &str = "min-h-12 flex-1 sm:min-h-10 sm:flex-none";
 
+const SCROLL_END_SLACK_PX: f64 = 8.0;
+
+fn is_scrolled_to_end(pane: &leptos::web_sys::HtmlDivElement) -> bool {
+    #[cfg(feature = "hydrate")]
+    {
+        let metric = |name: &str| {
+            js_sys::Reflect::get(pane, &wasm_bindgen::JsValue::from_str(name))
+                .ok()
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.0)
+        };
+        metric("scrollTop") + metric("clientHeight") + SCROLL_END_SLACK_PX
+            >= metric("scrollHeight")
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = (pane, SCROLL_END_SLACK_PX);
+        false
+    }
+}
+
 #[component]
 pub fn CaseSignupTermsPage() -> impl IntoView {
     let navigate = use_navigate();
@@ -366,11 +387,8 @@ pub fn CaseSignupTermsPage() -> impl IntoView {
     let terms_ref = NodeRef::<leptos::html::Div>::new();
 
     let check_scrolled = move || {
-        if let Some(pane) = terms_ref.get_untracked() {
-            let scrolled = pane.scroll_top() as f64 + pane.client_height() as f64;
-            if scrolled >= pane.scroll_height() as f64 - 1.0 {
-                read_to_end.set(true);
-            }
+        if terms_ref.get_untracked().is_some_and(|pane| is_scrolled_to_end(&pane)) {
+            read_to_end.set(true);
         }
     };
 
