@@ -168,9 +168,9 @@ fn action_page(detail: ActionDetail, case_name: String, on_decided: Callback<()>
         let next = detail.next_action_id.clone().map(|id| action_href(&case_id, &id));
         view! {
             <nav aria-label="Other proposed actions" class="flex items-center gap-2">
-                {prev.map(|href| view! { <A href=href attr:class=format!("{BTN_SM} hidden sm:inline-flex")>{icon(Icon::ArrowLeft, "h-4 w-4")}"Previous action"</A> })}
+                {prev.map(|href| view! { <span class="hidden sm:inline"><A href=href attr:class=BTN_SM>{icon(Icon::ArrowLeft, "h-4 w-4")}"Previous action"</A></span> })}
                 <span class=format!("{MUTED} whitespace-nowrap text-[13.5px]")>{format!("Action {} of {}", detail.position, detail.total)}</span>
-                {next.map(|href| view! { <A href=href attr:class=format!("{BTN_SM} hidden sm:inline-flex")>"Next action"{icon(Icon::ArrowRight, "h-4 w-4")}</A> })}
+                {next.map(|href| view! { <span class="hidden sm:inline"><A href=href attr:class=BTN_SM>"Next action"{icon(Icon::ArrowRight, "h-4 w-4")}</A></span> })}
             </nav>
         }
         .into_any()
