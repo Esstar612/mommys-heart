@@ -135,10 +135,14 @@ pub fn remember_sent(receipt: &SentReceipt) {
     let _ = receipt;
 }
 
-fn load_sent() -> Option<SentReceipt> {
+fn take_sent() -> Option<SentReceipt> {
     #[cfg(feature = "hydrate")]
     {
-        read_json(SENT_KEY)
+        let receipt = read_json(SENT_KEY);
+        if let Some(storage) = session_storage() {
+            let _ = storage.remove_item(SENT_KEY);
+        }
+        receipt
     }
     #[cfg(not(feature = "hydrate"))]
     None
@@ -1417,7 +1421,7 @@ fn PasswordField(
 #[component]
 pub fn CaseSignupSentPage() -> impl IntoView {
     let receipt = RwSignal::new(None::<SentReceipt>);
-    Effect::new(move |_| receipt.set(load_sent()));
+    Effect::new(move |_| receipt.set(take_sent()));
     let email = move || receipt.with(|r| r.as_ref().map(|r| r.email.clone()).filter(|e| !e.is_empty()));
     let sent_at = move || receipt.with(|r| r.as_ref().map(|r| r.sent_at.clone()).filter(|s| !s.is_empty()));
 
