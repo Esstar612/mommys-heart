@@ -368,6 +368,7 @@ pub struct AiSourceList {
     pub draft_notes: i64,
     pub folders_not_connected: Vec<String>,
     pub privacy_note: String,
+    pub restricted_message: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -752,6 +753,13 @@ pub async fn ai_sources(case_id: String) -> Result<AiSourceList, ServerFnError> 
             .map(|f| f.name.to_string())
             .collect(),
         privacy_note: PRIVACY_NOTE.to_string(),
+        restricted_message: summary
+            .iter()
+            .map(|s| (s.restricted, &s.restricted_message))
+            .chain(plan.iter().map(|p| (p.restricted, &p.restricted_message)))
+            .find(|(restricted, _)| *restricted)
+            .map(|(_, message)| message.clone())
+            .unwrap_or_default(),
     })
 }
 
