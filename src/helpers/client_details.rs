@@ -203,7 +203,6 @@ impl ClientAgreementDetails {
         }
     }
 
-    /// The first of [`Self::field_errors`], shown to the recipient as-is.
     pub fn validate(&self) -> Result<(), String> {
         match self.field_errors().into_iter().next() {
             Some(error) => Err(error.message),
@@ -417,12 +416,12 @@ fn is_email(value: &str) -> bool {
     !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
 }
 
-/// A phone number as `(000) 000-0000`, or the trimmed input when it is not ten
-/// digits, so validation can quote back what was typed.
 fn collapse_whitespace(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A phone number as `(000) 000-0000`, or the trimmed input when it is not ten
+/// digits, so validation can quote back what was typed.
 fn normalize_phone(value: &str) -> String {
     format_phone(value).unwrap_or_else(|| value.trim().to_string())
 }
