@@ -315,6 +315,7 @@ pub struct CaseAiOverview {
     pub plan: Option<PlanView>,
     pub plan_shown: Option<PlanView>,
     pub records_available: i64,
+    pub records_available_through: String,
     pub newer_info: NewerInfo,
     pub ai_configured: bool,
     pub can_edit: bool,
@@ -442,6 +443,10 @@ pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnErro
         records_available: (gathered.records.len()
             + gathered.omitted_notes
             + gathered.omitted_other) as i64,
+        records_available_through: gathered
+            .records_through
+            .map(crate::server::db::local_stamp)
+            .unwrap_or_default(),
         newer_info,
         ai_configured: AzureConfig::from_env().is_configured(),
         can_edit,
