@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 
+use crate::components::questionnaire_draft::DraftSaver;
 use crate::helpers::case_questionnaires::{
     american_separator, answered_but_not_required, answers_for, followups_for_answers, is_complete,
     required_followups, validate_answers, CaseQuestionnaire, QuestionnaireBlock,
@@ -233,83 +233,6 @@ pub fn CaseIntakeTaskSummary(case_id: String, properties: Vec<CaseProperty>) -> 
     }
 }
 
-const AUTOSAVE_DELAY: Duration = Duration::from_millis(1500);
-const RETRY_DELAY: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Copy)]
-struct DraftSaver {
-    case_id: StoredValue<String>,
-    slug: &'static str,
-    answers: RwSignal<BTreeMap<String, String>>,
-    submitting: RwSignal<bool>,
-    generation: RwSignal<u32>,
-    saving: RwSignal<bool>,
-    dirty: RwSignal<bool>,
-    status: RwSignal<String>,
-}
-
-impl DraftSaver {
-    fn save(self, generation: u32, is_retry: bool) {
-        if self.generation.try_get_untracked() != Some(generation)
-            || self.saving.get_untracked()
-            || self.submitting.get_untracked()
-        {
-            return;
-        }
-        let Some(current) = self.answers.try_get_untracked() else {
-            return;
-        };
-        self.saving.set(true);
-        self.status.set("Saving\u{2026}".to_string());
-        spawn_local(async move {
-            let result = case_properties::save_questionnaire_draft(
-                self.case_id.get_value(),
-                self.slug.to_string(),
-                current,
-            )
-            .await;
-            let _ = self.saving.try_set(false);
-            let latest = self.generation.try_get_untracked();
-            match result {
-                Ok(()) => {
-                    if latest == Some(generation) {
-                        let _ = self.dirty.try_set(false);
-                    }
-                    let _ = self.status.try_set("Saved".to_string());
-                }
-                Err(e) => {
-                    let _ = self.status.try_set(format!("Not saved: {}", err_text(e)));
-                    if !is_retry && latest == Some(generation) {
-                        set_timeout(move || self.save(generation, true), RETRY_DELAY);
-                    }
-                }
-            }
-            if let Some(latest) = latest {
-                if latest != generation {
-                    self.save(latest, false);
-                }
-            }
-        });
-    }
-
-    fn flush_on_leave(self) {
-        if self.dirty.try_get_untracked() != Some(true)
-            || self.submitting.try_get_untracked() != Some(false)
-        {
-            return;
-        }
-        let (Some(answers), Some(case_id)) =
-            (self.answers.try_get_untracked(), self.case_id.try_get_value())
-        else {
-            return;
-        };
-        let slug = self.slug.to_string();
-        spawn_local(async move {
-            let _ = case_properties::save_questionnaire_draft(case_id, slug, answers).await;
-        });
-    }
-}
-
 fn questionnaire_card(
     case_id: String,
     questionnaire: &'static CaseQuestionnaire,
@@ -326,16 +249,7 @@ fn questionnaire_card(
     let case_sv = StoredValue::new(case_id);
 
     let autosaves = !complete && can_complete;
-    let draft = DraftSaver {
-        case_id: case_sv,
-        slug: questionnaire.slug,
-        answers,
-        submitting: pending,
-        generation: RwSignal::new(0),
-        saving: RwSignal::new(false),
-        dirty: RwSignal::new(false),
-        status: RwSignal::new(String::new()),
-    };
+    let draft = DraftSaver::new(case_sv, questionnaire.slug, answers, pending);
     let ignore_next_change = RwSignal::new(false);
     let prefill_note = RwSignal::new(String::new());
     let nothing_saved_yet = answers.with_untracked(|values| values.is_empty());
@@ -396,10 +310,7 @@ fn questionnaire_card(
             ignore_next_change.set(false);
             return;
         }
-        draft.dirty.set(true);
-        draft.generation.update(|value| *value += 1);
-        let generation = draft.generation.get_untracked();
-        set_timeout(move || draft.save(generation, false), AUTOSAVE_DELAY);
+        draft.schedule();
     });
 
     let save = move || {
