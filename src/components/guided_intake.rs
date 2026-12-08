@@ -89,9 +89,24 @@ fn field_id(key: &str) -> String {
 }
 
 fn clock_time() -> String {
+    time_of(None)
+}
+
+fn time_of(iso: Option<&str>) -> String {
     #[cfg(feature = "hydrate")]
     {
-        let now = js_sys::Date::new_0();
+        let now = match iso {
+            Some(iso) => js_sys::Date::new(&leptos::wasm_bindgen::JsValue::from_str(iso)),
+            None => js_sys::Date::new_0(),
+        };
+        if now.get_time().is_nan() {
+            return String::new();
+        }
+        const MONTHS: [&str; 12] =
+            ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        if now.to_date_string() != js_sys::Date::new_0().to_date_string() {
+            return format!("{} {}", MONTHS[now.get_month() as usize % 12], now.get_date());
+        }
         let hours = now.get_hours();
         let suffix = if hours < 12 { "AM" } else { "PM" };
         let hour = match hours % 12 {
@@ -102,6 +117,7 @@ fn clock_time() -> String {
     }
     #[cfg(not(feature = "hydrate"))]
     {
+        let _ = iso;
         String::new()
     }
 }
@@ -1084,6 +1100,11 @@ pub fn GuidedIntake(
             saved_label.set(format!("Saved {}", clock_time()));
         } else if !status.is_empty() {
             saved_label.set(status);
+        } else if let Some(time) = intake
+            .with_value(|intake| intake.saved_at.as_deref().map(|iso| time_of(Some(iso))))
+            .filter(|time| !time.is_empty())
+        {
+            saved_label.set(format!("Saved {time}"));
         }
     });
 
@@ -1195,6 +1216,17 @@ pub fn GuidedIntake(
             label
         }
     };
+
+    let announced = Memo::new(move |previous: Option<&String>| {
+        let status = draft.status.get();
+        if status.starts_with("Not saved") {
+            status
+        } else if status == "Saved" {
+            "All changes saved".to_string()
+        } else {
+            previous.cloned().unwrap_or_default()
+        }
+    });
 
     let nav = (1..=REVIEW_STEP)
         .map(|n| {
@@ -1313,7 +1345,8 @@ pub fn GuidedIntake(
                             "On a call with the client"
                         </span>
                     </Show>
-                    <span role="status" class=move || if status_text().starts_with("Saving") || status_text().starts_with("Not saved") { HINT } else { SAVED }>
+                    <span role="status" class="sr-only">{move || announced.get()}</span>
+                    <span class=move || if status_text().starts_with("Saving") || status_text().starts_with("Not saved") { HINT } else { SAVED }>
                         <Show when=move || !status_text().is_empty() && !status_text().starts_with("Saving") && !status_text().starts_with("Not saved")>
                             {icon(Icon::Check, "h-4 w-4 flex-none")}
                         </Show>
