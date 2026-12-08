@@ -148,12 +148,14 @@ struct Job {
 
 pub fn start_stale_generation_sweep() {
     tokio::spawn(async {
+        let mut older_than_minutes = 0;
         loop {
-            match ai_case::fail_stale_generations(STALE_AFTER_MINUTES).await {
+            match ai_case::fail_stale_generations(older_than_minutes).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!("marked {n} stalled AI generations as failed"),
                 Err(e) => tracing::warn!("AI generation sweep failed: {e}"),
             }
+            older_than_minutes = STALE_AFTER_MINUTES;
             tokio::time::sleep(SWEEP_INTERVAL).await;
         }
     });
