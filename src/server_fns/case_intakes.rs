@@ -119,9 +119,12 @@ pub async fn send_intake_to_triage(
     case_id: String,
     answers: BTreeMap<String, String>,
 ) -> Result<(), ServerFnError> {
-    use crate::helpers::case_questionnaires::{open_markers, GENERAL_QUESTIONNAIRE};
+    use crate::helpers::case_questionnaires::{
+        open_markers, GENERAL_QUESTIONNAIRE, REFERRAL_SOURCE_KEY,
+    };
+    use crate::helpers::sections;
     use crate::helpers::visibility::Visibility;
-    use crate::server::db::{case_intakes, pool};
+    use crate::server::db::{case_intakes, case_properties, pool};
     use crate::server::notifications;
     use crate::server_fns::case_properties::{record_submission, submit_questionnaire_in};
     use crate::server_fns::settings::NotificationKind;
@@ -134,7 +137,7 @@ pub async fn send_intake_to_triage(
         .execute(&mut *tx)
         .await
         .map_err(ServerFnError::new)?;
-    let Some(markers) = case_intakes::claim_send(&mut tx, &case_id, &user.id, &actor)
+    let Some(claimed) = case_intakes::claim_send(&mut tx, &case_id, &user.id, &actor)
         .await
         .map_err(ServerFnError::new)?
     else {
@@ -149,6 +152,7 @@ pub async fn send_intake_to_triage(
             "Start the intake before sending it."
         }));
     };
+    let markers = claimed.markers;
     let outcome =
         submit_questionnaire_in(&mut tx, &case_id, &GENERAL_QUESTIONNAIRE, &answers, &markers)
             .await?;
@@ -156,8 +160,34 @@ pub async fn send_intake_to_triage(
     case_intakes::replace_markers(&mut tx, &case_id, &kept)
         .await
         .map_err(ServerFnError::new)?;
+    let referral = answers
+        .get(REFERRAL_SOURCE_KEY)
+        .filter(|_| {
+            GENERAL_QUESTIONNAIRE
+                .visible_fields(&answers)
+                .iter()
+                .any(|field| field.key == REFERRAL_SOURCE_KEY)
+        })
+        .cloned()
+        .unwrap_or_default();
+    let filled = case_properties::fill_blank_in(
+        &mut tx,
+        &case_id,
+        Visibility::VolunteerOnly,
+        sections::INTAKE,
+        &[
+            ("Referral source", referral),
+            ("Intake completed on", chrono::Local::now().format("%Y-%m-%d").to_string()),
+            ("Intake volunteer", claimed.started_by_name),
+        ],
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     tx.commit().await.map_err(ServerFnError::new)?;
     record_submission(&case_id, &GENERAL_QUESTIONNAIRE, &actor, outcome).await?;
+    case_properties::record_filled(&case_id, Visibility::VolunteerOnly, &actor, &filled)
+        .await
+        .map_err(ServerFnError::new)?;
 
     notifications::notify_case(
         case_id.clone(),

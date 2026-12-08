@@ -283,9 +283,11 @@ const ORGANIZATIONAL_REFERRAL: &[&str] = &[
     "Faith community",
 ];
 
+pub const REFERRAL_SOURCE_KEY: &str = "Referral source category";
+
 const SECTION_3: &[Q] = &[
     Q::new(
-        "Referral source category",
+        REFERRAL_SOURCE_KEY,
         "Referral source category",
         Select(&[
             "Self",
