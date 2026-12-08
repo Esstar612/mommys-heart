@@ -1462,7 +1462,7 @@ pub fn CaseSignupSentPage() -> impl IntoView {
                 <span class="inline-flex h-14 w-14 items-center justify-center rounded-full bg-ok-700 text-white">
                     {icon(Icon::Check, "h-[26px] w-[26px]")}
                 </span>
-                <h1 role="status" class="font-serif text-[27px] font-semibold leading-[1.15] sm:text-[34px]">
+                <h1 class="font-serif text-[27px] font-semibold leading-[1.15] sm:text-[34px]">
                     "Your application was sent"
                 </h1>
                 <p class="text-[17px]">
