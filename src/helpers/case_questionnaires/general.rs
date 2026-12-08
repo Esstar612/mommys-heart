@@ -1214,14 +1214,14 @@ pub const GENERAL_QUESTIONNAIRE: CaseQuestionnaire = CaseQuestionnaire {
             INQUIRY,
         )
         .step(2, 4),
+        QuestionnaireBlock::new("Referral source", "How the client reached us.", SECTION_3)
+            .step(2, 2),
         QuestionnaireBlock::new(
             "Geography and service area",
             "Determines whether the client is inside the service area.",
             SECTION_2,
         )
         .step(2, 2),
-        QuestionnaireBlock::new("Referral source", "How the client reached us.", SECTION_3)
-            .step(2, 2),
         QuestionnaireBlock::new(
             "Court case",
             "Where a filed court case is, when there is one.",
