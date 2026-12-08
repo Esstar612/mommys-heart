@@ -15,14 +15,107 @@ use crate::helpers::volunteer_details::format_phone;
 /// than a person.
 const EARLIEST_BIRTH_YEAR: i32 = 1900;
 
-/// The services a recipient may ask for, in the order they are shown.
-pub const SERVICES_REQUESTED: &[&str] = &[
-    "Legal Services",
-    "Mental Health Services",
-    "Immigration Paperwork Assistance",
-    "Economic Empowerment",
-    "Supervised Visitation and Safe Exchange",
+pub struct ServiceOption {
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+pub const SERVICES_REQUESTED: &[ServiceOption] = &[
+    ServiceOption {
+        label: "Legal help",
+        description: "Court cases, orders and legal paperwork",
+    },
+    ServiceOption {
+        label: "Social services / community support",
+        description: "Benefits, housing, food and other local programs",
+    },
+    ServiceOption {
+        label: "Mental health support",
+        description: "Counseling or someone to talk to",
+    },
+    ServiceOption {
+        label: "Career development",
+        description: "Job search, training or resume help",
+    },
+    ServiceOption {
+        label: "Immigration",
+        description: "Questions about status or papers",
+    },
+    ServiceOption {
+        label: SUPERVISED_VISITATION,
+        description: "Safe, supervised visits between a parent and child",
+    },
+    ServiceOption {
+        label: "Something else",
+        description: "Tell us below",
+    },
 ];
+
+pub const SUPERVISED_VISITATION: &str = "Supervised visitation";
+
+pub const SUPERVISED_VISITATION_NOTE: &str = "Supervised visitation can\u{2019}t be combined with other services. If you need it along with something else, choose it anyway and we\u{2019}ll talk with you about which fits best.";
+
+const LEGACY_SERVICE_LABELS: &[(&str, &str)] = &[
+    ("Legal Services", "Legal help"),
+    ("Mental Health Services", "Mental health support"),
+    ("Immigration Paperwork Assistance", "Immigration"),
+    ("Economic Empowerment", "Career development"),
+    ("Supervised Visitation and Safe Exchange", SUPERVISED_VISITATION),
+];
+
+pub fn service_label(stored: &str) -> &str {
+    LEGACY_SERVICE_LABELS
+        .iter()
+        .find(|(legacy, _)| *legacy == stored)
+        .map_or(stored, |(_, current)| current)
+}
+
+pub const HEARD_ABOUT_OPTIONS: &[&str] = &[
+    "A friend or family member",
+    "A court or court self-help center",
+    "Another agency or nonprofit",
+    "A hospital or clinic",
+    "A school",
+    "Social media",
+    "Searching online",
+    "A community event",
+    "Somewhere else",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetailsField {
+    Consent,
+    LegalName,
+    Signature,
+    Email,
+    DateOfBirth,
+    Phone,
+    EmergencyName,
+    EmergencyRelationship,
+    EmergencyPhone,
+    Services,
+    MinorName,
+    GuardianName,
+    GuardianRelationship,
+    GuardianEmail,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldError<F> {
+    pub field: F,
+    pub summary: String,
+    pub message: String,
+}
+
+impl<F> FieldError<F> {
+    pub fn new(field: F, summary: &str, message: &str) -> Self {
+        Self {
+            field,
+            summary: summary.to_string(),
+            message: message.to_string(),
+        }
+    }
+}
 
 /// The signature and contact block captured with the Service Agreement. Every
 /// field is a string because this is form input; [`Self::normalized`] is what
@@ -58,6 +151,10 @@ pub struct ClientAgreementDetails {
     pub guardian_signature: String,
     #[serde(default)]
     pub guardian_email: String,
+    #[serde(default)]
+    pub heard_about: String,
+    #[serde(default)]
+    pub heard_about_detail: String,
 }
 
 impl ClientAgreementDetails {
@@ -75,8 +172,12 @@ impl ClientAgreementDetails {
             emergency_phone: normalize_phone(&self.emergency_phone),
             services: SERVICES_REQUESTED
                 .iter()
-                .filter(|service| self.services.iter().any(|chosen| chosen == *service))
-                .map(|service| (*service).to_string())
+                .filter(|service| {
+                    self.services
+                        .iter()
+                        .any(|chosen| service_label(chosen.trim()) == service.label)
+                })
+                .map(|service| service.label.to_string())
                 .collect(),
             electronic_consent: self.electronic_consent,
             minor_name: self.minor_name.trim().to_string(),
@@ -84,6 +185,12 @@ impl ClientAgreementDetails {
             guardian_relationship: self.guardian_relationship.trim().to_string(),
             guardian_signature: self.guardian_signature.trim().to_string(),
             guardian_email: self.guardian_email.trim().to_string(),
+            heard_about: HEARD_ABOUT_OPTIONS
+                .iter()
+                .find(|option| **option == self.heard_about.trim())
+                .map(|option| option.to_string())
+                .unwrap_or_default(),
+            heard_about_detail: self.heard_about_detail.trim().to_string(),
         }
     }
 
@@ -91,47 +198,149 @@ impl ClientAgreementDetails {
     /// recipient as-is. The minor block is never required — someone signing for
     /// themselves leaves all of it blank.
     pub fn validate(&self) -> Result<(), String> {
+        match self.field_errors().into_iter().next() {
+            Some(error) => Err(error.message),
+            None => Ok(()),
+        }
+    }
+
+    pub fn field_errors(&self) -> Vec<FieldError<DetailsField>> {
+        use DetailsField::*;
+        let mut errors = Vec::new();
+        let mut push = |field, summary: &str, message: &str| {
+            errors.push(FieldError::new(field, summary, message));
+        };
         if !self.electronic_consent {
-            return Err(
-                "Click the acknowledgment box to adopt your typed name as your electronic signature."
-                    .to_string(),
+            push(
+                Consent,
+                "Service agreement: accept it before you continue",
+                "Click the acknowledgment box to adopt your typed name as your electronic signature.",
             );
         }
         if self.legal_name.trim().is_empty() {
-            return Err("Please give the recipient's full legal name.".to_string());
+            push(LegalName, "Full legal name: enter your name", "Enter your full legal name.");
         }
         if self.signature_name.trim().is_empty() {
-            return Err("Type your full legal name as your electronic signature.".to_string());
+            push(
+                Signature,
+                "Electronic signature: type your name to sign",
+                "Type your full legal name to sign.",
+            );
         }
-        if !is_email(&self.email) {
-            return Err("Enter a valid email address.".to_string());
+        if self.email.trim().is_empty() {
+            push(Email, "Email address: enter your email", "Enter your email address.");
+        } else if !is_email(&self.email) {
+            push(
+                Email,
+                "Email address: check it",
+                "Enter a valid email address, for example name@example.com.",
+            );
         }
-        validate_date_of_birth(self.date_of_birth.trim())?;
-        if format_phone(&self.phone).is_none() {
-            return Err(
-                "Enter your phone number as 10 digits, for example (555) 123-4567.".to_string(),
+        let minor_fields = [
+            &self.minor_name,
+            &self.guardian_name,
+            &self.guardian_relationship,
+            &self.guardian_email,
+        ];
+        if minor_fields.iter().any(|value| !value.trim().is_empty()) {
+            if self.minor_name.trim().is_empty() {
+                push(
+                    MinorName,
+                    "Minor\u{2019}s full legal name: enter it or clear the minor section",
+                    "Enter the minor\u{2019}s full legal name.",
+                );
+            }
+            if self.guardian_name.trim().is_empty() {
+                push(
+                    GuardianName,
+                    "Parent or guardian\u{2019}s full legal name: enter it or clear the minor section",
+                    "Enter the parent or guardian\u{2019}s full legal name.",
+                );
+            }
+            if self.guardian_relationship.trim().is_empty() {
+                push(
+                    GuardianRelationship,
+                    "Relationship to the minor: enter it or clear the minor section",
+                    "Enter your relationship to the minor.",
+                );
+            }
+            if self.guardian_email.trim().is_empty() {
+                push(
+                    GuardianEmail,
+                    "Parent or guardian\u{2019}s email: enter it or clear the minor section",
+                    "Enter the parent or guardian\u{2019}s email address.",
+                );
+            } else if !is_email(&self.guardian_email) {
+                push(
+                    GuardianEmail,
+                    "Parent or guardian\u{2019}s email: check it",
+                    "Enter a valid email address for the parent or guardian.",
+                );
+            }
+        }
+        if let Err((summary, message)) = check_date_of_birth(self.date_of_birth.trim()) {
+            push(DateOfBirth, summary, message);
+        }
+        if self.phone.trim().is_empty() {
+            push(Phone, "Phone: enter a phone number", "Enter your phone number.");
+        } else if format_phone(&self.phone).is_none() {
+            push(
+                Phone,
+                "Phone: use 10 digits",
+                "Enter your phone number as 10 digits, for example (555) 123-4567.",
             );
         }
         if self.emergency_name.trim().is_empty() {
-            return Err("Please give your emergency contact's name.".to_string());
+            push(
+                EmergencyName,
+                "Emergency contact name: enter a name",
+                "Enter your emergency contact\u{2019}s name.",
+            );
         }
         if self.emergency_relationship.trim().is_empty() {
-            return Err("Please give your emergency contact's relationship to you.".to_string());
+            push(
+                EmergencyRelationship,
+                "Emergency contact relationship: say how you know them",
+                "Enter your emergency contact\u{2019}s relationship to you.",
+            );
         }
-        if format_phone(&self.emergency_phone).is_none() {
-            return Err(
-                "Enter your emergency contact's phone number as 10 digits, for example (555) 123-4567."
-                    .to_string(),
+        if self.emergency_phone.trim().is_empty() {
+            push(
+                EmergencyPhone,
+                "Emergency contact phone: enter a phone number",
+                "Enter a phone number for your emergency contact.",
+            );
+        } else if format_phone(&self.emergency_phone).is_none() {
+            push(
+                EmergencyPhone,
+                "Emergency contact phone: use 10 digits",
+                "Enter your emergency contact\u{2019}s phone number as 10 digits, for example (555) 123-4567.",
             );
         }
         if self.services.is_empty() {
-            return Err("Please choose at least one service you are asking for.".to_string());
+            push(
+                Services,
+                "Services requested: choose at least one",
+                "Choose at least one service.",
+            );
         }
-        // Not required, but an address typed into it still has to be one.
-        if !self.guardian_email.trim().is_empty() && !is_email(&self.guardian_email) {
-            return Err("Enter a valid parent or legal guardian email address.".to_string());
+        errors
+    }
+
+    pub fn account_names(&self) -> (String, String) {
+        let name = self.legal_name.trim();
+        match name.rsplit_once(char::is_whitespace) {
+            Some((first, last)) => (first.trim().to_string(), last.trim().to_string()),
+            None => (name.to_string(), String::new()),
         }
-        Ok(())
+    }
+
+    pub fn referral_source(&self) -> String {
+        match (self.heard_about.trim(), self.heard_about_detail.trim()) {
+            ("", detail) => detail.to_string(),
+            (choice, "") => choice.to_string(),
+            (choice, detail) => format!("{choice}: {detail}"),
+        }
     }
 
     /// The ticked services as one comma-separated string, for display and for
@@ -157,17 +366,23 @@ fn normalize_phone(value: &str) -> String {
     format_phone(value).unwrap_or_else(|| value.trim().to_string())
 }
 
-fn validate_date_of_birth(value: &str) -> Result<(), String> {
-    const MALFORMED: &str = "Enter your date of birth as a valid date.";
+fn check_date_of_birth(value: &str) -> Result<(), (&'static str, &'static str)> {
+    const MALFORMED: (&str, &str) = (
+        "Date of birth: enter a real date",
+        "Enter your date of birth as a valid date.",
+    );
     if value.is_empty() {
-        return Err("Please give your date of birth.".to_string());
+        return Err(("Date of birth: enter your date of birth", "Enter your date of birth."));
     }
     let (year, _, _) = dates::parse_iso(value).ok_or(MALFORMED)?;
     if year < EARLIEST_BIRTH_YEAR {
-        return Err(MALFORMED.to_string());
+        return Err(MALFORMED);
     }
     if value >= dates::today().as_str() {
-        return Err("Your date of birth must be in the past.".to_string());
+        return Err((
+            "Date of birth: must be in the past",
+            "Your date of birth must be in the past.",
+        ));
     }
     Ok(())
 }

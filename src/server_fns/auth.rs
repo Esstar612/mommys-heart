@@ -264,7 +264,6 @@ pub async fn resend_mfa() -> Result<(), ServerFnError> {
 }
 
 /// Minimum password length for new accounts.
-#[cfg(feature = "ssr")]
 pub const MIN_PASSWORD_LENGTH: usize = 8;
 
 /// Upper bound for free-text account fields (names).
@@ -367,9 +366,6 @@ pub const SIGNUP_SUMMARY_MAX_CHARS: usize = 2000;
 /// that is only in flight between signup and email verification.
 #[server(prefix = "/api")]
 pub async fn register_case_signup(
-    first_name: String,
-    last_name: String,
-    email: String,
     password: String,
     password_confirmation: String,
     intake_json: String,
@@ -385,19 +381,6 @@ pub async fn register_case_signup(
 
     cleanup_expired_registrations().await;
 
-    let first_name = first_name.trim().to_string();
-    let last_name = last_name.trim().to_string();
-    let email = email.trim().to_lowercase();
-    if first_name.is_empty() || last_name.is_empty() || email.is_empty() || password.is_empty() {
-        return Err(ServerFnError::new(
-            "Please fill in first name, last name, email, and password.",
-        ));
-    }
-    if password != password_confirmation {
-        return Err(ServerFnError::new("The passwords do not match."));
-    }
-    validate_account_lengths(&first_name, &last_name, &email)?;
-    validate_password(&password)?;
 
     // Consent is checked here, not just in the browser: a form posted without
     // the current terms version never saw the wording it claims to accept.
@@ -415,14 +398,18 @@ pub async fn register_case_signup(
     let agreement_details_json =
         serde_json::to_string(&agreement_details).map_err(ServerFnError::new)?;
 
-    // The public form asks only what the client needs help with; a volunteer
-    // completes the full intake questionnaire with them afterwards.
-    let intake_json = intake_json.trim().to_string();
-    if intake_json.is_empty() {
-        return Err(ServerFnError::new(
-            "Please tell us briefly what you need help with.",
-        ));
+    let (first_name, last_name) = agreement_details.account_names();
+    let email = agreement_details.email.clone();
+    if password.is_empty() {
+        return Err(ServerFnError::new("Please choose a password."));
     }
+    if password != password_confirmation {
+        return Err(ServerFnError::new("The passwords do not match."));
+    }
+    validate_account_lengths(&first_name, &last_name, &email)?;
+    validate_password(&password)?;
+
+    let intake_json = intake_json.trim().to_string();
     if intake_json.chars().count() > SIGNUP_SUMMARY_MAX_CHARS {
         return Err(ServerFnError::new(format!(
             "Please keep this under {SIGNUP_SUMMARY_MAX_CHARS} characters; we will take the details when we speak."
@@ -495,7 +482,8 @@ pub async fn verify_registration(code: String) -> Result<User, ServerFnError> {
     use crate::server::auth::{build_session_cookie, clear_register_cookie, REGISTER_COOKIE_NAME};
     use crate::server::db::pending_registrations::{self, Verify};
     use crate::server::db::{
-        case_contacts, cases, client_agreements, clients, contacts, pool, sessions, throttle, users,
+        case_contacts, cases, client_agreements, clients, contacts, pool, sessions,
+        signup_referrals, throttle, users,
     };
     use crate::server_fns::case_contacts::CaseContactRole;
     use crate::server_fns::contacts::{ContactInput, ContactType};
@@ -614,10 +602,17 @@ pub async fn verify_registration(code: String) -> Result<User, ServerFnError> {
                 section: crate::helpers::sections::INTAKE.to_string(),
                 visibility: crate::helpers::visibility::Visibility::VolunteerOnly,
             };
-        let summary = vec![
+        let mut summary = vec![
             volunteer_only(SIGNUP_SUMMARY_KEY, signup.intake_json.clone()),
             volunteer_only(SIGNUP_SERVICES_KEY, agreement.services_line()),
         ];
+        let referral = agreement.referral_source();
+        if !referral.is_empty() {
+            summary.push(volunteer_only(
+                crate::helpers::new_case_fields::REFERRAL_SOURCE,
+                referral,
+            ));
+        }
         cases::create_from_signup_in(
             &mut tx,
             &signup.case_id,
@@ -640,6 +635,17 @@ pub async fn verify_registration(code: String) -> Result<User, ServerFnError> {
         )
         .await
         .map_err(ServerFnError::new)?;
+        if !agreement.heard_about.is_empty() || !agreement.heard_about_detail.is_empty() {
+            signup_referrals::insert_in(
+                &mut tx,
+                &id,
+                &signup.case_id,
+                &agreement.heard_about,
+                &agreement.heard_about_detail,
+            )
+            .await
+            .map_err(ServerFnError::new)?;
+        }
         case_contacts::add_in(
             &mut tx,
             &signup.case_id,

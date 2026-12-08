@@ -11,7 +11,7 @@ use crate::pages::{
     bulk_properties::BulkPropertiesPage,
     case_intake::CaseIntakePage,
     case_notes::{CaseNoteDetailPage, NewCaseNotePage},
-    case_signup::{CaseSignupDetailsPage, CaseSignupTermsPage},
+    case_signup::{CaseSignupDetailsPage, CaseSignupSentPage, CaseSignupTermsPage},
     cases::{CaseHomePage, NewCasePage},
     contact_categories::ContactCategoriesPage,
     contact_mail::ContactMailPage,
@@ -136,6 +136,7 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/case-signup") view=CaseSignupTermsPage />
                 <Route path=path!("/case-signup/details") view=CaseSignupDetailsPage />
                 <Route path=path!("/case-signup/verify") view=CaseSignupVerifyPage />
+                <Route path=path!("/case-signup/sent") view=CaseSignupSentPage />
                 <Route path=path!("/volunteer-signup") view=VolunteerSignupPage />
                 <Route path=path!("/volunteer-setup") view=VolunteerSetupPage />
                 <Route path=path!("/cases") view=CaseHomePage />
