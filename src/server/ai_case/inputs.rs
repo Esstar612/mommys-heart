@@ -343,7 +343,7 @@ fn status_record(case_id: &str, history: &[audit::StatusChange], status: &str) -
             long_date(&local_date(change.at)),
             status_label(&change.old_value),
             status_label(&change.new_value),
-            change.actor
+            if change.by_client { "the client" } else { "staff" }
         ));
     }
     let as_of = history.last().map(|c| c.at);
