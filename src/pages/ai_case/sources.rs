@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 
 use super::{card, case_param, load_into, load_state, AiPageShell};
-use crate::components::ai_case::{month_day, pill, plural, when_long};
+use crate::components::ai_case::{month_day, pill, plural, restricted_notice, when_long};
 use crate::components::design::{icon, Icon, Tone, LINK};
 use crate::server_fns::ai_case::{ai_sources, AiSourceList, SourceKind, SourceUsage};
 
@@ -121,12 +121,21 @@ fn sources_view(case_id: &str, list: AiSourceList) -> AnyView {
                 </p>
             </div>
         </section>
-        {card(
-            "used-heading",
-            format!("Records used ({total})"),
-            all_both.then(|| pill("Used by both sections", Tone::Green, None)),
-            groups.into_any(),
-        )}
+        {if list.restricted_message.is_empty() {
+            card(
+                "used-heading",
+                format!("Records used ({total})"),
+                all_both.then(|| pill("Used by both sections", Tone::Green, None)),
+                groups.into_any(),
+            )
+        } else {
+            card(
+                "used-heading",
+                "Records used".to_string(),
+                None,
+                view! { <div class="mt-3.5">{restricted_notice(&list.restricted_message)}</div> }.into_any(),
+            )
+        }}
         {card(
             "unused-heading",
             "Not used".to_string(),

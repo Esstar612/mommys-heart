@@ -5,8 +5,8 @@ use super::{
     added, card, case_param, diff_legend, kv, load_into, load_state, removed, AiPageShell, KV,
 };
 use crate::components::ai_case::{
-    month_day, pill, plan_history_href, sources_href, summary_history_href, title_key, when_long,
-    ActionStatus,
+    month_day, pill, plan_history_href, restricted_notice, sources_href, summary_history_href,
+    title_key, when_long, ActionStatus,
 };
 use crate::components::design::{Tone, BTN, BTN_SM, HINT};
 use crate::server_fns::ai_case::{
@@ -36,6 +36,15 @@ fn version_used(source: &SourceRecordView) -> String {
         (true, false) => format!("As of {}", month_day(&source.as_of)),
         (true, true) => String::new(),
     }
+}
+
+fn restricted_card(heading_id: &'static str, title: &str, message: &str) -> AnyView {
+    card(
+        heading_id,
+        title.to_string(),
+        None,
+        view! { <div class="mt-3.5">{restricted_notice(message)}</div> }.into_any(),
+    )
 }
 
 fn sources_card(case_id: &str, sources: &[SourceRecordView]) -> AnyView {
@@ -127,6 +136,9 @@ fn tile_head(version: Option<i32>, index: usize, selected: RwSignal<usize>, at: 
 }
 
 fn review_pill(summary: &SummaryView) -> AnyView {
+    if summary.restricted {
+        return pill("Restricted", Tone::Sand, None);
+    }
     match summary.review_status {
         SummaryReviewStatus::NotReviewed => pill("Not reviewed", Tone::Yellow, None),
         other => pill(other.label(), Tone::Green, None),
@@ -281,9 +293,21 @@ fn summary_details(case_id: &str, s: &SummaryView, current: &SummaryView) -> Any
             None,
             view! { <p class="mt-3.5 text-slate-500">"This is the current version. Select an earlier version to compare it with this one."</p> }.into_any(),
         )
+    } else if s.restricted || current.restricted {
+        let message = if s.restricted { &s.restricted_message } else { &current.restricted_message };
+        restricted_card("compare-heading", "Compare versions", message)
     } else {
         summary_compare(s, current)
     };
+    if s.restricted {
+        return view! {
+            {details}
+            {restricted_card("sources-heading", "Source records used", &s.restricted_message)}
+            {restricted_card("review-heading", "Review", &s.restricted_message)}
+            {compare}
+        }
+        .into_any();
+    }
     view! {
         {details}
         {sources_card(case_id, &s.sources)}
@@ -504,14 +528,14 @@ fn plan_details(case_id: &str, p: &PlanView, current: &PlanView) -> AnyView {
     let details = card(
         "details-heading",
         format!("Version {version} details"),
-        Some(pill(plan_tally(p), Tone::Sand, None)),
+        Some(if p.restricted { pill("Restricted", Tone::Sand, None) } else { pill(plan_tally(p), Tone::Sand, None) }),
         view! {
             <dl class=KV>
                 {kv("Generated", when_long(&p.finished_at))}
                 {kv("Triggered by", trigger_text(p.trigger, &p.trigger_note, &p.started_by_name))}
                 {kv("Prompt version", p.prompt_version.clone())}
                 {kv("Model version", p.model.clone())}
-                {kv("Reviewer", if reviewers.is_empty() { "No decisions yet".to_string() } else { reviewers.join(", ") })}
+                {kv("Reviewer", if p.restricted { "Not shown".to_string() } else if reviewers.is_empty() { "No decisions yet".to_string() } else { reviewers.join(", ") })}
                 {last.map(|l| kv("Last decided on", when_long(&l)))}
             </dl>
         }
@@ -525,9 +549,21 @@ fn plan_details(case_id: &str, p: &PlanView, current: &PlanView) -> AnyView {
             None,
             view! { <p class="mt-3.5 text-slate-500">"This is the current version. Select an earlier version to compare it with this one."</p> }.into_any(),
         )
+    } else if p.restricted || current.restricted {
+        let message = if p.restricted { &p.restricted_message } else { &current.restricted_message };
+        restricted_card("compare-heading", "Compare versions", message)
     } else {
         plan_compare(p, current)
     };
+    if p.restricted {
+        return view! {
+            {details}
+            {restricted_card("sources-heading", "Source records used", &p.restricted_message)}
+            {restricted_card("decisions-heading", "Decisions and edits", &p.restricted_message)}
+            {compare}
+        }
+        .into_any();
+    }
     view! {
         {details}
         {sources_card(case_id, &p.sources)}
@@ -556,17 +592,23 @@ pub fn PlanHistoryPage() -> impl IntoView {
         let current = versions[0].clone();
         let nav = version_nav("Plan versions", versions.clone(), selected, move |i, p: &PlanView| {
             let decided = p.actions.iter().any(|a| a.decision.is_some() && !a.decision.as_ref().is_some_and(|d| d.carried_forward));
-            let status = if i > 0 && !decided {
+            let status = if p.restricted {
+                pill("Restricted", Tone::Sand, None)
+            } else if i > 0 && !decided {
                 pill("Replaced before review", Tone::Sand, None)
             } else {
                 pill(plan_tally(p), if p.actions.iter().all(|a| a.decision.is_some()) { Tone::Green } else { Tone::Yellow }, None)
             };
-            let meta = format!(
-                "{} \u{b7} {} source records \u{b7} {}",
-                crate::components::ai_case::plural(p.actions.len() as i64, "action", "actions"),
-                p.source_count,
-                trigger_text(p.trigger, &p.trigger_note, &p.started_by_name)
-            );
+            let meta = if p.restricted {
+                format!("{} source records \u{b7} {}", p.source_count, trigger_text(p.trigger, &p.trigger_note, &p.started_by_name))
+            } else {
+                format!(
+                    "{} \u{b7} {} source records \u{b7} {}",
+                    crate::components::ai_case::plural(p.actions.len() as i64, "action", "actions"),
+                    p.source_count,
+                    trigger_text(p.trigger, &p.trigger_note, &p.started_by_name)
+                )
+            };
             view! {
                 {tile_head(p.version_no, i, selected, &p.finished_at)}
                 <span class="mt-2 flex flex-wrap gap-1.5">{status}</span>

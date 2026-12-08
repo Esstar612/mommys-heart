@@ -5,9 +5,9 @@ use leptos_router::hooks::use_navigate;
 
 use super::{
     card_header, copy_with_status, loading_card, month_day, newer_breakdown, newer_fact, pill,
-    source_chips, source_label, summary_badge, when, when_long, AiOverview, CardHeader, MenuItem,
-    MoreMenu, AI_BODY, AI_CARD, AI_FOOT, ALERT_TEXT, BTN_BLUE, BTN_SOFT, NOTICE, NOTICE_RED,
-    NOTICE_YELLOW,
+    restricted_notice, source_chips, source_label, summary_badge, when, when_long, AiOverview,
+    CardHeader, MenuItem, MoreMenu, AI_BODY, AI_CARD, AI_FOOT, ALERT_TEXT, BTN_BLUE, BTN_SOFT,
+    NOTICE, NOTICE_RED, NOTICE_YELLOW,
 };
 use crate::components::design::{icon, Icon, Tone, BTN, ERRMSG, FIELD, HINT, INPUT, LBL, LINK};
 use crate::server_fns::ai_case::{
@@ -162,6 +162,7 @@ fn summary_card(
     let failed = latest.as_ref().is_some_and(|s| s.status == AiRunStatus::Failed);
     let can_start = ov.can_edit && ov.ai_configured;
     let out_of_date = ov.newer_info.count > 0 && !generating;
+    let restricted = shown.as_ref().is_some_and(|s| s.restricted);
 
     let badge = match (&shown, generating) {
         (_, true) => "Generating".to_string(),
@@ -174,7 +175,9 @@ fn summary_card(
         let label = if shown.is_some() { "Refresh failed" } else { "Generation failed" };
         (label.to_string(), Tone::Red, Some(Icon::Alert))
     } else if let Some(s) = &shown {
-        if out_of_date {
+        if s.restricted {
+            ("Restricted".to_string(), Tone::Sand, Some(Icon::Lock))
+        } else if out_of_date {
             ("Out of date".to_string(), Tone::Yellow, Some(Icon::Warning))
         } else {
             match s.review_status {
@@ -221,7 +224,7 @@ fn summary_card(
         let navigate = use_navigate();
         let history = summary_history_href(&case_id);
         let text = summary_text(&s);
-        let items = vec![
+        let mut items = vec![
             MenuItem {
                 label: "View summary history".to_string(),
                 disabled: false,
@@ -232,12 +235,14 @@ fn summary_card(
                 disabled: !can_start || generating,
                 run: Callback::new(move |_| ai.start(true)),
             },
-            MenuItem {
+        ];
+        if !s.restricted {
+            items.push(MenuItem {
                 label: "Copy".to_string(),
                 disabled: false,
                 run: Callback::new(move |_| copy_with_status(text.clone(), copied)),
-            },
-        ];
+            });
+        }
         view! {
             <A href=super::sources_href(&case_id) attr:class=BTN_SOFT>
                 {icon(Icon::Link, "h-4 w-4 flex-none")}
@@ -367,6 +372,9 @@ fn summary_card(
                 </p>
             }
         });
+        if s.restricted {
+            return view! { {possibly_outdated} {restricted_notice(&s.restricted_message)} }.into_any();
+        }
         let up_front = UP_FRONT
             .iter()
             .map(|section| section_view(&case_id, *section, &s))
@@ -405,11 +413,12 @@ fn summary_card(
                 </div>
             </div>
         }
+        .into_any()
     });
 
     let footer = shown.clone().map(|s| {
-        let can_review = ov.can_edit && s.review_status == SummaryReviewStatus::NotReviewed;
-        let reviewed_line = (s.review_status != SummaryReviewStatus::NotReviewed).then(|| {
+        let can_review = ov.can_edit && !restricted && s.review_status == SummaryReviewStatus::NotReviewed;
+        let reviewed_line = (!restricted && s.review_status != SummaryReviewStatus::NotReviewed).then(|| {
             let edits = s.edits.len();
             let detail = if edits == 0 {
                 "No edits were made during review.".to_string()
