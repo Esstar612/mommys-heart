@@ -217,7 +217,7 @@ const INQUIRY: &[Q] = &[
     Q::new(
         "Inquiry in the client's own words",
         "In the client's own words",
-        TextArea,
+        Text,
     )
     .optional()
     .inline(),
@@ -243,14 +243,24 @@ const COURT_CASE: &[Q] = &[
     .added_because(LEGAL_MATTER_ADDED),
     Q::new(
         "Court case filed where the client lives",
-        "Court case filed in the same place the client lives?",
-        Select(YES_NO),
+        "Where was it filed?",
+        Checkbox("Same as where the client lives"),
     )
     .optional()
     .when(COURT_CASE_FILED)
-    .say("Is the court case in the same state and county where you live?")
+    .say("Which state and county is the court case in?")
     .help("This can be different from where the client lives. It decides which court and rules apply.")
     .added_because(LEGAL_MATTER_ADDED),
+    Q::new(COURT_CASE_STATE, "State", Select(US_STATES))
+        .optional()
+        .when(COURT_CASE_ELSEWHERE)
+        .inline()
+        .added_because(LEGAL_MATTER_ADDED),
+    Q::new(COURT_CASE_COUNTY, "County", Text)
+        .optional()
+        .when(COURT_CASE_ELSEWHERE)
+        .inline()
+        .added_because(LEGAL_MATTER_ADDED),
     Q::new(
         "Court case state and county",
         "Court case state and county",
@@ -258,14 +268,32 @@ const COURT_CASE: &[Q] = &[
     )
     .optional()
     .when(ShowWhen::All(&[
-        COURT_CASE_FILED,
-        ShowWhen::AnswerIs {
-            key: "Court case filed where the client lives",
-            values: &["No"],
-        },
+        COURT_CASE_ELSEWHERE,
+        ShowWhen::AnyAnswered(&["Court case state and county"]),
     ]))
-    .say("Which state and county is the court case in?")
     .added_because(LEGAL_MATTER_ADDED),
+];
+
+pub const COURT_CASE_STATE: &str = "Court case state";
+pub const COURT_CASE_COUNTY: &str = "Court case county";
+
+const COURT_CASE_ELSEWHERE: ShowWhen = ShowWhen::All(&[
+    COURT_CASE_FILED,
+    ShowWhen::AnswerIs {
+        key: "Court case filed where the client lives",
+        values: &["No", ""],
+    },
+]);
+
+const US_STATES: &[&str] = &[
+    "Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Connecticut",
+    "Delaware", "District of Columbia", "Florida", "Georgia", "Hawaii", "Idaho", "Illinois",
+    "Indiana", "Iowa", "Kansas", "Kentucky", "Louisiana", "Maine", "Maryland", "Massachusetts",
+    "Michigan", "Minnesota", "Mississippi", "Missouri", "Montana", "Nebraska", "Nevada",
+    "New Hampshire", "New Jersey", "New Mexico", "New York", "North Carolina", "North Dakota",
+    "Ohio", "Oklahoma", "Oregon", "Pennsylvania", "Puerto Rico", "Rhode Island",
+    "South Carolina", "South Dakota", "Tennessee", "Texas", "Utah", "Vermont", "Virginia",
+    "Washington", "West Virginia", "Wisconsin", "Wyoming",
 ];
 
 // ── Section 3: referral source ───────────────────────────────────────────────
@@ -1203,14 +1231,14 @@ pub const GENERAL_QUESTIONNAIRE: CaseQuestionnaire = CaseQuestionnaire {
             SECTION_2,
         )
         .step(2, 2),
+        QuestionnaireBlock::new("Referral source", "How the client reached us.", SECTION_3)
+            .step(2, 2),
         QuestionnaireBlock::new(
             "Court case",
             "Where a filed court case is, when there is one.",
             COURT_CASE,
         )
         .step(2, 2),
-        QuestionnaireBlock::new("Referral source", "How the client reached us.", SECTION_3)
-            .step(2, 2),
         QuestionnaireBlock::new(
             "Specialized intake routing",
             "These answers decide which specialized intakes are required.",
