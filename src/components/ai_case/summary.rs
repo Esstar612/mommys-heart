@@ -601,7 +601,7 @@ fn ReviewForm(ai: AiOverview, summary: SummaryView, open: RwSignal<bool>) -> imp
                     .zip(drafts.iter())
                     .filter_map(|((section, before), draft)| {
                         let (removed, added) = line_diff(before, &draft.get_untracked());
-                        (!removed.is_empty() || !added.is_empty()).then(|| SummaryEditInput {
+                        (!removed.is_empty() || !added.is_empty()).then_some(SummaryEditInput {
                             section: *section,
                             removed,
                             added,
