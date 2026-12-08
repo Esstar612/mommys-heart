@@ -1239,6 +1239,12 @@ pub async fn auto_refresh_candidates(retry_after_hours: i32) -> Result<Vec<Strin
                              AND f.trigger_kind = 'auto'
                              AND f.started_at > now() - make_interval(hours => $1)
                              AND f.seq = (SELECT max(seq) FROM ai_case_summaries l
+                                          WHERE l.case_id = s.case_id))
+           AND NOT EXISTS (SELECT 1 FROM ai_action_plans f
+                           WHERE f.case_id = s.case_id AND f.status = 'failed'
+                             AND f.trigger_kind = 'auto'
+                             AND f.started_at > now() - make_interval(hours => $1)
+                             AND f.seq = (SELECT max(seq) FROM ai_action_plans l
                                           WHERE l.case_id = s.case_id))",
     )
     .bind(retry_after_hours)
