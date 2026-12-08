@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -14,7 +14,7 @@ use crate::components::design::{
 };
 use crate::components::questionnaire_draft::DraftSaver;
 use crate::helpers::case_questionnaires::{
-    american_separator, answers_for, validate_answers, QuestionnaireBlock, QuestionnaireInput,
+    american_separator, answers_for, open_markers, validate_answers, QuestionnaireBlock, QuestionnaireInput,
     QuestionnaireQuestion, ANSWER_MARKERS, GENERAL_QUESTIONNAIRE, GUIDED_REVIEW_MINUTES,
     GUIDED_STEPS,
 };
@@ -46,6 +46,14 @@ fn step_minutes(step: u8) -> u32 {
 
 fn minutes_from(step: u8) -> u32 {
     (step..=REVIEW_STEP).map(step_minutes).sum()
+}
+
+pub(crate) fn minutes_label(minutes: i64) -> String {
+    if minutes == 1 {
+        "1 minute".to_string()
+    } else {
+        format!("{minutes} minutes")
+    }
 }
 
 pub(crate) fn intake_href(case_id: &str, step: u8) -> String {
@@ -278,31 +286,44 @@ pub(crate) struct Guided {
     pub errors: Memo<BTreeMap<String, String>>,
     pub show_errors: Signal<bool>,
     pub marker_error: RwSignal<String>,
+    pub pending_markers: RwSignal<BTreeSet<String>>,
 }
 
 impl Guided {
     fn toggle_marker(self, key: String, marker: &'static str) {
         let previous = self.markers.with_untracked(|marked| marked.get(&key).cloned());
         let next = (previous.as_deref() != Some(marker)).then(|| marker.to_string());
-        let apply = move |markers: RwSignal<BTreeMap<String, String>>,
-                          key: &String,
-                          value: &Option<String>| {
+        self.set_marker(key, next);
+    }
+
+    fn set_marker(self, key: String, next: Option<String>) {
+        if self.pending_markers.with_untracked(|pending| pending.contains(&key)) {
+            return;
+        }
+        let previous = self.markers.with_untracked(|marked| marked.get(&key).cloned());
+        let markers = self.markers;
+        let marked_key = key.clone();
+        let apply = move |value: &Option<String>| {
             markers.update(|marked| match value {
                 Some(value) => {
-                    marked.insert(key.clone(), value.clone());
+                    marked.insert(marked_key.clone(), value.clone());
                 }
                 None => {
-                    marked.remove(key);
+                    marked.remove(&marked_key);
                 }
             });
         };
-        apply(self.markers, &key, &next);
+        apply(&next);
+        self.pending_markers.update(|pending| {
+            pending.insert(key.clone());
+        });
         self.marker_error.set(String::new());
         spawn_local(async move {
             let result =
                 case_intakes::set_intake_marker(self.case_id.get_value(), key.clone(), next).await;
+            let _ = self.pending_markers.try_update(|pending| pending.remove(&key));
             if let Err(e) = result {
-                apply(self.markers, &key, &previous);
+                apply(&previous);
                 let _ = self.marker_error.try_set(err_text(e));
             }
         });
@@ -318,6 +339,7 @@ fn guided_question(
     let id = field_id(&storage_key);
     let legend_id = format!("{id}-label");
     let error_id = format!("{id}-error");
+    let mark_id = format!("{id}-mark");
     let key = StoredValue::new(storage_key.clone());
     let error = Memo::new(move |_| {
         if !guided.show_errors.get() {
@@ -339,6 +361,8 @@ fn guided_question(
         },
     );
     let marked = move || guided.markers.with(|marked| marked.get(&key.get_value()).cloned());
+    let marker_pending =
+        move || guided.pending_markers.with(|pending| pending.contains(&key.get_value()));
 
     view! {
         <fieldset class=move || {
@@ -348,7 +372,7 @@ fn guided_question(
                 "min-w-0 rounded-2xl border border-slate-800 bg-white px-[18px] py-4"
             }
         }>
-            <legend id=legend_id class="float-left w-full text-[15px] font-bold text-ink-600">
+            <legend id=legend_id.clone() class="float-left w-full text-[15px] font-bold text-ink-600">
                 {label}
                 {(!question.required).then(|| view! {
                     <span class="font-normal text-slate-500">" (optional)"</span>
@@ -379,7 +403,12 @@ fn guided_question(
                         </ul>
                     </details>
                 })}
-                <div class="mt-2.5 flex flex-wrap gap-1.5" role="group" aria-label="Mark this answer">
+                <span id=mark_id.clone() class="sr-only">"Mark this answer:"</span>
+                <div
+                    class="mt-2.5 flex flex-wrap gap-1.5"
+                    role="group"
+                    aria-labelledby=format!("{mark_id} {legend_id}")
+                >
                     {ANSWER_MARKERS
                         .iter()
                         .map(|marker| {
@@ -389,11 +418,12 @@ fn guided_question(
                                 <button
                                     type="button"
                                     aria-pressed=move || if pressed() { "true" } else { "false" }
+                                    prop:disabled=marker_pending
                                     class=move || {
                                         if pressed() {
                                             "inline-flex min-h-[30px] items-center rounded-full border border-peach-300 bg-peach-100 px-3 text-[13px] font-semibold text-peach-900"
                                         } else {
-                                            "inline-flex min-h-[30px] items-center rounded-full border border-slate-700 bg-white px-3 text-[13px] font-semibold text-slate-400 hover:bg-sand-100"
+                                            "inline-flex min-h-[30px] items-center rounded-full border border-slate-700 bg-white px-3 text-[13px] font-semibold text-slate-400 hover:bg-sand-100 disabled:opacity-55"
                                         }
                                     }
                                     on:click=move |_| guided.toggle_marker(key.get_value(), marker)
@@ -656,12 +686,8 @@ fn review_view(ctx: ReviewContext) -> AnyView {
     let send_error = RwSignal::new(String::new());
     let case_id = guided.case_id.get_value();
     let case_href = CaseTab::Overview.href(&case_id);
-    let (started_by, started_on, minutes_taken) = intake.with_value(|intake| {
-        (
-            intake.started_by_name.clone(),
-            intake.started_on.clone(),
-            intake.minutes_taken,
-        )
+    let (started_by, started_on) = intake.with_value(|intake| {
+        (intake.started_by_name.clone(), intake.started_on.clone())
     });
 
     let summary = move || {
@@ -687,11 +713,6 @@ fn review_view(ctx: ReviewContext) -> AnyView {
                 let own_words = answer_or_marker(answers, markers, "Inquiry in the client's own words");
                 let needs = support_needs(answers);
                 let court = court_case_filed_in(answers, markers);
-                let minutes = if minutes_taken == 1 {
-                    "1 minute".to_string()
-                } else {
-                    format!("{minutes_taken} minutes")
-                };
                 view! {
                     {summary_item("Client", false, view! {
                         <dd class="font-bold">{or_not_answered(name)}</dd>
@@ -699,7 +720,7 @@ fn review_view(ctx: ReviewContext) -> AnyView {
                     }.into_any())}
                     {summary_item("Intake", false, view! {
                         <dd class="font-bold">{format!("{started_by}, by phone")}</dd>
-                        <dd class=format!("{MUTED} text-[13.5px]")>{format!("{started_on} \u{00B7} {minutes}")}</dd>
+                        <dd class=format!("{MUTED} text-[13.5px]")>{format!("started {started_on}")}</dd>
                     }.into_any())}
                     {summary_item("Inquiry", true, view! {
                         <dd class="font-bold">{format!("{topic} \u{00B7} Legal matter: {legal}")}</dd>
@@ -737,16 +758,18 @@ fn review_view(ctx: ReviewContext) -> AnyView {
     };
 
     let open_items = Memo::new(move |_| {
-        let fields = answers.with(|answers| GENERAL_QUESTIONNAIRE.visible_fields(answers));
-        markers.with(|markers| {
-            fields
-                .into_iter()
-                .filter_map(|field| {
-                    markers
-                        .get(&field.key)
-                        .map(|marker| (field.label, field.step, marker.clone()))
-                })
-                .collect::<Vec<_>>()
+        answers.with(|answers| {
+            markers.with(|markers| {
+                let open = open_markers(&GENERAL_QUESTIONNAIRE, answers, markers);
+                GENERAL_QUESTIONNAIRE
+                    .visible_fields(answers)
+                    .into_iter()
+                    .filter_map(|field| {
+                        open.get(&field.key)
+                            .map(|marker| (field.label, field.step, marker.clone()))
+                    })
+                    .collect::<Vec<_>>()
+            })
         })
     });
     let fix_items = Memo::new(move |_| {
@@ -831,7 +854,10 @@ fn review_view(ctx: ReviewContext) -> AnyView {
     };
 
     let send = move |_| {
-        if submitting.get_untracked() || !fix_items.with_untracked(Vec::is_empty) {
+        if submitting.get_untracked()
+            || !fix_items.with_untracked(Vec::is_empty)
+            || !guided.pending_markers.with_untracked(BTreeSet::is_empty)
+        {
             return;
         }
         draft.generation.update(|value| *value += 1);
@@ -853,7 +879,7 @@ fn review_view(ctx: ReviewContext) -> AnyView {
     };
 
     view! {
-        <h2 id="intake-step-h" class="sr-only">"Review and send"</h2>
+        <h2 id="intake-step-h" tabindex="-1" class="sr-only">"Review and send"</h2>
         <section class=format!("{CARD} border-2 border-peach-200 px-6 pt-5 pb-[22px]") aria-labelledby="summary-h">
             <div class="-mx-6 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-6 pb-3.5">
                 <h2 id="summary-h" class="font-serif text-[20px] font-semibold text-slate-200">"Intake summary"</h2>
@@ -885,7 +911,11 @@ fn review_view(ctx: ReviewContext) -> AnyView {
             <button
                 type="button"
                 class=BTN_PRIMARY
-                prop:disabled=move || submitting.get() || !fix_items.with(Vec::is_empty)
+                prop:disabled=move || {
+                    submitting.get()
+                        || !fix_items.with(Vec::is_empty)
+                        || !guided.pending_markers.with(BTreeSet::is_empty)
+                }
                 on:click=send
             >
                 {move || if submitting.get() { "Sending\u{2026}" } else { "Send summary to triage" }}
@@ -915,6 +945,7 @@ pub fn GuidedIntake(
     let ignore_next_change = RwSignal::new(false);
     let prefill_note = RwSignal::new(String::new());
     let marker_error = RwSignal::new(String::new());
+    let pending_markers = RwSignal::new(BTreeSet::<String>::new());
     let saved_label = RwSignal::new(String::new());
 
     if answers.with_untracked(BTreeMap::is_empty) {
@@ -996,7 +1027,39 @@ pub fn GuidedIntake(
         errors,
         show_errors: Signal::derive(move || checked(step.get())),
         marker_error,
+        pending_markers,
     };
+
+    Effect::new(move |_| {
+        let answered = answers.with(|answers| {
+            markers.with_untracked(|marked| {
+                marked
+                    .keys()
+                    .filter(|key| answers.get(*key).is_some_and(|value| !value.trim().is_empty()))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+        });
+        for key in answered {
+            guided.set_marker(key, None);
+        }
+    });
+
+    Effect::new(move |previous: Option<u8>| {
+        let current = step.get();
+        if previous.is_some_and(|previous| previous != current) {
+            request_animation_frame(|| {
+                use leptos::wasm_bindgen::JsCast;
+                if let Some(heading) = document()
+                    .get_element_by_id("intake-step-h")
+                    .and_then(|element| element.dyn_into::<leptos::web_sys::HtmlElement>().ok())
+                {
+                    let _ = heading.focus();
+                }
+            });
+        }
+        current
+    });
 
     let started_by = intake.with_value(|intake| intake.started_by_name.clone());
     let subline = move || {
@@ -1084,7 +1147,7 @@ pub fn GuidedIntake(
             view! {
                 <div>
                     <p class=KICKER>{format!("Section {n}")}</p>
-                    <h2 id="intake-step-h" class="font-serif text-[24px] font-semibold text-slate-200">
+                    <h2 id="intake-step-h" tabindex="-1" class="font-serif text-[24px] font-semibold text-slate-200 focus:outline-none">
                         {step_title(n)}
                     </h2>
                 </div>

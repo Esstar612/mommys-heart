@@ -1,12 +1,13 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
-use leptos_router::hooks::{use_navigate, use_params_map};
+use leptos_router::hooks::{use_navigate, use_params_map, use_query_map};
+use leptos_router::NavigateOptions;
 
 use crate::components::case_number::CaseNumber;
 use crate::components::case_questionnaires::CaseQuestionnaires;
 use crate::components::guard::require_login;
-use crate::components::guided_intake::{intake_href, GuidedIntake, GuidedIntakeStart};
+use crate::components::guided_intake::{intake_href, minutes_label, GuidedIntake, GuidedIntakeStart};
 use crate::components::layout::Layout;
 use crate::components::loading::Loading;
 use crate::helpers::case_questionnaires::{answers_for, is_complete, GENERAL_QUESTIONNAIRE};
@@ -40,19 +41,51 @@ pub fn CaseIntakePage() -> impl IntoView {
             match cases::load_case(id).await {
                 Ok(Some(case)) => {
                     let found = if can_complete(&case) {
-                        load_case_intake(case.id.clone()).await.ok().flatten()
+                        load_case_intake(case.id.clone()).await
                     } else {
-                        None
+                        Ok(None)
                     };
-                    intake.set(found);
-                    detail.set(Some(case));
-                    error.set(String::new());
+                    match found {
+                        Ok(found) => {
+                            intake.set(found);
+                            detail.set(Some(case));
+                            error.set(String::new());
+                        }
+                        Err(server_error) => {
+                            detail.set(None);
+                            error.set(format!(
+                                "The intake could not be loaded: {}",
+                                err_text(server_error)
+                            ));
+                        }
+                    }
                 }
                 Ok(None) => error.set("Case not found.".to_string()),
                 Err(server_error) => error.set(err_text(server_error)),
             }
             loading.set(false);
         });
+    });
+
+    let query = use_query_map();
+    Effect::new(move |_| {
+        let stale_step = query.with(|query| query.get("step").is_some());
+        let completed = detail.with(|case| {
+            case.as_ref()
+                .is_some_and(|case| intake.with(|found| intake_view(case, found.as_ref())) == IntakeView::Questionnaires)
+        });
+        if stale_step && completed && !loading.get() {
+            let href = format!("/cases/{}/intake", case_id.get_value());
+            navigate.with_value(|navigate| {
+                navigate(
+                    &href,
+                    NavigateOptions {
+                        replace: true,
+                        ..Default::default()
+                    },
+                )
+            });
+        }
     });
 
     require_login(state, move || {
@@ -78,10 +111,9 @@ pub fn CaseIntakePage() -> impl IntoView {
                         }
                         if let Some(case) = detail.get() {
                             let can_complete = can_complete(&case);
-                            let guided = can_complete
-                                && !is_complete(&case.properties, &GENERAL_QUESTIONNAIRE);
-                            match intake.get() {
-                                Some(started) if guided && started.mode == "phone" => {
+                            let found = intake.get();
+                            match (intake_view(&case, found.as_ref()), found.clone()) {
+                                (IntakeView::Guided, Some(started)) => {
                                     return view! {
                                         <GuidedIntake
                                             case_id=case.id
@@ -93,8 +125,7 @@ pub fn CaseIntakePage() -> impl IntoView {
                                     }
                                         .into_any();
                                 }
-                                None if guided
-                                    && answers_for(&case.properties, &GENERAL_QUESTIONNAIRE).is_empty() => {
+                                (IntakeView::Start, _) => {
                                     let case_id = case.id.clone();
                                     return view! {
                                         <GuidedIntakeStart
@@ -112,10 +143,14 @@ pub fn CaseIntakePage() -> impl IntoView {
                                 }
                                 _ => {}
                             }
-                            let found = intake.get().unwrap_or_default();
+                            let found = found.unwrap_or_default();
                             let sent_note = found.sent_to_triage_on.map(|on| {
+                                let taken = found
+                                    .minutes_taken
+                                    .map(|minutes| format!(" \u{00B7} {}", minutes_label(minutes)))
+                                    .unwrap_or_default();
                                 format!(
-                                    "Intake summary sent to triage on {on} by {}.",
+                                    "Intake summary sent to triage on {on} by {}{taken}.",
                                     found.sent_to_triage_by_name
                                 )
                             });
@@ -183,4 +218,26 @@ pub fn CaseIntakePage() -> impl IntoView {
 
 fn can_complete(case: &Case) -> bool {
     case.capabilities.contains(&CaseCapability::AddNotes) && case.status.accepts_changes()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntakeView {
+    Start,
+    Guided,
+    Questionnaires,
+}
+
+fn intake_view(case: &Case, intake: Option<&CaseIntake>) -> IntakeView {
+    if !can_complete(case) || is_complete(&case.properties, &GENERAL_QUESTIONNAIRE) {
+        return IntakeView::Questionnaires;
+    }
+    match intake {
+        Some(found) if found.mode == "phone" && found.sent_to_triage_on.is_none() => {
+            IntakeView::Guided
+        }
+        None if answers_for(&case.properties, &GENERAL_QUESTIONNAIRE).is_empty() => {
+            IntakeView::Start
+        }
+        _ => IntakeView::Questionnaires,
+    }
 }

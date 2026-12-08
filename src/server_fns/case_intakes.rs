@@ -7,11 +7,14 @@ pub struct CaseIntake {
     pub mode: String,
     pub started_by_name: String,
     pub started_on: String,
-    pub minutes_taken: i64,
+    pub minutes_taken: Option<i64>,
     pub markers: BTreeMap<String, String>,
     pub sent_to_triage_on: Option<String>,
     pub sent_to_triage_by_name: String,
 }
+
+#[cfg(feature = "ssr")]
+const MAX_REPORTED_MINUTES: i64 = 4 * 60;
 
 #[cfg(feature = "ssr")]
 impl From<crate::server::db::case_intakes::IntakeRow> for CaseIntake {
@@ -20,12 +23,15 @@ impl From<crate::server::db::case_intakes::IntakeRow> for CaseIntake {
         let local = |at: chrono::DateTime<chrono::Utc>| {
             chrono::Local.from_utc_datetime(&at.naive_utc())
         };
-        let finished = row.sent_to_triage_at.unwrap_or_else(chrono::Utc::now);
+        let minutes_taken = row
+            .sent_to_triage_at
+            .map(|sent| (sent - row.started_at).num_minutes().max(0))
+            .filter(|minutes| *minutes < MAX_REPORTED_MINUTES);
         Self {
             mode: row.mode,
             started_by_name: row.started_by_name,
             started_on: local(row.started_at).format("%b %-d").to_string(),
-            minutes_taken: (finished - row.started_at).num_minutes().max(0),
+            minutes_taken,
             markers: row.markers,
             sent_to_triage_on: row
                 .sent_to_triage_at
