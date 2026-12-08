@@ -15,7 +15,7 @@ use crate::components::design::{
 use crate::components::questionnaire_draft::DraftSaver;
 use crate::helpers::case_questionnaires::{
     american_separator, answers_for, open_markers, supervised_visitation_conflict,
-    validate_answers, SUPPORT_NEEDED_KEY, QuestionnaireBlock, QuestionnaireInput,
+    validate_answers, COURT_CASE_COUNTY, COURT_CASE_STATE, SUPPORT_NEEDED_KEY, QuestionnaireBlock, QuestionnaireInput,
     QuestionnaireQuestion, ANSWER_MARKERS, GENERAL_QUESTIONNAIRE, GUIDED_REVIEW_MINUTES,
     GUIDED_STEPS,
 };
@@ -382,7 +382,7 @@ fn guided_question(
     storage_key: String,
     label: String,
     question: QuestionnaireQuestion,
-    companion: Option<QuestionnaireQuestion>,
+    companions: &'static [QuestionnaireQuestion],
 ) -> AnyView {
     let id = field_id(&storage_key);
     let legend_id = format!("{id}-label");
@@ -409,24 +409,44 @@ fn guided_question(
             placeholder: "Choose one",
         },
     );
-    let companion = companion.map(|companion| {
-        let companion_id = field_id(companion.key);
-        let companion_label = format!("{companion_id}-label");
-        let control = answer_control(
-            companion.key.to_string(),
-            companion,
-            guided.answers,
-            ControlAttrs {
-                labelled_by: Some(companion_label.clone()),
-                error_id: None,
-                invalid: Signal::stored(false),
-                chips: false,
-                placeholder: "Choose one",
-            },
-        );
+    let paired = companions.len() > 1;
+    let companion_views = companions
+        .iter()
+        .map(|companion| {
+            let companion = *companion;
+            let companion_label = format!("{}-label", field_id(companion.key));
+            let control = answer_control(
+                companion.key.to_string(),
+                companion,
+                guided.answers,
+                ControlAttrs {
+                    labelled_by: Some(companion_label.clone()),
+                    error_id: None,
+                    invalid: Signal::stored(false),
+                    chips: false,
+                    placeholder: if paired { "Choose a state" } else { "Choose one" },
+                },
+            );
+            let class = move || {
+                if guided.answers.with(|answers| companion.show_when.holds(answers)) {
+                    "min-w-0"
+                } else {
+                    "hidden"
+                }
+            };
+            view! {
+                <div class=class>
+                    <p id=companion_label class=if paired { LBL } else { HINT }>{companion.label}</p>
+                    <div class="mt-1">{control}</div>
+                </div>
+            }
+        })
+        .collect_view();
+    let companion = (!companions.is_empty()).then(|| {
         view! {
-            <p id=companion_label class=format!("{HINT} mt-2.5")>{companion.label}</p>
-            {control}
+            <div class=if paired { "mt-2.5 grid gap-3 sm:grid-cols-2" } else { "mt-2.5" }>
+                {companion_views}
+            </div>
         }
     });
     let marked = move || guided.markers.with(|marked| marked.get(&key.get_value()).cloned());
@@ -453,7 +473,7 @@ fn guided_question(
                 {question.script.map(|script| view! {
                     <p class="mt-1 rounded-lg bg-info-25 px-2.5 py-1.5 text-[13.5px] text-info-700">
                         <strong>"Say: "</strong>
-                        {format!("\u{201C}{script}\u{201D}")}
+                        {format!("\"{script}\"")}
                     </p>
                 })}
                 {question.help.map(|text| view! { <p class=format!("{HINT} mt-1")>{text}</p> })}
@@ -523,14 +543,14 @@ fn guided_question(
 fn shown_question(
     guided: Guided,
     question: QuestionnaireQuestion,
-    companion: Option<QuestionnaireQuestion>,
+    companions: &'static [QuestionnaireQuestion],
 ) -> AnyView {
     let rendered = guided_question(
         guided,
         question.key.to_string(),
         question.label.to_string(),
         question,
-        companion,
+        companions,
     );
     let class = move || {
         if guided.answers.with(|answers| question.show_when.holds(answers)) {
@@ -542,6 +562,15 @@ fn shown_question(
     view! { <div class=class>{rendered}</div> }.into_any()
 }
 
+fn companions_after(
+    questions: &'static [QuestionnaireQuestion],
+    index: usize,
+) -> &'static [QuestionnaireQuestion] {
+    let rest = &questions[index + 1..];
+    let count = rest.iter().take_while(|question| question.inline).count();
+    &rest[..count]
+}
+
 fn block_view(guided: Guided, block: QuestionnaireBlock) -> AnyView {
     let questions = block.questions;
     let mut rendered = Vec::new();
@@ -549,8 +578,7 @@ fn block_view(guided: Guided, block: QuestionnaireBlock) -> AnyView {
     while index < questions.len() {
         let Some(reason) = questions[index].added_because else {
             if !questions[index].inline {
-                let companion = questions.get(index + 1).copied().filter(|next| next.inline);
-                rendered.push(shown_question(guided, questions[index], companion));
+                rendered.push(shown_question(guided, questions[index], companions_after(questions, index)));
             }
             index += 1;
             continue;
@@ -577,7 +605,12 @@ fn block_view(guided: Guided, block: QuestionnaireBlock) -> AnyView {
                         {icon(Icon::ArrowRight, "h-4 w-4 flex-none")}
                         {reason}
                     </p>
-                    {group.iter().map(|question| shown_question(guided, *question, None)).collect_view()}
+                    {group
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, question)| !question.inline)
+                        .map(|(at, question)| shown_question(guided, *question, companions_after(group, at)))
+                        .collect_view()}
                 </div>
             }
             .into_any(),
@@ -608,7 +641,7 @@ fn block_view(guided: Guided, block: QuestionnaireBlock) -> AnyView {
                                     repeat.field_key(index, &field),
                                     repeat.field_label(index, &field),
                                     field,
-                                    None,
+                                    &[],
                                 );
                                 let class = move || {
                                     if guided.answers.with(|answers| field.show_when.holds(answers)) {
@@ -709,16 +742,18 @@ fn court_case_filed_in(
     Some(match answer("Court case filed") {
         "Yes" => match answer("Court case filed where the client lives") {
             "Yes" => lives_in(answers, markers),
-            "No" => or_not_answered(answer_or_marker(
-                answers,
-                markers,
-                "Court case state and county",
-            )),
-            _ => or_not_answered(answer_or_marker(
-                answers,
-                markers,
-                "Court case filed where the client lives",
-            )),
+            _ => {
+                let place = [answer(COURT_CASE_COUNTY), answer(COURT_CASE_STATE)]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if place.is_empty() {
+                    or_not_answered(answer_or_marker(answers, markers, "Court case state and county"))
+                } else {
+                    place
+                }
+            }
         },
         "No" => "No court case filed".to_string(),
         "Not sure" => "Not sure if a court case was filed".to_string(),

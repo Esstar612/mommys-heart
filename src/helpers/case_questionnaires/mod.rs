@@ -19,7 +19,7 @@ mod general;
 mod specialized;
 
 pub use general::{
-    GENERAL_QUESTIONNAIRE, GUIDED_REVIEW_MINUTES, GUIDED_STEPS, NOT_SURE_YET, REFERRAL_SOURCE_KEY,
+    COURT_CASE_COUNTY, COURT_CASE_STATE, GENERAL_QUESTIONNAIRE, GUIDED_REVIEW_MINUTES, GUIDED_STEPS, NOT_SURE_YET, REFERRAL_SOURCE_KEY,
     SUPERVISED_VISITATION, SUPPORT_NEEDED_KEY,
 };
 pub use specialized::{
@@ -43,6 +43,7 @@ pub enum QuestionnaireInput {
     SelectOther(&'static [&'static str]),
     /// Any number of choices, stored comma-separated.
     MultiSelect(&'static [&'static str]),
+    Checkbox(&'static str),
     Text,
     TextArea,
     Date,
@@ -666,6 +667,9 @@ fn answer_error(question: &QuestionnaireQuestion, answer: &str) -> Option<String
             .map(str::trim)
             .find(|part| !part.is_empty() && !options.contains(part))
             .map(|part| format!("\"{part}\" is not a valid choice for \"{}\".", question.label)),
+        QuestionnaireInput::Checkbox(_) if answer != "Yes" && answer != "No" => {
+            Some(format!("Choose a valid answer for \"{}\".", question.label))
+        }
         QuestionnaireInput::Number if answer.parse::<i64>().is_err() => {
             Some(format!("\"{}\" needs a whole number.", question.label))
         }

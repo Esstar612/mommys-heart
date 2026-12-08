@@ -1146,6 +1146,21 @@ pub(crate) fn answer_control(
             />
         }
         .into_any(),
+        QuestionnaireInput::Checkbox(text) => view! {
+            <label class="flex items-center gap-2 text-sm">
+                <input
+                    type="checkbox"
+                    class="h-[18px] w-[18px] accent-primary-600"
+                    aria-describedby=aria_described
+                    prop:checked=move || answer() == "Yes"
+                    on:change=move |event| {
+                        set_answer(if event_target_checked(&event) { "Yes" } else { "No" }.to_string())
+                    }
+                />
+                {text}
+            </label>
+        }
+        .into_any(),
         QuestionnaireInput::Text => text_input("text"),
         QuestionnaireInput::Date => text_input("date"),
         QuestionnaireInput::Email => text_input("email"),
