@@ -11,7 +11,7 @@ use super::{
 };
 use crate::components::design::{icon, Icon, Tone, BTN, ERRMSG, FIELD, HINT, INPUT, LBL, LINK};
 use crate::server_fns::ai_case::{
-    review_summary, AiRunStatus, AiStatement, CaseAiOverview, SummaryContent, SummaryEditInput,
+    review_summary, AiRunStatus, AiStatement, CaseAiOverview, SummaryEditInput,
     SummaryReviewStatus, SummarySection, SummaryView, AI_NOT_CONFIGURED,
 };
 use crate::server_fns::err_text;
@@ -41,21 +41,79 @@ fn section_box(section: SummarySection) -> &'static str {
     }
 }
 
-pub fn section_body(case_id: &str, section: SummarySection, content: &SummaryContent, sources: &[crate::server_fns::ai_case::SourceRecordView]) -> AnyView {
-    let statements = content.section(section);
+type ShownStatement = (AiStatement, Option<String>);
+
+fn reviewed_statements(summary: &SummaryView, section: SummarySection) -> Vec<ShownStatement> {
+    let mut shown: Vec<ShownStatement> = summary
+        .content
+        .as_ref()
+        .map(|c| c.section(section).iter().cloned().map(|s| (s, None)).collect())
+        .unwrap_or_default();
+    for edit in summary.edits.iter().filter(|e| e.section == section) {
+        let lines = |text: &str| -> Vec<String> {
+            text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+        };
+        let removed = lines(&edit.removed);
+        let mut added = lines(&edit.added).into_iter();
+        let editor = Some(edit.edited_by_name.clone());
+        let mut next = Vec::new();
+        for (statement, by) in shown {
+            if by.is_none() && removed.iter().any(|r| r == statement.text.trim()) {
+                if let Some(text) = added.next() {
+                    next.push((AiStatement { text, ..statement }, editor.clone()));
+                }
+            } else {
+                next.push((statement, by));
+            }
+        }
+        next.extend(added.map(|text| {
+            (AiStatement { date: String::new(), text, sources: Vec::new() }, editor.clone())
+        }));
+        shown = next;
+    }
+    shown
+}
+
+fn edited_marker(history: &str, by: Option<&str>) -> Option<AnyView> {
+    let label = format!("Edited by {}", by?);
+    let href = history.to_string();
+    Some(
+        view! {
+            " "
+            <A
+                href=href
+                attr:class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-info-200 bg-white px-2 align-baseline text-[12.5px] font-semibold leading-[20px] text-info-700 no-underline hover:bg-info-25"
+            >
+                {icon(Icon::Pencil, "h-3 w-3 flex-none")}
+                {label}
+                <span class="sr-only">". See the original wording in summary history."</span>
+            </A>
+        }
+        .into_any(),
+    )
+}
+
+fn section_body(
+    case_id: &str,
+    section: SummarySection,
+    statements: &[ShownStatement],
+    sources: &[crate::server_fns::ai_case::SourceRecordView],
+) -> AnyView {
     if statements.is_empty() {
         return view! { <p class="text-slate-500">"Nothing recorded."</p> }.into_any();
     }
+    let history = summary_history_href(case_id);
     if section == SummarySection::RecentDevelopments {
         return view! {
             <ul class="flex flex-col gap-1">
                 {statements
                     .iter()
-                    .map(|s| view! {
+                    .map(|(s, by)| view! {
                         <li>
                             {(!s.date.is_empty()).then(|| view! { <strong>{month_day(&s.date)}</strong>" \u{b7} " })}
                             {s.text.clone()}
                             {source_chips(case_id, &s.sources, sources)}
+                            {edited_marker(&history, by.as_deref())}
                         </li>
                     })
                     .collect_view()}
@@ -68,10 +126,11 @@ pub fn section_body(case_id: &str, section: SummarySection, content: &SummaryCon
             {statements
                 .iter()
                 .enumerate()
-                .map(|(i, s)| view! {
+                .map(|(i, (s, by))| view! {
                     {(i > 0).then_some(" ")}
                     {s.text.clone()}
                     {source_chips(case_id, &s.sources, sources)}
+                    {edited_marker(&history, by.as_deref())}
                 })
                 .collect_view()}
         </p>
@@ -80,11 +139,11 @@ pub fn section_body(case_id: &str, section: SummarySection, content: &SummaryCon
 }
 
 fn section_view(case_id: &str, section: SummarySection, summary: &SummaryView) -> AnyView {
-    let content = summary.content.clone().unwrap_or_default();
+    let statements = reviewed_statements(summary, section);
     view! {
         <div class=section_box(section)>
             <h3 class="mb-1 font-sans text-[15px] font-bold text-slate-200">{section.label()}</h3>
-            <div class="text-[15px] leading-relaxed">{section_body(case_id, section, &content, &summary.sources)}</div>
+            <div class="text-[15px] leading-relaxed">{section_body(case_id, section, &statements, &summary.sources)}</div>
         </div>
     }
     .into_any()
@@ -97,14 +156,13 @@ pub fn summary_text(summary: &SummaryView) -> String {
         when_long(&summary.finished_at),
         summary_badge(summary)
     );
-    let content = summary.content.clone().unwrap_or_default();
     for section in UP_FRONT.iter().chain(EXPANDED.iter()) {
         out.push_str(&format!("\n{}\n", section.label()));
-        let statements = content.section(*section);
+        let statements = reviewed_statements(summary, *section);
         if statements.is_empty() {
             out.push_str("- Nothing recorded.\n");
         }
-        for s in statements {
+        for (s, by) in &statements {
             let date = if s.date.is_empty() {
                 String::new()
             } else {
@@ -120,7 +178,8 @@ pub fn summary_text(summary: &SummaryView) -> String {
             } else {
                 format!(" ({})", refs.join("; "))
             };
-            out.push_str(&format!("- {date}{}{cited}\n", s.text));
+            let edited = by.as_ref().map(|name| format!(" [Edited by {name}]")).unwrap_or_default();
+            out.push_str(&format!("- {date}{}{cited}{edited}\n", s.text));
         }
     }
     out.push_str(&format!("\n{UNVERIFIED_NOTE}\n"));
@@ -424,7 +483,7 @@ fn summary_card(
                 "No edits were made during review.".to_string()
             } else {
                 format!(
-                    "The reviewer changed {} before marking the whole summary reviewed.",
+                    "The reviewer changed {} before marking the whole summary reviewed. Their wording is shown and marked.",
                     super::plural(edits as i64, "statement", "statements")
                 )
             };
@@ -432,7 +491,7 @@ fn summary_card(
             view! {
                 <p class="text-[13.5px] text-slate-400">
                     {detail}
-                    {(edits > 0).then(|| view! { " " <A href=history attr:class=LINK>"See edits in summary history"</A> })}
+                    {(edits > 0).then(|| view! { " " <A href=history attr:class=LINK>"See the original wording in summary history"</A> })}
                 </p>
             }
         });
