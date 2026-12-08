@@ -1098,6 +1098,16 @@ pub(crate) fn answer_control(
                         }
                     })
                     .collect_view()}
+                <Show when=move || !answer().is_empty()>
+                    <button
+                        type="button"
+                        class="min-h-10 px-1.5 text-[13.5px] font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-800"
+                        aria-label=format!("Clear the answer to {}", question.label)
+                        on:click=move |_| set_answer(String::new())
+                    >
+                        "Clear"
+                    </button>
+                </Show>
             </div>
         }
         .into_any(),
