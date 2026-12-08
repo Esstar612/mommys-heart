@@ -31,6 +31,8 @@ pub enum Action {
     Register,
     /// Asking for a fresh copy of the sign-up verification code.
     ResendCode,
+    AiCaseGeneration,
+    AiUserGeneration,
 }
 
 impl Action {
@@ -41,6 +43,8 @@ impl Action {
             Action::PasswordReset => "password_reset",
             Action::Register => "register",
             Action::ResendCode => "resend_code",
+            Action::AiCaseGeneration => "ai_case_generation",
+            Action::AiUserGeneration => "ai_user_generation",
         }
     }
 }
@@ -114,5 +118,36 @@ pub async fn clear(action: Action, identifier: &str) -> Result<(), sqlx::Error> 
         .bind(key(identifier))
         .execute(pool())
         .await?;
+    Ok(())
+}
+
+pub async fn used_in_last_day(action: Action, identifier: &str) -> Result<i32, sqlx::Error> {
+    let used: Option<i32> = sqlx::query_scalar(
+        "SELECT fail_count FROM auth_throttle
+         WHERE scope = $1 AND identifier = $2 AND locked_until > now()",
+    )
+    .bind(action.scope())
+    .bind(key(identifier))
+    .fetch_optional(pool())
+    .await?;
+    Ok(used.unwrap_or(0))
+}
+
+pub async fn count_use(action: Action, identifier: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO auth_throttle (scope, identifier, fail_count, last_failed_at, locked_until)
+         VALUES ($1, $2, 1, now(), now() + interval '1 day')
+         ON CONFLICT (scope, identifier) DO UPDATE SET
+             fail_count = CASE WHEN auth_throttle.locked_until > now()
+                               THEN auth_throttle.fail_count + 1 ELSE 1 END,
+             locked_until = CASE WHEN auth_throttle.locked_until > now()
+                                 THEN auth_throttle.locked_until
+                                 ELSE now() + interval '1 day' END,
+             last_failed_at = now()",
+    )
+    .bind(action.scope())
+    .bind(key(identifier))
+    .execute(pool())
+    .await?;
     Ok(())
 }
