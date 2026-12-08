@@ -470,6 +470,21 @@ pub fn is_generating(ov: &CaseAiOverview) -> bool {
     running(ov.summary.as_ref().map(|s| s.status)) || running(ov.plan.as_ref().map(|p| p.status))
 }
 
+pub fn nothing_new(ov: &CaseAiOverview) -> bool {
+    let failed = |status: Option<AiRunStatus>| status == Some(AiRunStatus::Failed);
+    ov.newer_info.count == 0
+        && !failed(ov.summary.as_ref().map(|s| s.status))
+        && !failed(ov.plan.as_ref().map(|p| p.status))
+}
+
+pub fn refresh_label(ov: &CaseAiOverview) -> String {
+    if nothing_new(ov) {
+        "Refresh (nothing new)".to_string()
+    } else {
+        "Refresh".to_string()
+    }
+}
+
 pub fn summary_badge(summary: &SummaryView) -> String {
     use crate::server_fns::ai_case::SummaryReviewStatus as R;
     match summary.review_status {

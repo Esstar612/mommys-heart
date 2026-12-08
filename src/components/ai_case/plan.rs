@@ -375,8 +375,8 @@ fn plan_card(
                 run: Callback::new(move |_| navigate(&history, Default::default())),
             },
             MenuItem {
-                label: "Refresh".to_string(),
-                disabled: !can_start || generating,
+                label: super::refresh_label(&ov),
+                disabled: !can_start || generating || super::nothing_new(&ov),
                 run: Callback::new(move |_| ai.start(true)),
             },
         ];

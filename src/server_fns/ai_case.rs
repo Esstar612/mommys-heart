@@ -80,6 +80,7 @@ coded_enum!(EligibilityStatus {
 });
 
 pub const AI_NOT_CONFIGURED: &str = "AI isn't configured on this server.";
+pub const NOTHING_NEW: &str = "Nothing new since the last summary.";
 pub const LEGAL_MEMO_RESTRICTED: &str =
     "This version draws on legal memos you don't have access to.";
 pub const PRIVACY_NOTE: &str = "The AI service receives, as written: case note and legacy note text with addenda, the client's signup message and stated priorities, approved legal memo facts and analysis, task titles and outcome notes, staff names, professional contacts' names and organizations, and staff's reasons for earlier decisions. It also receives intake answers picked from lists, dates, the court and the case status. It does not receive the client's or family members' names, birth dates, addresses, phone numbers or emails, the case name, or docket numbers.";
@@ -445,8 +446,19 @@ pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnErro
 #[server(prefix = "/api")]
 pub async fn start_ai_generation(case_id: String, refresh: bool) -> Result<(), ServerFnError> {
     use crate::server::ai_case::{start_generation, Starter};
+    use crate::server::db::ai_case;
 
     let user = authorize_edit(&case_id).await?;
+    if let Some(since) = ai_case::newer_info_since(&case_id).await.map_err(db_error)? {
+        let (summary, plan) = ai_case::latest_runs(&case_id).await.map_err(db_error)?;
+        let failed = [&summary, &plan]
+            .iter()
+            .any(|run| run.as_ref().is_some_and(|r| r.status == AiRunStatus::Failed));
+        let newer = ai_case::newer_info(&case_id, since).await.map_err(db_error)?;
+        if !failed && newer.count == 0 {
+            return Err(ServerFnError::new(NOTHING_NEW));
+        }
+    }
     let actor = user.full_name();
     start_generation(
         &case_id,
