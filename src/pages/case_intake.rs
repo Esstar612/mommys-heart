@@ -104,7 +104,7 @@ pub fn CaseIntakePage() -> impl IntoView {
                             return view! {
                                 <div class=PAGE_WIDTH>
                                     <h1 class=PAGE_TITLE>"Case intake"</h1>
-                                    <div class="mx-auto max-w-6xl rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
+                                    <div class="mx-auto max-w-4xl rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
                                         "Volunteer access is required to view case intake questionnaires."
                                     </div>
                                 </div>
@@ -113,8 +113,11 @@ pub fn CaseIntakePage() -> impl IntoView {
                         }
                         if loading.get() {
                             return view! {
-                                <div class="mx-auto max-w-6xl rounded-card border border-slate-800 bg-slate-900 shadow-card p-4">
-                                    <Loading label="Loading intake\u{2026}" />
+                                <div class=PAGE_WIDTH>
+                                    <h1 class=PAGE_TITLE>"Case intake"</h1>
+                                    <div class="mx-auto max-w-4xl rounded-card border border-slate-800 bg-slate-900 shadow-card p-4">
+                                        <Loading label="Loading intake\u{2026}" />
+                                    </div>
                                 </div>
                             }
                                 .into_any();
@@ -242,7 +245,7 @@ pub fn CaseIntakePage() -> impl IntoView {
                         view! {
                             <div class=PAGE_WIDTH>
                                 <h1 class=PAGE_TITLE>"Case intake"</h1>
-                                <div class="mx-auto max-w-6xl rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
+                                <div class="mx-auto max-w-4xl rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
                                     {move || {
                                         if error.get().is_empty() {
                                             "Case intake is unavailable.".to_string()
