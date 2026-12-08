@@ -6,6 +6,8 @@ use leptos_router::NavigateOptions;
 
 use crate::components::case_number::CaseNumber;
 use crate::components::case_questionnaires::CaseQuestionnaires;
+use crate::components::case_tabs::CaseTab;
+use crate::components::design::{icon, Icon, BTN};
 use crate::components::guard::require_login;
 use crate::components::guided_intake::{intake_href, minutes_label, GuidedIntake, GuidedIntakeStart};
 use crate::components::layout::Layout;
@@ -144,15 +146,33 @@ pub fn CaseIntakePage() -> impl IntoView {
                                 _ => {}
                             }
                             let found = found.unwrap_or_default();
+                            let case_href = CaseTab::Overview.href(&case.id);
                             let sent_note = found.sent_to_triage_on.map(|on| {
                                 let taken = found
                                     .minutes_taken
                                     .map(|minutes| format!(" \u{00B7} {}", minutes_label(minutes)))
                                     .unwrap_or_default();
-                                format!(
-                                    "Intake summary sent to triage on {on} by {}{taken}.",
+                                let detail = format!(
+                                    "Sent {on} by {}{taken}. An operations admin reviews it next.",
                                     found.sent_to_triage_by_name
-                                )
+                                );
+                                view! {
+                                    <section
+                                        role="status"
+                                        class="flex flex-wrap items-center justify-between gap-3 rounded-card border border-ok-200 bg-ok-25 px-5 py-4 shadow-card"
+                                    >
+                                        <div class="flex items-start gap-3">
+                                            {icon(Icon::Check, "mt-1 h-5 w-5 flex-none text-ok-700")}
+                                            <div>
+                                                <h2 class="font-serif text-[19px] font-semibold text-ok-800">
+                                                    "Intake summary sent to triage"
+                                                </h2>
+                                                <p class="mt-0.5 text-[14px] text-slate-400">{detail}</p>
+                                            </div>
+                                        </div>
+                                        <a class=BTN href=case_href>"Back to the case"</a>
+                                    </section>
+                                }
                             });
                             let markers = found.markers;
                             return view! {
@@ -163,6 +183,7 @@ pub fn CaseIntakePage() -> impl IntoView {
                                 >
                                     "\u{2190} Back to cases"
                                 </A>
+                                {sent_note}
                                 <header class="rounded-card border border-slate-800 bg-slate-900 shadow-card p-5">
                                     <div class="flex flex-wrap items-center justify-between gap-3">
                                         <div>
@@ -176,9 +197,6 @@ pub fn CaseIntakePage() -> impl IntoView {
                                             <p class="mt-1 text-sm text-slate-400">
                                                 "Complete active questionnaires and review prior intake answers."
                                             </p>
-                                            {sent_note.map(|note| view! {
-                                                <p class="mt-2 text-sm font-semibold text-ok-700" role="status">{note}</p>
-                                            })}
                                         </div>
                                         <span class="rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-300 ring-1 ring-amber-500/30">
                                             "Volunteers and admins only"

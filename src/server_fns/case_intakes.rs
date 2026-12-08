@@ -35,7 +35,7 @@ impl From<crate::server::db::case_intakes::IntakeRow> for CaseIntake {
             markers: row.markers,
             sent_to_triage_on: row
                 .sent_to_triage_at
-                .map(|at| local(at).format("%b %-d, %Y").to_string()),
+                .map(|at| local(at).format("%b %-d, %Y at %-I:%M %p").to_string()),
             sent_to_triage_by_name: row.sent_to_triage_by_name,
         }
     }
