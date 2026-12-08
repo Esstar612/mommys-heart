@@ -13,12 +13,13 @@ use crate::server::config::AzureConfig;
 use crate::server::db::ai_case::{
     self, Completion, GenerationIds, NewAiAction, NewGeneration, PriorDecided,
 };
+use crate::server::db::throttle::{self, Action};
 use crate::server::notifications::{notify_case, Audience};
 use crate::server::rag::azure::{chat_json_reply, ChatError, ChatReply, ChatTurn};
 use crate::server_fns::ai_case::{
     ActionArea, ActionDecision, ActionPriority, AiStatement, AiTrigger, EligibilityCriterion,
     EligibilityStatus, FactKind, PlanView, SummaryContent, SummarySection, TeamAssignment, WhyFact,
-    AI_NOT_CONFIGURED, ELIGIBILITY_ESTABLISHED, POTENTIALLY_ELIGIBLE,
+    AI_NOT_CONFIGURED, CASE_DAILY_LIMIT, ELIGIBILITY_ESTABLISHED, POTENTIALLY_ELIGIBLE,
 };
 use crate::server_fns::settings::NotificationKind;
 
@@ -28,6 +29,7 @@ const STALE_AFTER_MINUTES: i32 = 15;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const AUTO_REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const AUTO_RETRY_AFTER_HOURS: i32 = 24;
+const AUTO_FRESH_FOR_HOURS: i32 = 6;
 const AUTO_ACTOR: &str = "Automatic update";
 const NOTIFY_ACTOR: &str = "The AI assistant";
 const PLAN_CHANGED_DETAIL: &str =
@@ -102,7 +104,10 @@ pub fn start_auto_refresh_sweep() {
 }
 
 async fn auto_refresh_once() -> Result<(), sqlx::Error> {
-    for case_id in ai_case::auto_refresh_candidates(AUTO_RETRY_AFTER_HOURS).await? {
+    for case_id in ai_case::auto_refresh_candidates(AUTO_RETRY_AFTER_HOURS, AUTO_FRESH_FOR_HOURS).await? {
+        if throttle::used_in_last_day(Action::AiCaseGeneration, &case_id).await? >= CASE_DAILY_LIMIT {
+            continue;
+        }
         let Some(since) = ai_case::newer_info_since(&case_id).await? else {
             continue;
         };
@@ -124,8 +129,13 @@ async fn auto_refresh_once() -> Result<(), sqlx::Error> {
             },
         )
         .await;
-        if let Err(message) = started {
-            tracing::info!("AI auto-refresh for {case_id} not started: {message}");
+        match started {
+            Ok(()) => {
+                if let Err(e) = throttle::count_use(Action::AiCaseGeneration, &case_id).await {
+                    tracing::warn!("counting an automatic AI refresh for {case_id} failed: {e}");
+                }
+            }
+            Err(message) => tracing::info!("AI auto-refresh for {case_id} not started: {message}"),
         }
     }
     Ok(())
