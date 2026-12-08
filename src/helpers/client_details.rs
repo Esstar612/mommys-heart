@@ -163,7 +163,7 @@ impl ClientAgreementDetails {
     /// Always run before [`Self::validate`] and before storing.
     pub fn normalized(&self) -> Self {
         Self {
-            legal_name: self.legal_name.trim().to_string(),
+            legal_name: collapse_whitespace(&self.legal_name),
             signature_name: self.signature_name.trim().to_string(),
             email: self.email.trim().to_lowercase(),
             date_of_birth: self.date_of_birth.trim().to_string(),
@@ -337,11 +337,9 @@ impl ClientAgreementDetails {
     }
 
     pub fn account_names(&self) -> (String, String) {
-        let name = self.legal_name.trim();
-        match name.rsplit_once(char::is_whitespace) {
-            Some((first, last)) => (first.trim().to_string(), last.trim().to_string()),
-            None => (name.to_string(), String::new()),
-        }
+        let mut words: Vec<&str> = self.legal_name.split_whitespace().collect();
+        let last = words.pop().unwrap_or_default().to_string();
+        (words.join(" "), last)
     }
 
     pub fn referral_source(&self) -> String {
@@ -371,6 +369,10 @@ fn is_email(value: &str) -> bool {
 
 /// A phone number as `(000) 000-0000`, or the trimmed input when it is not ten
 /// digits, so validation can quote back what was typed.
+fn collapse_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn normalize_phone(value: &str) -> String {
     format_phone(value).unwrap_or_else(|| value.trim().to_string())
 }
