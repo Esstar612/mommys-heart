@@ -1309,16 +1309,21 @@ async fn authorized_note_case(
 
 #[cfg(feature = "ssr")]
 fn client_local_now(client_now: &str, utc_offset_minutes: i32) -> Result<String, ServerFnError> {
-    const MAX_OFFSET_MINUTES: i32 = 14 * 60;
-    let offset = utc_offset_minutes.clamp(-MAX_OFFSET_MINUTES, MAX_OFFSET_MINUTES);
-    let expected = chrono::Utc::now() + chrono::Duration::minutes(i64::from(offset));
+    const MAX_DRIFT_MINUTES: i64 = 14 * 60;
+    const ROUNDING_SLACK_MINUTES: i64 = 1;
+    let wrong_clock = || {
+        ServerFnError::new(
+            "Your device's date looks wrong. Check the clock on this device and try again.",
+        )
+    };
+    if i64::from(utc_offset_minutes).abs() > MAX_DRIFT_MINUTES {
+        return Err(wrong_clock());
+    }
     let parsed = chrono::NaiveDateTime::parse_from_str(client_now.trim(), "%Y-%m-%d %H:%M")
         .map_err(|_| ServerFnError::new("Your device sent an unreadable date. Reload the page and try again."))?;
-    let drift = (parsed.date() - expected.date_naive()).num_days().abs();
-    if drift > 1 {
-        return Err(ServerFnError::new(
-            "Your device's date looks wrong. Check the clock on this device and try again.",
-        ));
+    let drift = (parsed - chrono::Utc::now().naive_utc()).num_minutes().abs();
+    if drift > MAX_DRIFT_MINUTES + ROUNDING_SLACK_MINUTES {
+        return Err(wrong_clock());
     }
     Ok(parsed.format("%Y-%m-%d %H:%M").to_string())
 }
