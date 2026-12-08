@@ -457,12 +457,12 @@ pub fn notify_case_signup(client_name: String, client_email: String, case_name: 
     });
 }
 
-pub fn notify_intake_ready_for_triage(case_id: String) {
+pub fn notify_intake_ready_for_triage(case_id: String, actor_id: String) {
     let Some(cfg) = configured_email() else {
         return;
     };
     tokio::spawn(async move {
-        let mut recipients = match settings::recipients_for_operations_admins().await {
+        let mut recipients = match settings::recipients_for_intake_triage(&case_id, &actor_id).await {
             Ok(recipients) => recipients,
             Err(error) => {
                 tracing::warn!("intake triage recipient lookup failed for {case_id}: {error}");
