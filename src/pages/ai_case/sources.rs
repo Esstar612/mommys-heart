@@ -3,11 +3,19 @@ use leptos_router::components::A;
 
 use super::{card, case_param, load_into, load_state, AiPageShell};
 use crate::components::ai_case::{month_day, pill, plural, restricted_notice, when_long};
-use crate::components::design::{icon, Icon, Tone, LINK};
+use crate::components::design::{icon, Icon, Tone};
 use crate::server_fns::ai_case::{ai_sources, AiSourceList, SourceKind, SourceUsage};
 
 const REC: &str = "flex flex-wrap justify-between gap-x-4 gap-y-1 border-t border-sand-300 py-2.5 first:border-t-0";
-const META: &str = "flex flex-wrap items-center gap-2 text-[13.5px] text-slate-500";
+const META: &str = "flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13.5px] text-slate-500";
+const OPEN_LINK: &str = "font-semibold text-primary-300 underline underline-offset-[3px] hover:text-primary-800";
+const GROUPS: [(&str, &[SourceKind]); 5] = [
+    ("Case notes", &[SourceKind::Note, SourceKind::LegacyNote]),
+    ("People on this case", &[SourceKind::People]),
+    ("Case records", &[SourceKind::CaseInfo, SourceKind::StatusHistory, SourceKind::Task]),
+    ("Intake answers", &[SourceKind::Intake]),
+    ("Legal memos", &[SourceKind::LegalMemo]),
+];
 
 fn open_href(case_id: &str, usage: &SourceUsage) -> Option<String> {
     let id = &usage.record.record_id;
@@ -41,9 +49,10 @@ fn record_row(case_id: &str, usage: SourceUsage) -> AnyView {
             <span>{label.clone()}</span>
             <span class=META>
                 {used_by.map(|u| pill(u, Tone::Sand, None))}
-                {(!version.is_empty()).then(|| view! { <span>{version}</span> })}
+                {(!version.is_empty()).then(|| view! { <span>{version.clone()}</span> })}
                 {href.map(|href| view! {
-                    <A href=href attr:class=LINK attr:aria-label=format!("Open {label}")>"Open"</A>
+                    {(!version.is_empty()).then_some(view! { <span aria-hidden="true">"\u{b7}"</span> })}
+                    <A href=href attr:class=OPEN_LINK attr:aria-label=format!("Open {label}")>"Open"</A>
                 })}
             </span>
         </li>
@@ -61,35 +70,43 @@ fn sources_view(case_id: &str, list: AiSourceList) -> AnyView {
         .iter()
         .all(|g| g.records.iter().all(|r| r.in_summary && r.in_plan));
     let folder_count = list.folders_not_connected.len();
-    let groups = list
-        .groups
-        .into_iter()
-        .map(|group| {
-            let count = group.records.len();
-            let rows = group
-                .records
-                .into_iter()
-                .map(|r| record_row(case_id, r))
-                .collect_view();
-            view! {
+    let groups = GROUPS
+        .iter()
+        .filter_map(|(title, kinds)| {
+            let records: Vec<SourceUsage> = kinds
+                .iter()
+                .flat_map(|kind| {
+                    list.groups
+                        .iter()
+                        .filter(move |g| g.kind == *kind)
+                        .flat_map(|g| g.records.iter().cloned())
+                })
+                .collect();
+            if records.is_empty() {
+                return None;
+            }
+            let count = records.len();
+            let rows = records.into_iter().map(|r| record_row(case_id, r)).collect_view();
+            Some(view! {
                 <div class="mt-4">
                     <h3 class="flex items-center gap-2 font-sans text-[15px] font-bold">
-                        {group.kind.label()}
+                        {*title}
                         {pill(count.to_string(), Tone::Sand, None)}
                     </h3>
                     <ul class="mt-1">{rows}</ul>
                 </div>
-            }
+            })
         })
         .collect_view();
-    let folders = list
-        .folders_not_connected
+    let mut folder_names = list.folders_not_connected.clone();
+    folder_names.sort_by_key(|f| f.to_lowercase());
+    let folders = folder_names
         .into_iter()
         .map(|f| {
             view! {
                 <li class=REC>
                     <span>{format!("{f} folder")}</span>
-                    <span class=META>"Not connected"</span>
+                    {pill("Not connected", Tone::Sand, None)}
                 </li>
             }
         })
@@ -109,7 +126,7 @@ fn sources_view(case_id: &str, list: AiSourceList) -> AnyView {
             class="flex items-start gap-3.5 rounded-card border border-caution-300 bg-caution-50 px-5 py-[18px]"
         >
             <span aria-hidden="true" class="inline-flex h-[42px] w-[42px] flex-none items-center justify-center rounded-xl bg-primary-100 text-primary-600">
-                {icon(Icon::Document, "h-5 w-5")}
+                {icon(Icon::FolderOff, "h-5 w-5")}
             </span>
             <div>
                 <h2 id="sharepoint-heading" class="font-sans text-[16.5px] font-bold text-caution-800">
@@ -170,10 +187,10 @@ pub fn AiSourcesPage() -> impl IntoView {
         _ => "Exactly which records the current AI sections used.".to_string(),
     });
     let body = StoredValue::new(load_state(data, "Loading sources\u{2026}", move |list| {
-        view! { <div class="flex max-w-[960px] flex-col gap-6">{sources_view(&case_id.get_untracked(), list)}</div> }.into_any()
+        view! { <div class="flex flex-col gap-6">{sources_view(&case_id.get_untracked(), list)}</div> }.into_any()
     }));
     view! {
-        <AiPageShell title="Sources" intro=intro case_id=case_id badge="AI-generated">
+        <AiPageShell title="Sources" intro=intro case_id=case_id badge="AI-generated" narrow=true>
             {move || body.with_value(|b| b())}
         </AiPageShell>
     }
