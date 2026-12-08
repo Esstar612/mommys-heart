@@ -548,7 +548,7 @@ fn contact_record(index: usize, contact: &AiContact) -> InputRecord {
         "Someone".to_string()
     };
     let mut text = format!("{who} is on this case as {role}.");
-    if !contact.organization.is_empty() {
+    if is_professional(contact.role) && !contact.organization.is_empty() {
         text.push_str(&format!(" Organization: {}.", contact.organization));
     }
     if contact.is_primary {

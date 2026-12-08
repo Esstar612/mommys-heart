@@ -82,7 +82,7 @@ coded_enum!(EligibilityStatus {
 pub const AI_NOT_CONFIGURED: &str = "AI isn't configured on this server.";
 pub const LEGAL_MEMO_RESTRICTED: &str =
     "This version draws on legal memos you don't have access to.";
-pub const PRIVACY_NOTE: &str = "Case note text is sent to the AI service as written; identity fields like the client's address, birth date and contact details are not.";
+pub const PRIVACY_NOTE: &str = "The AI service receives, as written: case note and legacy note text with addenda, the client's signup message and stated priorities, approved legal memo facts and analysis, task titles and outcome notes, staff names, professional contacts' names and organizations, and staff's reasons for earlier decisions. It also receives intake answers picked from lists, dates, the court and the case status. It does not receive the client's or family members' names, birth dates, addresses, phone numbers or emails, the case name, or docket numbers.";
 pub const POTENTIALLY_ELIGIBLE: &str = "Potentially eligible, verification required";
 pub const ELIGIBILITY_ESTABLISHED: &str = "Criteria met according to documents on record";
 
