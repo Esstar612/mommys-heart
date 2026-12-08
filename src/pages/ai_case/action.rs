@@ -7,7 +7,7 @@ use super::{added, card, removed, H1, SECTION};
 use crate::components::ai_case::{
     action_href, eligibility_label, has_deadline, month_day, pill, priority_tone,
     plan_history_href, previous_decision_note, quoted, restricted_notice, source_chips, source_label, sources_href,
-    status_pill, with_role, AiBadge, ActionStatus,
+    status_pill, with_role, focus_by_id, date_long, AiBadge, ActionStatus,
     BTN_BLUE, REF_CHIP, UNVERIFIED_NOTE,
 };
 use crate::components::case_tabs::CaseTab;
@@ -27,6 +27,8 @@ use crate::state::{now_stamp, AppState};
 
 const KV_DT: &str = "text-[13px] text-slate-500";
 const KV_DD: &str = "font-semibold";
+const DECISION_STATUS_ID: &str = "decision-status";
+const NEED_CARD: &str = "rounded-card border border-[#efe3cf] bg-[#fdf8ef] px-[18px] pt-5 pb-[22px] shadow-card sm:px-[22px]";
 
 #[derive(Clone)]
 struct TaskRow {
@@ -36,6 +38,7 @@ struct TaskRow {
     task: RwSignal<String>,
     assignee: RwSignal<String>,
     follow_up: RwSignal<String>,
+    error: RwSignal<String>,
 }
 
 fn fact_tone(kind: FactKind) -> Tone {
@@ -76,6 +79,7 @@ pub fn AiActionPage() -> impl IntoView {
     let data = RwSignal::new(None::<Result<ActionDetail, String>>);
     let case_name = super::case_name(Memo::new(move |_| ids.get().0));
     let reload = RwSignal::new(0u32);
+    let focus_decision = RwSignal::new(false);
     let generation = RwSignal::new(0u32);
     Effect::new(move |_| {
         reload.track();
@@ -95,10 +99,17 @@ pub fn AiActionPage() -> impl IntoView {
             });
             if generation.try_get_untracked() == Some(mine) {
                 let _ = data.try_set(Some(result));
+                if focus_decision.try_get_untracked() == Some(true) {
+                    focus_decision.set(false);
+                    request_animation_frame(|| focus_by_id(DECISION_STATUS_ID));
+                }
             }
         });
     });
-    let on_decided = Callback::new(move |_: ()| reload.update(|r| *r += 1));
+    let on_decided = Callback::new(move |_: ()| {
+        focus_decision.set(true);
+        reload.update(|r| *r += 1);
+    });
 
     require_login(state, move || {
         view! {
@@ -156,10 +167,10 @@ fn action_page(detail: ActionDetail, case_name: String, on_decided: Callback<()>
         let prev = detail.prev_action_id.clone().map(|id| action_href(&case_id, &id));
         let next = detail.next_action_id.clone().map(|id| action_href(&case_id, &id));
         view! {
-            <nav aria-label="Other proposed actions" class="flex flex-wrap items-center gap-2">
-                {prev.map(|href| view! { <A href=href attr:class=BTN_SM>{icon(Icon::ArrowLeft, "h-4 w-4")}"Previous action"</A> })}
-                <span class=format!("{MUTED} text-[13.5px]")>{format!("Action {} of {}", detail.position, detail.total)}</span>
-                {next.map(|href| view! { <A href=href attr:class=BTN_SM>"Next action"{icon(Icon::ArrowRight, "h-4 w-4")}</A> })}
+            <nav aria-label="Other proposed actions" class="flex items-center gap-2">
+                {prev.map(|href| view! { <A href=href attr:class=format!("{BTN_SM} hidden sm:inline-flex")>{icon(Icon::ArrowLeft, "h-4 w-4")}"Previous action"</A> })}
+                <span class=format!("{MUTED} whitespace-nowrap text-[13.5px]")>{format!("Action {} of {}", detail.position, detail.total)}</span>
+                {next.map(|href| view! { <A href=href attr:class=format!("{BTN_SM} hidden sm:inline-flex")>"Next action"{icon(Icon::ArrowRight, "h-4 w-4")}</A> })}
             </nav>
         }
         .into_any()
@@ -202,7 +213,7 @@ fn action_page(detail: ActionDetail, case_name: String, on_decided: Callback<()>
     let need = (!a.client_need_quote.is_empty()).then(|| {
         let href = sources_href(&case_id);
         view! {
-            <section class=format!("{SECTION} bg-sand-50") aria-labelledby="need-heading">
+            <section class=NEED_CARD aria-labelledby="need-heading">
                 <p id="need-heading" class="text-[12.5px] font-bold uppercase tracking-[.08em] text-slate-500">"The client's need"</p>
                 <blockquote class="mt-2.5 border-l-4 border-primary-600 pl-[18px] font-serif text-[20px] font-medium italic leading-snug sm:text-[24px]">
                     {quoted(&a.client_need_quote)}
@@ -310,6 +321,7 @@ fn action_page(detail: ActionDetail, case_name: String, on_decided: Callback<()>
             task: RwSignal::new(t.task.clone()),
             assignee: RwSignal::new(String::new()),
             follow_up: RwSignal::new(String::new()),
+            error: RwSignal::new(String::new()),
         })
         .collect();
     let team = (!a.team_assignments.is_empty()).then(|| {
@@ -340,13 +352,21 @@ fn action_page(detail: ActionDetail, case_name: String, on_decided: Callback<()>
                             <div class="grid gap-3 rounded-xl bg-sand-50 px-3.5 py-3 sm:grid-cols-2">
                                 <div class="flex min-w-0 flex-col gap-1.5">
                                     <label for=format!("assignee-{i}") class=LBL>"Assign to"</label>
-                                    <select id=format!("assignee-{i}") class=INPUT bind:value=row.assignee>
+                                    <select
+                                        id=format!("assignee-{i}")
+                                        class=INPUT
+                                        bind:value=row.assignee
+                                        aria-invalid=move || (!row.error.get().is_empty()).to_string()
+                                        aria-describedby=format!("assignee-{i}-error")
+                                        on:change=move |_| row.error.set(String::new())
+                                    >
                                         <option value="">"Choose someone on this case"</option>
                                         {assignees
                                             .iter()
                                             .map(|p| view! { <option value=p.id.clone()>{p.name.clone()}</option> })
                                             .collect_view()}
                                     </select>
+                                    <p id=format!("assignee-{i}-error") class=ERRMSG aria-live="polite">{move || row.error.get()}</p>
                                 </div>
                                 <div class="flex min-w-0 flex-col gap-1.5">
                                     <label for=format!("follow-{i}") class=LBL>"Follow-up date"</label>
@@ -356,6 +376,7 @@ fn action_page(detail: ActionDetail, case_name: String, on_decided: Callback<()>
                         </Show>
                     }
                 });
+                let suggested = (!a.suggested_follow_up.is_empty()).then(|| a.suggested_follow_up.clone());
                 let assigned = approved_tasks
                     .iter()
                     .find(|t| t.role == row.role.get_untracked() || t.task == row.task.get_untracked())
@@ -388,6 +409,7 @@ fn action_page(detail: ActionDetail, case_name: String, on_decided: Callback<()>
                         } else {
                             view! { <p>{move || row.task.get()}</p> }.into_any()
                         }}
+                        {suggested.map(|text| view! { <p class=HINT>{format!("Suggested: {text}")}</p> })}
                         {assigned.map(|line| view! { <p class="text-[13.5px] font-semibold text-ok-700">{icon(Icon::Check, "mr-1 inline h-3.5 w-3.5")}{line}</p> })}
                         {fields}
                     </li>
@@ -457,13 +479,14 @@ fn action_page(detail: ActionDetail, case_name: String, on_decided: Callback<()>
     let review = review_panel(&detail, rows, editing, on_decided);
 
     view! {
-        <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex items-center justify-between gap-2.5">
             <A
                 href=back_href
-                attr:class="inline-flex min-h-10 items-center gap-1.5 text-[14px] font-semibold text-slate-400 no-underline hover:text-slate-200"
+                attr:class="inline-flex min-h-10 min-w-0 items-center gap-1.5 text-[14px] font-semibold text-slate-400 no-underline hover:text-slate-200"
             >
                 {icon(Icon::ArrowLeft, "h-4 w-4 flex-none")}
-                {back_label}
+                <span class="sm:hidden">"Back to case"</span>
+                <span class="hidden sm:inline">{back_label}</span>
             </A>
             {nav}
         </div>
@@ -525,15 +548,32 @@ fn review_panel(
         format!("{}. {}", a.priority.label().trim_end_matches(" priority"), a.priority_reason)
     };
     let deadline = if a.deadline_note.trim().is_empty() { "None recorded".to_string() } else { a.deadline_note.clone() };
-    let kv = |label: &'static str, value: AnyView| view! { <div><dt class=KV_DT>{label}</dt><dd class=KV_DD>{value}</dd></div> };
+    let kv = |label: &'static str, value: AnyView, wide: bool| view! {
+        <div class=if wide { "col-span-2 lg:col-span-1" } else { "min-w-0" }>
+            <dt class=KV_DT>{label}</dt>
+            <dd class=KV_DD>{value}</dd>
+        </div>
+    };
+    let court = (!detail.next_court_date.is_empty()).then(|| {
+        kv(
+            "Next court date on record",
+            view! {
+                {date_long(&detail.next_court_date)}
+                <span class="mt-1 block"><span class=REF_CHIP>"Intake answer \u{b7} Next court date"</span></span>
+            }
+            .into_any(),
+            true,
+        )
+    });
     let facts = view! {
-        <dl class="mt-3.5 flex flex-col gap-3">
-            {kv("Required reviewer", view! { {if a.required_reviewer_role.is_empty() { "Not stated".to_string() } else { a.required_reviewer_role.clone() }} }.into_any())}
-            {kv("Approval status", approval)}
-            {kv("Progress", view! { {status.label()} }.into_any())}
-            {kv("Priority", view! { {priority} }.into_any())}
-            {kv("Documented deadline", view! { {deadline} }.into_any())}
-            {kv("Suggested follow-up", view! { {if a.suggested_follow_up.is_empty() { "None suggested".to_string() } else { a.suggested_follow_up.clone() }} }.into_any())}
+        <dl class="mt-3.5 grid grid-cols-2 gap-x-4 gap-y-3 lg:flex lg:flex-col">
+            {kv("Required reviewer", view! { {if a.required_reviewer_role.is_empty() { "Not stated".to_string() } else { a.required_reviewer_role.clone() }} }.into_any(), false)}
+            {kv("Approval status", approval, false)}
+            {kv("Documented deadline", view! { {deadline} }.into_any(), false)}
+            {kv("Suggested follow-up", view! { {if a.suggested_follow_up.is_empty() { "None suggested".to_string() } else { a.suggested_follow_up.clone() }} }.into_any(), false)}
+            {kv("Progress", view! { {status.label()} }.into_any(), false)}
+            {court}
+            {kv("Priority", view! { {priority} }.into_any(), true)}
         </dl>
     }
     .into_any();
@@ -566,7 +606,7 @@ fn review_panel(
         let has_tasks = !d.tasks.is_empty();
         let plan_href = CaseTab::Overview.href(&detail.case_id);
         view! {
-            <div role="status" class="mt-4 flex flex-col gap-2 rounded-[14px] bg-[#f8fbfe] p-4">
+            <div role="status" id=DECISION_STATUS_ID tabindex="-1" class="mt-4 flex flex-col gap-2 rounded-[14px] bg-[#f8fbfe] p-4 focus:outline-2 focus:outline-info-600">
                 <p class="flex flex-wrap items-center gap-2">
                     {pill(d.decision.label(), tone, None)}
                     <span class="text-[13.5px] text-slate-500">{format!("{}, {}", with_role(&d.decided_by_name, &d.decided_by_role), month_day(&d.decided_at))}</span>
@@ -615,6 +655,7 @@ fn decision_form(
     let reason_error = RwSignal::new(String::new());
     let busy = RwSignal::new(None::<ActionDecision>);
     let has_assignments = !detail.action.team_assignments.is_empty();
+    let reason_field = NodeRef::<leptos::html::Textarea>::new();
 
     let submit = move |decision: ActionDecision| {
         if busy.get_untracked().is_some() {
@@ -626,6 +667,9 @@ fn decision_form(
         if decision != ActionDecision::Approved && why.is_empty() {
             let verb = if decision == ActionDecision::Deferred { "defer" } else { "reject" };
             reason_error.set(format!("Give a reason to {verb} this action."));
+            if let Some(el) = reason_field.get_untracked() {
+                let _ = el.focus();
+            }
             return;
         }
         let mut tasks = Vec::new();
@@ -635,8 +679,14 @@ fn decision_form(
                 error.set("Check at least one team assignment to create a task.".to_string());
                 return;
             }
-            if picked.iter().any(|r| r.assignee.get_untracked().is_empty()) {
-                error.set("Choose who each checked task is assigned to.".to_string());
+            rows.with_value(|r| r.iter().for_each(|row| row.error.set(String::new())));
+            let missing: Vec<usize> = picked.iter().filter(|r| r.assignee.get_untracked().is_empty()).map(|r| r.index).collect();
+            if let Some(first) = missing.first() {
+                for row in picked.iter().filter(|r| missing.contains(&r.index)) {
+                    row.error.set("Choose who this task is assigned to.".to_string());
+                }
+                let id = format!("assignee-{first}");
+                request_animation_frame(move || focus_by_id(&id));
                 return;
             }
             tasks = picked
@@ -682,6 +732,7 @@ fn decision_form(
             </label>
             <textarea
                 id="decision-reason"
+                node_ref=reason_field
                 rows="3"
                 class=format!("{INPUT} border-info-200")
                 bind:value=reason
@@ -698,9 +749,15 @@ fn decision_form(
                     class=BTN
                     disabled=!has_assignments
                     aria-pressed=move || editing.get().to_string()
-                    on:click=move |_| editing.update(|e| *e = !*e)
+                    on:click=move |_| {
+                        let start = !editing.get_untracked();
+                        editing.set(start);
+                        if start {
+                            request_animation_frame(|| focus_by_id("role-0"));
+                        }
+                    }
                 >
-                    {move || if editing.get() { "Done editing" } else { "Edit" }}
+                    "Edit"
                 </button>
                 <button type="button" class=BTN prop:disabled=move || busy.get().is_some() on:click=move |_| submit(ActionDecision::Deferred)>
                     {label(ActionDecision::Deferred, "Defer")}
