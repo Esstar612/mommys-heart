@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::helpers::case_questionnaires::{
-    is_questionnaire_section, CaseQuestionnaire, COMPLETED_KEY, COMPLETED_VALUE,
-    GENERAL_QUESTIONNAIRE, QUESTIONNAIRES, SAFETY_SCREEN_TITLE,
+    is_questionnaire_section, CaseQuestionnaire, QuestionnaireInput, QuestionnaireQuestion,
+    COMPLETED_KEY, COMPLETED_VALUE, GENERAL_QUESTIONNAIRE, QUESTIONNAIRES, SAFETY_SCREEN_TITLE,
 };
 use crate::helpers::format::date_parts;
 use crate::helpers::sections;
@@ -28,10 +28,8 @@ const GENERAL_INTAKE_KEYS: &[&str] = &[
     "Preferred language",
     "Interpreter needed",
     "Is the client located in New York State",
-    "Out-of-state county",
     "Out-of-state resource need",
     "Referral source category",
-    "Referring organization",
     "Referral date",
     "Written referral received",
     "Warm handoff",
@@ -79,27 +77,26 @@ const REPEAT_FIELD_KEYS: &[(&str, &[&str])] = &[
         &[
             "lives with client",
             "educational supports",
-            "medical or developmental needs",
             "included in current court case",
             "included in supervised visitation",
         ],
     ),
-    ("Income source", &["name", "amount", "frequency"]),
-    ("Benefit", &["name", "status"]),
-    ("Household earner", &["source", "amount", "frequency"]),
+    ("Income source", &["amount", "frequency"]),
+    ("Benefit", &["status"]),
+    ("Household earner", &["amount", "frequency"]),
 ];
 
 const CHILD_BIRTH_DATE_FIELD: &str = "date of birth";
+const PRIORITY_KEYS: &[&str] = &["Top client priority", "Priority 2", "Priority 3"];
+const OTHER_ANSWER: &str = "Other";
 
 const LEGAL_MATTER_KEYS: &[&str] = &[
     "Legal issue type",
     "Court type",
-    "Court location",
     "Next court date",
     "Support matter type",
     "Current legal custody arrangement",
     "Governing court order",
-    "Visitation court details",
     "Immigration court or removal matter",
     "Immigration need",
     "Primary career goal",
@@ -405,6 +402,26 @@ fn application_record(case_id: &str, properties: &[AiProperty]) -> Option<InputR
     })
 }
 
+fn structured_answer(question: &QuestionnaireQuestion, value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    match question.input {
+        QuestionnaireInput::Select(_)
+        | QuestionnaireInput::MultiSelect(_)
+        | QuestionnaireInput::Date
+        | QuestionnaireInput::Number
+        | QuestionnaireInput::Currency => Some(value.to_string()),
+        QuestionnaireInput::SelectOther(options) if options.contains(&value) => {
+            Some(value.to_string())
+        }
+        QuestionnaireInput::SelectOther(_) => Some(OTHER_ANSWER.to_string()),
+        _ if PRIORITY_KEYS.contains(&question.key) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
 fn answers(properties: &[AiProperty], questionnaire: &CaseQuestionnaire) -> BTreeMap<String, String> {
     properties
         .iter()
@@ -431,6 +448,9 @@ fn intake_record(
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
     };
+    let answer = |key: &str, question: &QuestionnaireQuestion| {
+        answers.get(key).and_then(|v| structured_answer(question, v))
+    };
     let mut lines = Vec::new();
     for block in GENERAL_QUESTIONNAIRE.blocks {
         if block.title == SAFETY_SCREEN_TITLE || !block.show_when.holds(&answers) {
@@ -438,7 +458,7 @@ fn intake_record(
         }
         for question in block.questions {
             if GENERAL_INTAKE_KEYS.contains(&question.key) && question.show_when.holds(&answers) {
-                if let Some(v) = value(question.key) {
+                if let Some(v) = answer(question.key, question) {
                     lines.push(format!("{}: {v}", question.label));
                 }
             }
@@ -457,7 +477,7 @@ fn intake_record(
                             lines.push(format!("{} {} age: {age}", repeat.noun, index + 1));
                         }
                     } else if allowed.contains(&field.key) && field.show_when.holds(&answers) {
-                        if let Some(v) = value(&key) {
+                        if let Some(v) = answer(&key, field) {
                             lines.push(format!("{}: {v}", repeat.field_label(index, field)));
                         }
                     }
@@ -497,7 +517,7 @@ fn legal_matter_record(case_id: &str, properties: &[AiProperty]) -> Option<Input
             if !LEGAL_MATTER_KEYS.contains(&question.key) {
                 continue;
             }
-            if let Some(v) = answers.get(question.key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+            if let Some(v) = answers.get(question.key).and_then(|v| structured_answer(question, v)) {
                 lines.push(format!("{} ({}): {v}", question.label, questionnaire.title));
             }
         }
