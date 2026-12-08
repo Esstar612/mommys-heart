@@ -395,6 +395,10 @@ impl Guided {
             };
             let _ = self.pending_markers.try_update(|pending| pending.remove(&key));
             let Err(e) = result else {
+                if clearing {
+                    let _ = self.failed_clears.try_update(|failed| failed.remove(&key));
+                    let _ = self.marker_error.try_set(String::new());
+                }
                 return;
             };
             if clearing {
@@ -405,9 +409,8 @@ impl Guided {
                 let _ = self.failed_clears.try_update(|failed| {
                     failed.insert(key.clone(), answer);
                 });
-            } else {
-                apply(&previous);
             }
+            apply(&previous);
             let message = err_text(e);
             if self.marker_error.try_get_untracked().as_ref() != Some(&message) {
                 let _ = self.marker_error.try_set(message);
