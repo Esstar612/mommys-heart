@@ -1110,7 +1110,16 @@ async fn replace_follow_ups(
             "INSERT INTO case_note_follow_ups
                  (id, note_id, ord, title, assignee_id, assignee_name, due_on)
              VALUES ($1, $2, $3, $4, $5,
-                 COALESCE((SELECT btrim(first_name || ' ' || last_name) FROM users WHERE id = $5), ''),
+                 COALESCE((
+                     SELECT btrim(u.first_name || ' ' || u.last_name)
+                     FROM users u JOIN case_notes n ON n.id = $2
+                     WHERE u.id = $5
+                       AND (EXISTS (SELECT 1 FROM case_assignments a
+                                    WHERE a.user_id = u.id AND a.case_id = n.case_id)
+                            OR EXISTS (SELECT 1 FROM audit_log l
+                                       WHERE l.entity_type = 'user' AND l.entity_id = u.id
+                                         AND l.field = 'case:' || n.case_id))
+                 ), ''),
                  NULLIF($6, '')::date)",
         )
         .bind(&id)
