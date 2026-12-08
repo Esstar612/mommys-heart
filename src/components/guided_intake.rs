@@ -336,6 +336,7 @@ pub(crate) struct Guided {
     pub show_errors: Signal<bool>,
     pub marker_error: RwSignal<String>,
     pub pending_markers: RwSignal<BTreeSet<String>>,
+    pub failed_clears: RwSignal<BTreeMap<String, String>>,
     pub draft: DraftSaver,
 }
 
@@ -363,11 +364,14 @@ impl Guided {
                 }
             });
         };
+        let clearing = next.is_none();
         apply(&next);
         self.pending_markers.update(|pending| {
             pending.insert(key.clone());
         });
-        self.marker_error.set(String::new());
+        if !clearing {
+            self.marker_error.set(String::new());
+        }
         let flush = (next.is_some() && self.draft.dirty.get_untracked())
             .then(|| self.answers.get_untracked());
         spawn_local(async move {
@@ -390,9 +394,23 @@ impl Guided {
                 Err(error) => Err(error),
             };
             let _ = self.pending_markers.try_update(|pending| pending.remove(&key));
-            if let Err(e) = result {
+            let Err(e) = result else {
+                return;
+            };
+            if clearing {
+                let answer = self
+                    .answers
+                    .try_with_untracked(|answers| answers.get(&key).cloned().unwrap_or_default())
+                    .unwrap_or_default();
+                let _ = self.failed_clears.try_update(|failed| {
+                    failed.insert(key.clone(), answer);
+                });
+            } else {
                 apply(&previous);
-                let _ = self.marker_error.try_set(err_text(e));
+            }
+            let message = err_text(e);
+            if self.marker_error.try_get_untracked().as_ref() != Some(&message) {
+                let _ = self.marker_error.try_set(message);
             }
         });
     }
@@ -1150,6 +1168,7 @@ pub fn GuidedIntake(
     let prefill_note = RwSignal::new(String::new());
     let marker_error = RwSignal::new(String::new());
     let pending_markers = RwSignal::new(BTreeSet::<String>::new());
+    let failed_clears = RwSignal::new(BTreeMap::<String, String>::new());
     let saved_label = RwSignal::new(String::new());
 
     if answers.with_untracked(BTreeMap::is_empty) {
@@ -1237,18 +1256,25 @@ pub fn GuidedIntake(
         show_errors: Signal::derive(move || checked(step.get())),
         marker_error,
         pending_markers,
+        failed_clears,
         draft,
     };
 
     Effect::new(move |_| {
         pending_markers.track();
         let answered = answers.with(|answers| {
+            failed_clears.update_untracked(|failed| {
+                failed.retain(|key, at| answers.get(key).cloned().unwrap_or_default() == *at);
+            });
             markers.with(|marked| {
-                marked
-                    .keys()
-                    .filter(|key| answers.get(*key).is_some_and(|value| !value.trim().is_empty()))
-                    .cloned()
-                    .collect::<Vec<_>>()
+                failed_clears.with_untracked(|failed| {
+                    marked
+                        .keys()
+                        .filter(|key| answers.get(*key).is_some_and(|value| !value.trim().is_empty()))
+                        .filter(|key| !failed.contains_key(*key))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
             })
         });
         for key in answered {
