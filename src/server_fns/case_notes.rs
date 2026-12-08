@@ -339,6 +339,7 @@ pub enum FinalizeOutcome {
     Invalid {
         errors: Vec<CaseNoteValidationError>,
         version: String,
+        saved: bool,
     },
 }
 
@@ -1151,7 +1152,7 @@ pub async fn finalize_case_note_draft(
     let now = client_local_now(&client_now, utc_offset_minutes)?;
     let saved = draft.normalized();
     if let Err(errors) = saved.validate_draft() {
-        return Ok(FinalizeOutcome::Invalid { errors, version });
+        return Ok(FinalizeOutcome::Invalid { errors, version, saved: false });
     }
     let assignee_ids = case_plan::assignees(&case_id)
         .await
@@ -1174,7 +1175,7 @@ pub async fn finalize_case_note_draft(
             Ok(FinalizeOutcome::Finalized(Box::new(file_after_finalizing(*detail))))
         }
         case_notes::SaveAndFinalize::Invalid { errors, version } => {
-            Ok(FinalizeOutcome::Invalid { errors, version })
+            Ok(FinalizeOutcome::Invalid { errors, version, saved: true })
         }
     }
 }
