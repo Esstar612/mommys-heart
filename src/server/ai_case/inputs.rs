@@ -9,9 +9,10 @@ use crate::helpers::case_questionnaires::{
 use crate::helpers::format::date_parts;
 use crate::helpers::sections;
 use crate::server::db::ai_case::NewSourceRecord;
-use crate::server::db::ai_inputs::{self, AiContact, AiPlanAction, AiProperty};
+use crate::server::db::ai_inputs::{self, AiContact, AiPersonName, AiPlanAction, AiProperty};
 use crate::server::db::case_notes::AiNoteRecord;
 use crate::server::db::{audit, case_notes, legal_memos, pool};
+use super::redact::{self, Redactor, AUTHORIZED_PERSON, CHILD, CLIENT, OTHER_PARTY};
 use crate::server_fns::ai_case::SourceKind;
 use crate::server_fns::auth::{SIGNUP_SERVICES_KEY, SIGNUP_SUMMARY_KEY};
 use crate::server_fns::case_contacts::CaseContactRole;
@@ -106,6 +107,16 @@ const LEGAL_MATTER_KEYS: &[&str] = &[
     "Need or service category",
 ];
 
+const CLIENT_NAME_KEYS: &[&str] = &["First name", "Last name", "Middle name", "Preferred name"];
+const CLIENT_NAME_LIST_KEYS: &[&str] =
+    &["Prior, maiden, or other legal names", "Client legal name and prior names"];
+const OTHER_PARTY_KEYS: &[&str] = &["Opposing party full name", "Opposing party aliases"];
+const REPEAT_NAME_KEYS: &[(&str, &str, &str)] = &[
+    ("Child ", " full name", CHILD),
+    ("Adverse party ", " name", OTHER_PARTY),
+    ("Authorized person ", " name", AUTHORIZED_PERSON),
+];
+
 const CASE_FIELD_ALLOWED: &[&str] = &["Court", "Intake completed on", "Outcome", "Case closed on"];
 
 pub struct InputRecord {
@@ -119,6 +130,7 @@ pub struct CaseInputs {
     pub records_through: Option<DateTime<Utc>>,
     pub omitted_notes: usize,
     pub omitted_other: usize,
+    pub redactor: Redactor,
 }
 
 pub fn escape(text: &str) -> String {
@@ -148,6 +160,10 @@ impl CaseInputs {
             ));
         }
         out
+    }
+
+    pub fn redact(&self, text: &str) -> String {
+        self.redactor.apply(text)
     }
 
     pub fn has_ref(&self, ref_id: &str) -> bool {
@@ -200,7 +216,9 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
     let plan = ai_inputs::plan_actions(&mut tx, case_id).await?;
     let memos = legal_memos::approved_for_ai(&mut tx, case_id).await?;
     let task_or_detail_change = ai_inputs::latest_task_or_detail_change(&mut tx, case_id).await?;
+    let people = ai_inputs::person_names(&mut tx, case_id).await?;
     tx.commit().await?;
+    let redactor = redactor(&people, &properties, &notes, &contacts, &plan, &memos);
 
     let mut through: Option<DateTime<Utc>> = None;
     let mut seen = |at: DateTime<Utc>| {
@@ -278,12 +296,65 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
 
     let mut records = droppable;
     records.extend(fixed);
+    for record in &mut records {
+        record.text = redactor.apply(&record.text);
+        record.model_label = redactor.apply(&record.model_label);
+    }
     Ok(CaseInputs {
         records,
         records_through,
         omitted_notes,
         omitted_other,
+        redactor,
     })
+}
+
+fn redactor(
+    people: &[AiPersonName],
+    properties: &[AiProperty],
+    notes: &[AiNoteRecord],
+    contacts: &[AiContact],
+    plan: &[AiPlanAction],
+    memos: &[legal_memos::ApprovedMemo],
+) -> Redactor {
+    let mut masked: Vec<(String, &'static str)> = people
+        .iter()
+        .filter_map(|p| redact::role_mask(p.role).map(|mask| (p.name.clone(), mask)))
+        .collect();
+    for property in properties.iter().filter(|p| is_questionnaire_section(&p.section)) {
+        let key = property.key.as_str();
+        let value = property.value.trim();
+        let repeat = REPEAT_NAME_KEYS
+            .iter()
+            .find(|(start, end, _)| key.starts_with(start) && key.ends_with(end))
+            .map(|(_, _, mask)| *mask);
+        let (mask, list) = if CLIENT_NAME_KEYS.contains(&key) {
+            (Some(CLIENT), false)
+        } else if CLIENT_NAME_LIST_KEYS.contains(&key) {
+            (Some(CLIENT), true)
+        } else if OTHER_PARTY_KEYS.contains(&key) {
+            (Some(OTHER_PARTY), true)
+        } else {
+            (repeat, false)
+        };
+        let Some(mask) = mask else { continue };
+        if list {
+            masked.extend(value.lines().map(|line| (line.trim().to_string(), mask)));
+        } else {
+            masked.push((value.to_string(), mask));
+        }
+    }
+    let kept = notes
+        .iter()
+        .flat_map(|n| std::iter::once(&n.author).chain(n.addenda.iter().map(|a| &a.author)))
+        .chain(contacts.iter().filter(|c| is_professional(c.role)).map(|c| &c.name))
+        .chain(plan.iter().flat_map(|a| {
+            std::iter::once(&a.added_by_name).chain(a.tasks.iter().map(|t| &t.assignee_name))
+        }))
+        .chain(memos.iter().map(|m| &m.approved_by))
+        .cloned()
+        .collect();
+    Redactor::new(masked, kept)
 }
 
 fn keep_newest(

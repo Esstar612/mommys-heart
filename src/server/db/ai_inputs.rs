@@ -107,6 +107,44 @@ pub async fn contacts(
     })
 }
 
+pub struct AiPersonName {
+    pub name: String,
+    pub role: CaseContactRole,
+}
+
+pub async fn person_names(
+    conn: &mut PgConnection,
+    case_id: &str,
+) -> Result<Vec<AiPersonName>, sqlx::Error> {
+    sqlx::query_as::<_, (String, String)>(
+        "SELECT n.name, n.role
+         FROM (SELECT cc.role, unnest(ARRAY[
+                      btrim(c.first_name || ' ' || c.last_name),
+                      btrim(c.preferred_name || ' ' || c.last_name),
+                      c.preferred_name]) AS name
+               FROM case_contacts cc JOIN contacts c ON c.id = cc.contact_id
+               WHERE cc.case_id = $1
+               UNION ALL
+               SELECT 'client', btrim(u.first_name || ' ' || u.last_name)
+               FROM users u
+               WHERE u.role = 'client'
+                 AND (u.id = (SELECT owner_id FROM cases WHERE id = $1)
+                      OR u.id IN (SELECT user_id FROM case_assignments WHERE case_id = $1))) n
+         WHERE btrim(n.name) <> ''",
+    )
+    .bind(case_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map(|rows| {
+        rows.into_iter()
+            .map(|(name, role)| AiPersonName {
+                name,
+                role: CaseContactRole::from_slug(&role).unwrap_or_default(),
+            })
+            .collect()
+    })
+}
+
 pub async fn plan_actions(
     conn: &mut PgConnection,
     case_id: &str,

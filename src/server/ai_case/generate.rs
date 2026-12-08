@@ -551,8 +551,8 @@ async fn propose(
     let user = format!(
         "{}\n\n<<<AI SUMMARY>>>\n{}\n<<<END AI SUMMARY>>>\n\n<<<PRIOR DECISIONS>>>\n{}\n<<<END PRIOR DECISIONS>>>\n",
         inputs.render(),
-        escape(&summary_text(summary)),
-        escape(&prior_text(prior))
+        escape(&inputs.redact(&summary_text(summary))),
+        escape(&inputs.redact(&prior_text(prior)))
     );
     let reply = call(cfg, PLAN_SYSTEM_PROMPT, user).await?;
     let parsed: PlanReply = serde_json::from_str(&reply.content).map_err(unreadable)?;
