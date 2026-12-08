@@ -1,14 +1,17 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
-use leptos_router::hooks::use_params_map;
+use leptos_router::hooks::{use_navigate, use_params_map};
 
 use crate::components::case_number::CaseNumber;
 use crate::components::case_questionnaires::CaseQuestionnaires;
 use crate::components::guard::require_login;
+use crate::components::guided_intake::{intake_href, GuidedIntake, GuidedIntakeStart};
 use crate::components::layout::Layout;
 use crate::components::loading::Loading;
+use crate::helpers::case_questionnaires::{answers_for, is_complete, GENERAL_QUESTIONNAIRE};
 use crate::server_fns::capabilities::CaseCapability;
+use crate::server_fns::case_intakes::{load_case_intake, CaseIntake};
 use crate::server_fns::cases::{self, Case};
 use crate::server_fns::err_text;
 use crate::state::AppState;
@@ -22,6 +25,8 @@ pub fn CaseIntakePage() -> impl IntoView {
     let loading = RwSignal::new(true);
     let error = RwSignal::new(String::new());
     let reload = RwSignal::new(0u32);
+    let intake = RwSignal::new(None::<CaseIntake>);
+    let navigate = StoredValue::new_local(use_navigate());
 
     Effect::new(move |_| {
         reload.track();
@@ -34,6 +39,12 @@ pub fn CaseIntakePage() -> impl IntoView {
         spawn_local(async move {
             match cases::load_case(id).await {
                 Ok(Some(case)) => {
+                    let found = if can_complete(&case) {
+                        load_case_intake(case.id.clone()).await.ok().flatten()
+                    } else {
+                        None
+                    };
+                    intake.set(found);
                     detail.set(Some(case));
                     error.set(String::new());
                 }
@@ -47,14 +58,7 @@ pub fn CaseIntakePage() -> impl IntoView {
     require_login(state, move || {
         view! {
             <Layout title="Case intake".to_string()>
-                <div class="mx-auto max-w-4xl space-y-6">
-                    <A
-                        href="/cases"
-                        attr:class="inline-flex items-center gap-1 text-sm font-medium text-slate-400 hover:text-slate-200"
-                    >
-                        "\u{2190} Back to cases"
-                    </A>
-
+                <div class="mx-auto max-w-6xl space-y-6">
                     {move || {
                         if !state.is_volunteer_or_admin() {
                             return view! {
@@ -73,9 +77,50 @@ pub fn CaseIntakePage() -> impl IntoView {
                                 .into_any();
                         }
                         if let Some(case) = detail.get() {
-                            let can_complete = case.capabilities.contains(&CaseCapability::AddNotes)
-                                && case.status.accepts_changes();
+                            let can_complete = can_complete(&case);
+                            let guided = can_complete
+                                && !is_complete(&case.properties, &GENERAL_QUESTIONNAIRE);
+                            match intake.get() {
+                                Some(started) if guided && started.mode == "phone" => {
+                                    return view! {
+                                        <GuidedIntake
+                                            case_id=case.id
+                                            case_name=case.name
+                                            properties=case.properties
+                                            intake=started
+                                            on_sent=Callback::new(move |_| reload.update(|value| *value += 1))
+                                        />
+                                    }
+                                        .into_any();
+                                }
+                                None if guided
+                                    && answers_for(&case.properties, &GENERAL_QUESTIONNAIRE).is_empty() => {
+                                    let case_id = case.id.clone();
+                                    return view! {
+                                        <GuidedIntakeStart
+                                            case_id=case.id
+                                            case_name=case.name
+                                            on_started=Callback::new(move |started: CaseIntake| {
+                                                intake.set(Some(started));
+                                                navigate.with_value(|navigate| {
+                                                    navigate(&intake_href(&case_id, 1), Default::default())
+                                                });
+                                            })
+                                        />
+                                    }
+                                        .into_any();
+                                }
+                                _ => {}
+                            }
+                            let markers = intake.get().map(|found| found.markers).unwrap_or_default();
                             return view! {
+                                <div class="mx-auto max-w-4xl space-y-6">
+                                <A
+                                    href="/cases"
+                                    attr:class="inline-flex items-center gap-1 text-sm font-medium text-slate-400 hover:text-slate-200"
+                                >
+                                    "\u{2190} Back to cases"
+                                </A>
                                 <header class="rounded-card border border-slate-800 bg-slate-900 shadow-card p-5">
                                     <div class="flex flex-wrap items-center justify-between gap-3">
                                         <div>
@@ -100,7 +145,9 @@ pub fn CaseIntakePage() -> impl IntoView {
                                     properties=case.properties
                                     can_complete=can_complete
                                     on_saved=Callback::new(move |_| reload.update(|value| *value += 1))
+                                    markers=markers
                                 />
+                                </div>
                             }
                                 .into_any();
                         }
@@ -122,4 +169,8 @@ pub fn CaseIntakePage() -> impl IntoView {
         }
         .into_any()
     })
+}
+
+fn can_complete(case: &Case) -> bool {
+    case.capabilities.contains(&CaseCapability::AddNotes) && case.status.accepts_changes()
 }

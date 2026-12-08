@@ -36,6 +36,7 @@ pub mod components {
     pub mod design;
     pub mod email_failures;
     pub mod guard;
+    pub mod guided_intake;
     pub mod layout;
     pub mod legal_memos;
     pub mod loading;
