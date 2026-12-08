@@ -8,9 +8,10 @@ use serde_json::json;
 use crate::server::db::{ids, now_stamp, pool};
 use crate::server_fns::case_notes::{
     AddendumCategory, CaseNoteAddendum, CaseNoteAddendumInput, CaseNoteAudience,
-    CaseNoteAuditAction, CaseNoteAuditEntry, CaseNoteDetail, CaseNoteDraftInput,
+    CaseNoteAuditAction, CaseNoteAuditEntry, CaseNoteDetail, CaseNoteDraftInput, CaseNoteFollowUp,
     CaseNoteInteractionType, CaseNoteListFilters, CaseNoteListItem, CaseNoteState,
-    CompletionOutcome, ContactCategory, ContactDirection, InformationSource, ServiceArea,
+    CompletionOutcome, ContactCategory, ContactDirection, ContactStatus, InformationSource,
+    NoteParticipant, ServiceArea,
     UrgencyLevel, ValidatedCaseNoteFinalization,
 };
 use crate::server_fns::cases::{CaseNote as LegacyCaseNote, LegacyCaseNoteAddendum};
@@ -57,6 +58,7 @@ impl CaseNoteListRow {
             primary_interaction: CaseNoteInteractionType::from_slug(&self.primary_interaction),
             urgency: UrgencyLevel::from_slug(&self.urgency),
             addendum_count: self.addendum_count,
+            excerpt: String::new(),
         }
     }
 }
@@ -101,10 +103,17 @@ struct CaseNoteDetailRow {
     next_steps: String,
     next_steps_not_applicable: bool,
     narrative: String,
+    contact_status: String,
+    participants: Vec<String>,
+    form_version: i16,
 }
 
 impl CaseNoteDetailRow {
-    fn into_detail(self, addenda: Vec<CaseNoteAddendum>) -> CaseNoteDetail {
+    fn into_detail(
+        self,
+        addenda: Vec<CaseNoteAddendum>,
+        follow_ups: Vec<CaseNoteFollowUp>,
+    ) -> CaseNoteDetail {
         CaseNoteDetail {
             id: self.id,
             case_id: self.case_id,
@@ -121,6 +130,7 @@ impl CaseNoteDetailRow {
             signature_name: self.signature_name,
             signature_signed_at: self.signature_signed_at,
             total_minutes: self.total_minutes,
+            form_version: self.form_version,
             draft: CaseNoteDraftInput {
                 activity_date: self.activity_date,
                 start_time: self.start_time,
@@ -153,6 +163,14 @@ impl CaseNoteDetailRow {
                 next_steps: self.next_steps,
                 next_steps_not_applicable: self.next_steps_not_applicable,
                 narrative: self.narrative,
+                total_minutes: self.total_minutes,
+                contact_status: ContactStatus::from_slug(&self.contact_status),
+                participants: self
+                    .participants
+                    .iter()
+                    .filter_map(|s| NoteParticipant::from_slug(s))
+                    .collect(),
+                follow_ups,
             },
             legacy_body: self.body,
             content_revealed: true,
@@ -256,7 +274,8 @@ const DETAIL_SELECT: &str = "SELECT id, case_id, state, audience, author_user_id
     service_areas, purpose, client_reported_info, verified_observed_info,
     information_sources, actions_taken, outcome_response, progress_barriers,
     urgency, urgency_details,
-    next_steps, next_steps_not_applicable, narrative
+    next_steps, next_steps_not_applicable, narrative,
+    contact_status, participants, form_version
  FROM case_notes";
 
 /// The case a note belongs to, if it exists. Used before capability checks so the
@@ -342,7 +361,7 @@ pub async fn page(
         AND ($6 = '' OR n.author ILIKE '%' || $6 || '%')
         AND ($7 = '' OR n.primary_interaction = $7)
         AND ($8 = '' OR n.state = $8)
-        AND ($9 = '' OR n.urgency = $9)
+        AND ($9 = '' OR n.urgency = $9 OR ($9 = 'none' AND n.urgency = ''))
         AND ($10 = '' OR n.author ILIKE '%' || $10 || '%'
              OR ((n.state IN ('finalized', 'legacy') OR n.author_user_id = $2)
                  AND to_tsvector('simple', concat_ws(' ', n.body, n.narrative, n.purpose,
@@ -761,7 +780,36 @@ async fn detail(note_id: &str) -> Result<Option<CaseNoteDetail>, sqlx::Error> {
         return Ok(None);
     };
     let addenda = addenda_for_note(note_id).await?;
-    Ok(Some(row.into_detail(addenda)))
+    let follow_ups = follow_ups_for_note(note_id).await?;
+    Ok(Some(row.into_detail(addenda, follow_ups)))
+}
+
+async fn follow_ups_for_note(note_id: &str) -> Result<Vec<CaseNoteFollowUp>, sqlx::Error> {
+    sqlx::query_as::<_, (String, String, String, String, String)>(
+        "SELECT title, assignee_id, assignee_name,
+                COALESCE(due_on::text, ''), COALESCE(case_plan_action_id, '')
+         FROM case_note_follow_ups
+         WHERE note_id = $1
+         ORDER BY ord",
+    )
+    .bind(note_id)
+    .fetch_all(pool())
+    .await
+    .map(|rows| {
+        rows.into_iter()
+            .map(
+                |(title, assignee_id, assignee_name, due_on, case_plan_action_id)| {
+                    CaseNoteFollowUp {
+                        title,
+                        assignee_id,
+                        assignee_name,
+                        due_on,
+                        case_plan_action_id,
+                    }
+                },
+            )
+            .collect()
+    })
 }
 
 async fn addenda_for_note(note_id: &str) -> Result<Vec<CaseNoteAddendum>, sqlx::Error> {
@@ -858,7 +906,7 @@ async fn finalize_in(
         tx,
         note_id,
         &finalization.input,
-        Some(finalization.total_minutes),
+        finalization.total_minutes,
         now,
     )
     .await?;
