@@ -81,6 +81,8 @@ coded_enum!(EligibilityStatus {
 
 pub const AI_NOT_CONFIGURED: &str = "AI isn't configured on this server.";
 pub const NOTHING_NEW: &str = "Nothing new since the last summary.";
+pub const CASE_DAILY_LIMIT: i32 = 6;
+pub const USER_DAILY_LIMIT: i32 = 20;
 pub const LEGAL_MEMO_RESTRICTED: &str =
     "This version draws on legal memos you don't have access to.";
 pub const PRIVACY_NOTE: &str = "The AI service receives, as written: case note and legacy note text with addenda, the client's signup message and stated priorities, approved legal memo facts and analysis, task titles and outcome notes, staff names, professional contacts' names and organizations, and staff's reasons for earlier decisions. It also receives intake answers picked from lists, dates, the court and the case status. It does not receive the client's or family members' names, birth dates, addresses, phone numbers or emails, the case name, or docket numbers.";
@@ -447,6 +449,7 @@ pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnErro
 pub async fn start_ai_generation(case_id: String, refresh: bool) -> Result<(), ServerFnError> {
     use crate::server::ai_case::{start_generation, Starter};
     use crate::server::db::ai_case;
+    use crate::server::db::throttle::{self, Action};
 
     let user = authorize_edit(&case_id).await?;
     if let Some(since) = ai_case::newer_info_since(&case_id).await.map_err(db_error)? {
@@ -458,6 +461,22 @@ pub async fn start_ai_generation(case_id: String, refresh: bool) -> Result<(), S
         if !failed && newer.count == 0 {
             return Err(ServerFnError::new(NOTHING_NEW));
         }
+    }
+    let case_used = throttle::used_in_last_day(Action::AiCaseGeneration, &case_id)
+        .await
+        .map_err(db_error)?;
+    if case_used >= CASE_DAILY_LIMIT {
+        return Err(ServerFnError::new(format!(
+            "This case has had {CASE_DAILY_LIMIT} AI refreshes in the last day. Try again tomorrow."
+        )));
+    }
+    let user_used = throttle::used_in_last_day(Action::AiUserGeneration, &user.id)
+        .await
+        .map_err(db_error)?;
+    if user_used >= USER_DAILY_LIMIT {
+        return Err(ServerFnError::new(format!(
+            "You've started {USER_DAILY_LIMIT} AI refreshes in the last day. Try again tomorrow."
+        )));
     }
     let actor = user.full_name();
     start_generation(
@@ -474,7 +493,16 @@ pub async fn start_ai_generation(case_id: String, refresh: bool) -> Result<(), S
         },
     )
     .await
-    .map_err(ServerFnError::new)
+    .map_err(ServerFnError::new)?;
+    for (action, identifier) in [
+        (Action::AiCaseGeneration, case_id.as_str()),
+        (Action::AiUserGeneration, user.id.as_str()),
+    ] {
+        if let Err(e) = throttle::count_use(action, identifier).await {
+            tracing::warn!("counting an AI refresh failed: {e}");
+        }
+    }
+    Ok(())
 }
 
 #[server(prefix = "/api")]
