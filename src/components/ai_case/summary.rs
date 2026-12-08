@@ -43,12 +43,23 @@ fn section_box(section: SummarySection) -> &'static str {
 
 type ShownStatement = (AiStatement, Option<String>);
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const FULL_MONTHS: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+    "November", "December",
+];
 const DATE_SEPARATOR: &str = " \u{b7} ";
 
 fn split_dated(line: &str) -> Option<(&str, &str)> {
     let (head, rest) = line.split_once(DATE_SEPARATOR)?;
-    let (month, day) = head.split_once(' ')?;
-    (MONTHS.contains(&month) && day.parse::<u8>().is_ok()).then_some((head, rest))
+    let (month_day, year) = match head.split_once(", ") {
+        Some((month_day, year)) => (month_day, Some(year)),
+        None => (head, None),
+    };
+    let (month, day) = month_day.split_once(' ')?;
+    let known_month = MONTHS.contains(&month) || FULL_MONTHS.contains(&month);
+    let valid_day = day.parse::<u8>().is_ok_and(|d| (1..=31).contains(&d));
+    let valid_year = year.is_none_or(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit()));
+    (known_month && valid_day && valid_year).then_some((head, rest))
 }
 
 fn statement_line(section: SummarySection, statement: &AiStatement) -> String {
@@ -586,19 +597,28 @@ fn statement_lines(section: SummarySection, statements: &[AiStatement]) -> Strin
 }
 
 fn keep_dates(before: &str, after: &str) -> String {
-    let originals: Vec<&str> = before.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    after
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
+    let lines = |text: &str| -> Vec<String> {
+        text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+    };
+    let (originals, edited) = (lines(before), lines(after));
+    let same_count = originals.len() == edited.len();
+    let dated: Vec<Option<(&str, &str)>> = originals.iter().map(|o| split_dated(o)).collect();
+    edited
+        .iter()
         .enumerate()
         .map(|(i, line)| {
-            let date = originals.get(i).and_then(|o| split_dated(o)).map(|(d, _)| d);
-            match date {
-                Some(date) if split_dated(line).is_none() && !originals.contains(&line) => {
-                    format!("{date}{DATE_SEPARATOR}{line}")
-                }
-                _ => line.to_string(),
+            if split_dated(line).is_some() || originals.contains(line) {
+                return line.clone();
+            }
+            let moved = dated.iter().flatten().find(|(_, text)| text == line);
+            let own = dated
+                .get(i)
+                .copied()
+                .flatten()
+                .filter(|(_, text)| same_count && !edited.iter().any(|e| e == text));
+            match moved.or(own.as_ref()) {
+                Some((date, _)) => format!("{date}{DATE_SEPARATOR}{line}"),
+                None => line.clone(),
             }
         })
         .collect::<Vec<_>>()
