@@ -615,6 +615,29 @@ fn companions_after(
     &rest[..count]
 }
 
+fn scroll_current_step_into_view() {
+    use leptos::wasm_bindgen::JsCast;
+    let Some(list) = document().get_element_by_id("intake-stepper") else {
+        return;
+    };
+    let Some(item) = list
+        .query_selector("[aria-current=step]")
+        .ok()
+        .flatten()
+        .and_then(|link| link.parent_element())
+        .and_then(|item| item.dyn_into::<leptos::web_sys::HtmlElement>().ok())
+    else {
+        return;
+    };
+    let (start, end) = (item.offset_left(), item.offset_left() + item.offset_width());
+    let (left, width) = (list.scroll_left(), list.client_width());
+    if start < left {
+        list.set_scroll_left(start);
+    } else if end > left + width {
+        list.set_scroll_left(end - width);
+    }
+}
+
 fn block_view(guided: Guided, block: QuestionnaireBlock) -> AnyView {
     let questions = block.questions;
     let mut rendered = Vec::new();
@@ -1299,6 +1322,7 @@ pub fn GuidedIntake(
 
     Effect::new(move |previous: Option<u8>| {
         let current = step.get();
+        request_animation_frame(scroll_current_step_into_view);
         if previous.is_some_and(|previous| previous != current) {
             request_animation_frame(|| {
                 use leptos::wasm_bindgen::JsCast;
@@ -1510,7 +1534,7 @@ pub fn GuidedIntake(
                     aria-label="Intake sections"
                     class=move || if on_review() { "hidden" } else { "min-w-0 rounded-card border border-slate-800 bg-white p-3" }
                 >
-                    <ol class="flex gap-0.5 overflow-x-auto lg:flex-col">{nav}</ol>
+                    <ol id="intake-stepper" class="relative flex gap-0.5 overflow-x-auto lg:flex-col">{nav}</ol>
                     <p class=format!("{HINT} px-2.5 pt-2.5 pb-1")>
                         "Same questions and same record as the client's online version. Only the scripts and answer markers are staff-only."
                     </p>
