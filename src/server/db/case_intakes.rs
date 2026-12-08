@@ -118,24 +118,32 @@ pub async fn set_marker(
     Ok(result.rows_affected() == 1)
 }
 
+pub struct ClaimedSend {
+    pub markers: BTreeMap<String, String>,
+    pub started_by_name: String,
+}
+
 pub async fn claim_send(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     case_id: &str,
     user_id: &str,
     user_name: &str,
-) -> Result<Option<BTreeMap<String, String>>, sqlx::Error> {
-    let markers: Option<serde_json::Value> = sqlx::query_scalar(
+) -> Result<Option<ClaimedSend>, sqlx::Error> {
+    let row: Option<(serde_json::Value, String)> = sqlx::query_as(
         "UPDATE case_intakes
          SET sent_to_triage_at = now(), sent_to_triage_by_id = $2, sent_to_triage_by_name = $3
          WHERE case_id = $1 AND sent_to_triage_at IS NULL
-         RETURNING markers",
+         RETURNING markers, started_by_name",
     )
     .bind(case_id)
     .bind(user_id)
     .bind(user_name)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(markers.map(parse_markers))
+    Ok(row.map(|(markers, started_by_name)| ClaimedSend {
+        markers: parse_markers(markers),
+        started_by_name,
+    }))
 }
 
 pub async fn replace_markers(

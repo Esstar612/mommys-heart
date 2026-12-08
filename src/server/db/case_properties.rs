@@ -334,6 +334,87 @@ pub async fn replace_section_in(
     Ok(SectionOutcome::Written)
 }
 
+pub async fn fill_blank_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
+    visibility: Visibility,
+    section: &str,
+    values: &[(&str, String)],
+) -> Result<Vec<(String, String)>, sqlx::Error> {
+    let mut filled = Vec::new();
+    for (key, value) in values {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM case_properties
+             WHERE case_id = $1 AND visibility = $2 AND section = $3 AND key = $4
+             ORDER BY ord LIMIT 1",
+        )
+        .bind(case_id)
+        .bind(visibility.slug())
+        .bind(section)
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await?;
+        match existing {
+            Some(current) if !current.trim().is_empty() => continue,
+            Some(_) => {
+                sqlx::query(
+                    "UPDATE case_properties SET value = $5
+                     WHERE case_id = $1 AND visibility = $2 AND section = $3 AND key = $4",
+                )
+                .bind(case_id)
+                .bind(visibility.slug())
+                .bind(section)
+                .bind(key)
+                .bind(value)
+                .execute(&mut **tx)
+                .await?;
+            }
+            None => {
+                sqlx::query(
+                    "INSERT INTO case_properties (case_id, ord, key, value, section, visibility)
+                     SELECT $1, COALESCE(MAX(ord) + 1, 0), $3, $4, $5, $2
+                     FROM case_properties WHERE case_id = $1 AND visibility = $2",
+                )
+                .bind(case_id)
+                .bind(visibility.slug())
+                .bind(key)
+                .bind(value)
+                .bind(section)
+                .execute(&mut **tx)
+                .await?;
+            }
+        }
+        filled.push((key.to_string(), value.to_string()));
+    }
+    Ok(filled)
+}
+
+pub async fn record_filled(
+    case_id: &str,
+    visibility: Visibility,
+    actor: &str,
+    filled: &[(String, String)],
+) -> Result<(), sqlx::Error> {
+    for (key, value) in filled {
+        audit::record_with_visibility(
+            pool(),
+            audit::Entity::Case,
+            case_id,
+            actor,
+            key,
+            "",
+            value,
+            visibility,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub async fn record_section_write(
     case_id: &str,
     visibility: Visibility,
