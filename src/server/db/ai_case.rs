@@ -1043,6 +1043,7 @@ pub async fn decide(decision: NewDecision<'_>) -> Result<(), sqlx::Error> {
             .collect::<Vec<_>>()
             .join(", ");
         let source_label = format!("From AI plan version {plan_version}");
+        let title = plan_entry_title(&title, &decision.tasks);
         let tasks: Vec<NewPlanTask> = decision
             .tasks
             .iter()
@@ -1136,6 +1137,20 @@ pub async fn decide(decision: NewDecision<'_>) -> Result<(), sqlx::Error> {
     )
     .await?;
     tx.commit().await
+}
+
+fn plan_entry_title(title: &str, tasks: &[ApprovedTask]) -> String {
+    let texts: Vec<&ApprovedTask> = tasks.iter().filter(|t| !t.task.trim().is_empty()).collect();
+    let detail = match texts.as_slice() {
+        [] => return title.to_string(),
+        [only] => only.task.trim().to_string(),
+        many => many
+            .iter()
+            .map(|t| format!("{}: {}", t.role.trim(), t.task.trim()))
+            .collect::<Vec<_>>()
+            .join("; "),
+    };
+    format!("{title} \u{2014} {detail}")
 }
 
 async fn approved_plan_entry(
