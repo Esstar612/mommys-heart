@@ -1122,7 +1122,7 @@ const SECTION_10: &[Q] = &[
     )
     .when(ShowWhen::NoneAnswered(LEGACY_ROUTING_KEYS))
     .say("What kind of support are you looking for? You can pick more than one.")
-    .help("Check all that apply. You can pick more than one, and our team will talk with you about what fits.")
+    .help("Check all that apply. The client can pick more than one; the triage reviewer will talk with them about what fits.")
     .option_help(SUPPORT_OPTIONS),
     Q::new(
         "Family or matrimonial legal help needed",
