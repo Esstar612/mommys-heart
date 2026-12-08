@@ -675,3 +675,31 @@ pub async fn set_activity_watermark(next: DigestWatermark) -> Result<(), sqlx::E
     .await?;
     Ok(())
 }
+
+pub struct StatusChange {
+    pub actor: String,
+    pub old_value: String,
+    pub new_value: String,
+    pub at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn case_status_history(case_id: &str) -> Result<Vec<StatusChange>, sqlx::Error> {
+    sqlx::query_as::<_, (String, String, String, chrono::DateTime<chrono::Utc>)>(
+        "SELECT actor, old_value, new_value, created_at FROM audit_log
+         WHERE entity_type = 'case' AND entity_id = $1 AND field = 'status'
+         ORDER BY seq",
+    )
+    .bind(case_id)
+    .fetch_all(pool())
+    .await
+    .map(|rows| {
+        rows.into_iter()
+            .map(|(actor, old_value, new_value, at)| StatusChange {
+                actor,
+                old_value,
+                new_value,
+                at,
+            })
+            .collect()
+    })
+}
