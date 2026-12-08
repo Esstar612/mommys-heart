@@ -112,7 +112,14 @@ pub fn CaseIntakePage() -> impl IntoView {
                                 }
                                 _ => {}
                             }
-                            let markers = intake.get().map(|found| found.markers).unwrap_or_default();
+                            let found = intake.get().unwrap_or_default();
+                            let sent_note = found.sent_to_triage_on.map(|on| {
+                                format!(
+                                    "Intake summary sent to triage on {on} by {}.",
+                                    found.sent_to_triage_by_name
+                                )
+                            });
+                            let markers = found.markers;
                             return view! {
                                 <div class="mx-auto max-w-4xl space-y-6">
                                 <A
@@ -134,6 +141,9 @@ pub fn CaseIntakePage() -> impl IntoView {
                                             <p class="mt-1 text-sm text-slate-400">
                                                 "Complete active questionnaires and review prior intake answers."
                                             </p>
+                                            {sent_note.map(|note| view! {
+                                                <p class="mt-2 text-sm font-semibold text-ok-700" role="status">{note}</p>
+                                            })}
                                         </div>
                                         <span class="rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-300 ring-1 ring-amber-500/30">
                                             "Volunteers and admins only"

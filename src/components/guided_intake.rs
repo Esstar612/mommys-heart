@@ -9,12 +9,12 @@ use crate::components::case_questionnaires::{
 };
 use crate::components::case_tabs::CaseTab;
 use crate::components::design::{
-    icon, Icon, StatusPill, Tone, BTN, BTN_PRIMARY, CARD, ERRMSG, HINT, KICKER, LBL, MUTED,
-    SAVED, SERIF_H1,
+    icon, Icon, StatusPill, Tone, BTN, BTN_PRIMARY, BTN_SM, CARD, CARD_HEAD, CARD_PAD, ERRMSG,
+    HINT, KICKER, LBL, MUTED, SAVED, SERIF_H1, SERIF_H2,
 };
 use crate::components::questionnaire_draft::DraftSaver;
 use crate::helpers::case_questionnaires::{
-    answers_for, validate_answers, QuestionnaireBlock, QuestionnaireInput,
+    american_separator, answers_for, validate_answers, QuestionnaireBlock, QuestionnaireInput,
     QuestionnaireQuestion, ANSWER_MARKERS, GENERAL_QUESTIONNAIRE, GUIDED_REVIEW_MINUTES,
     GUIDED_STEPS,
 };
@@ -528,6 +528,376 @@ fn step_view(guided: Guided, step: u8) -> AnyView {
         .into_any()
 }
 
+#[derive(Clone, Copy)]
+struct ReviewContext {
+    guided: Guided,
+    intake: StoredValue<CaseIntake>,
+    draft: DraftSaver,
+    submitting: RwSignal<bool>,
+    on_sent: Callback<()>,
+}
+
+fn answer_or_marker(
+    answers: &BTreeMap<String, String>,
+    markers: &BTreeMap<String, String>,
+    key: &str,
+) -> String {
+    let answer = answers.get(key).map(|value| value.trim()).unwrap_or_default();
+    if !answer.is_empty() {
+        return answer.to_string();
+    }
+    markers.get(key).cloned().unwrap_or_default()
+}
+
+fn or_not_answered(value: String) -> String {
+    if value.is_empty() {
+        "Not answered".to_string()
+    } else {
+        value
+    }
+}
+
+fn lives_in(answers: &BTreeMap<String, String>, markers: &BTreeMap<String, String>) -> String {
+    match answers
+        .get("Is the client located in New York State")
+        .map(|value| value.trim())
+    {
+        Some("Yes") => "New York State".to_string(),
+        Some("No") => {
+            let county = answer_or_marker(answers, markers, "Out-of-state county");
+            if county.is_empty() {
+                "Outside New York State".to_string()
+            } else {
+                format!("{county} (outside New York State)")
+            }
+        }
+        _ => or_not_answered(answer_or_marker(
+            answers,
+            markers,
+            "Is the client located in New York State",
+        )),
+    }
+}
+
+fn court_case_filed_in(
+    answers: &BTreeMap<String, String>,
+    markers: &BTreeMap<String, String>,
+) -> Option<String> {
+    let answer = |key: &str| answers.get(key).map(|value| value.trim()).unwrap_or_default();
+    if answer("Involves a legal matter") != "Yes" {
+        return None;
+    }
+    Some(match answer("Court case filed") {
+        "Yes" => match answer("Court case filed where the client lives") {
+            "Yes" => lives_in(answers, markers),
+            "No" => or_not_answered(answer_or_marker(
+                answers,
+                markers,
+                "Court case state and county",
+            )),
+            _ => or_not_answered(answer_or_marker(
+                answers,
+                markers,
+                "Court case filed where the client lives",
+            )),
+        },
+        "No" => "No court case filed".to_string(),
+        "Not sure" => "Not sure if a court case was filed".to_string(),
+        _ => or_not_answered(answer_or_marker(answers, markers, "Court case filed")),
+    })
+}
+
+fn support_needs(answers: &BTreeMap<String, String>) -> Vec<String> {
+    let yes = |key: &str| answers.get(key).is_some_and(|value| value.trim() == "Yes");
+    let mut needs = Vec::new();
+    for (key, label) in [
+        ("Family or matrimonial legal help needed", "Family or matrimonial legal"),
+        ("Immigration help needed", "Immigration"),
+        ("Mental health support wanted", "Mental health support"),
+        ("Employment help wanted", "Employment"),
+        ("Supervised visitation needed", "Supervised visitation"),
+    ] {
+        if yes(key) {
+            needs.push(label.to_string());
+        }
+    }
+    if let Some(resources) = answers.get("Resource or stabilization help needed") {
+        needs.extend(
+            resources
+                .split(american_separator())
+                .map(str::trim)
+                .filter(|part| !part.is_empty() && *part != "None")
+                .map(str::to_string),
+        );
+    }
+    needs
+}
+
+fn summary_item(term: &'static str, wide: bool, details: AnyView) -> AnyView {
+    view! {
+        <div class=if wide { "sm:col-span-2" } else { "" }>
+            <dt class=HINT>{term}</dt>
+            {details}
+        </div>
+    }
+    .into_any()
+}
+
+fn review_view(ctx: ReviewContext) -> AnyView {
+    let ReviewContext {
+        guided,
+        intake,
+        draft,
+        submitting,
+        on_sent,
+    } = ctx;
+    let answers = guided.answers;
+    let markers = guided.markers;
+    let send_error = RwSignal::new(String::new());
+    let case_id = guided.case_id.get_value();
+    let case_href = CaseTab::Overview.href(&case_id);
+    let (started_by, started_on, minutes_taken) = intake.with_value(|intake| {
+        (
+            intake.started_by_name.clone(),
+            intake.started_on.clone(),
+            intake.minutes_taken,
+        )
+    });
+
+    let summary = move || {
+        answers.with(|answers| {
+            markers.with(|markers| {
+                let name = client_name(answers);
+                let phone = answer_or_marker(answers, markers, "Phone");
+                let contact = answers.get("Safe contact methods").map(|value| value.trim().to_string()).unwrap_or_default();
+                let client_detail = [
+                    phone,
+                    if contact.is_empty() {
+                        String::new()
+                    } else {
+                        format!("safe to contact by {}", contact.to_lowercase())
+                    },
+                ]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" \u{00B7} ");
+                let topic = or_not_answered(answer_or_marker(answers, markers, "Inquiry topic"));
+                let legal = or_not_answered(answer_or_marker(answers, markers, "Involves a legal matter"));
+                let own_words = answer_or_marker(answers, markers, "Inquiry in the client's own words");
+                let needs = support_needs(answers);
+                let court = court_case_filed_in(answers, markers);
+                let minutes = if minutes_taken == 1 {
+                    "1 minute".to_string()
+                } else {
+                    format!("{minutes_taken} minutes")
+                };
+                view! {
+                    {summary_item("Client", false, view! {
+                        <dd class="font-bold">{or_not_answered(name)}</dd>
+                        <dd class=format!("{MUTED} text-[13.5px]")>{client_detail}</dd>
+                    }.into_any())}
+                    {summary_item("Intake", false, view! {
+                        <dd class="font-bold">{format!("{started_by}, by phone")}</dd>
+                        <dd class=format!("{MUTED} text-[13.5px]")>{format!("{started_on} \u{00B7} {minutes}")}</dd>
+                    }.into_any())}
+                    {summary_item("Inquiry", true, view! {
+                        <dd class="font-bold">{format!("{topic} \u{00B7} Legal matter: {legal}")}</dd>
+                        {(!own_words.is_empty()).then(|| view! {
+                            <dd class="text-[13.5px]">{format!("\u{201C}{own_words}\u{201D}")}</dd>
+                        })}
+                    }.into_any())}
+                    {summary_item("Lives in", false, view! {
+                        <dd class="font-bold">{lives_in(answers, markers)}</dd>
+                    }.into_any())}
+                    {court.map(|court| summary_item("Court case filed in", false, view! {
+                        <dd class="font-bold">{court}</dd>
+                    }.into_any()))}
+                    {summary_item("Support needs", true, if needs.is_empty() {
+                        view! { <dd class=MUTED>"None recorded"</dd> }.into_any()
+                    } else {
+                        view! {
+                            <dd class="mt-1 flex flex-wrap gap-1.5">
+                                {needs
+                                    .into_iter()
+                                    .map(|need| view! {
+                                        <span class="inline-flex items-center whitespace-nowrap rounded-full bg-info-50 px-[11px] py-[3px] text-[13px] font-semibold leading-5 text-info-700">
+                                            {need}
+                                        </span>
+                                    })
+                                    .collect_view()}
+                            </dd>
+                        }
+                        .into_any()
+                    })}
+                }
+                .into_any()
+            })
+        })
+    };
+
+    let open_items = Memo::new(move |_| {
+        let fields = answers.with(|answers| GENERAL_QUESTIONNAIRE.visible_fields(answers));
+        markers.with(|markers| {
+            fields
+                .into_iter()
+                .filter_map(|field| {
+                    markers
+                        .get(&field.key)
+                        .map(|marker| (field.label, field.step, marker.clone()))
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    let fix_items = Memo::new(move |_| {
+        let fields = answers.with(|answers| GENERAL_QUESTIONNAIRE.visible_fields(answers));
+        guided.errors.with(|errors| {
+            fields
+                .into_iter()
+                .filter_map(|field| {
+                    errors
+                        .get(&field.key)
+                        .map(|message| (field.label, field.step, message.clone()))
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+
+    let open_case_id = case_id.clone();
+    let open_list = move || {
+        let items = open_items.get();
+        if items.is_empty() {
+            return view! { <p class=format!("{MUTED} mt-3 text-[14.5px]")>"Nothing is marked Unknown, Declined or Not yet assessed."</p> }.into_any();
+        }
+        view! {
+            <ul class="mt-1">
+                {items
+                    .into_iter()
+                    .map(|(label, step, marker)| {
+                        let tone = if marker == "Not yet assessed" { Tone::Yellow } else { Tone::Sand };
+                        view! {
+                            <li class="flex flex-wrap items-center gap-3 border-t border-sand-300 py-3 first:border-t-0">
+                                <span class="min-w-0 flex-[1_1_260px]">
+                                    <span class="block font-semibold">{label}</span>
+                                    <span class=HINT>{step_title(step)}</span>
+                                </span>
+                                <StatusPill label=marker tone=tone />
+                                <a class=BTN_SM href=intake_href(&open_case_id, step)>"Answer now"</a>
+                            </li>
+                        }
+                    })
+                    .collect_view()}
+            </ul>
+        }
+        .into_any()
+    };
+
+    let fix_case_id = case_id.clone();
+    let fix_list = move || {
+        let items = fix_items.get();
+        if items.is_empty() {
+            return ().into_any();
+        }
+        let count = items.len();
+        view! {
+            <section class=format!("{CARD} {CARD_PAD} border-2 border-danger-600") aria-labelledby="fix-h">
+                <div class=CARD_HEAD>
+                    <h2 id="fix-h" class=SERIF_H2>"To fix"</h2>
+                    <span class="text-[13.5px] font-semibold text-danger-700">
+                        {if count == 1 {
+                            "1 answer is needed before you can send".to_string()
+                        } else {
+                            format!("{count} answers are needed before you can send")
+                        }}
+                    </span>
+                </div>
+                <ul class="mt-1">
+                    {items
+                        .into_iter()
+                        .map(|(label, step, message)| view! {
+                            <li class="flex flex-wrap items-center gap-3 border-t border-sand-300 py-3 first:border-t-0">
+                                <span class="min-w-0 flex-[1_1_260px]">
+                                    <span class="block font-semibold">{label}</span>
+                                    <span class=HINT>{format!("{} \u{00B7} {message}", step_title(step))}</span>
+                                </span>
+                                <a class=BTN_SM href=intake_href(&fix_case_id, step)>"Fix now"</a>
+                            </li>
+                        })
+                        .collect_view()}
+                </ul>
+            </section>
+        }
+        .into_any()
+    };
+
+    let send = move |_| {
+        if submitting.get_untracked() || !fix_items.with_untracked(Vec::is_empty) {
+            return;
+        }
+        draft.generation.update(|value| *value += 1);
+        submitting.set(true);
+        send_error.set(String::new());
+        let submitted = answers.get_untracked();
+        spawn_local(async move {
+            match case_intakes::send_intake_to_triage(guided.case_id.get_value(), submitted).await {
+                Ok(()) => {
+                    let _ = draft.dirty.try_set(false);
+                    on_sent.run(());
+                }
+                Err(e) => {
+                    let _ = submitting.try_set(false);
+                    let _ = send_error.try_set(err_text(e));
+                }
+            }
+        });
+    };
+
+    view! {
+        <h2 id="intake-step-h" class="sr-only">"Review and send"</h2>
+        <section class=format!("{CARD} border-2 border-peach-200 px-6 pt-5 pb-[22px]") aria-labelledby="summary-h">
+            <div class="-mx-6 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-6 pb-3.5">
+                <h2 id="summary-h" class="font-serif text-[20px] font-semibold text-slate-200">"Intake summary"</h2>
+                <span class=format!("{MUTED} text-[13.5px]")>"This is what the triage reviewer sees"</span>
+            </div>
+            <dl class="mt-4 grid gap-x-6 gap-y-3.5 text-[15px] sm:grid-cols-2">{summary}</dl>
+        </section>
+        {fix_list}
+        <section class=format!("{CARD} {CARD_PAD}") aria-labelledby="open-h">
+            <div class=CARD_HEAD>
+                <h2 id="open-h" class=SERIF_H2>"Still open"</h2>
+                <span class=format!("{MUTED} text-[13.5px]")>"None of these stop you from sending"</span>
+            </div>
+            {open_list}
+        </section>
+        <section class="flex items-start gap-3.5 rounded-card border border-info-200 bg-info-25 px-5 py-[18px]">
+            {icon(Icon::ArrowRight, "mt-1 h-5 w-5 flex-none text-info-700")}
+            <div class="flex-1">
+                <p class="font-bold">"Next: an operations admin reviews it"</p>
+                <p class="mt-0.5 text-[13.5px]">
+                    "They decide which service the case goes to, or refer it out. You don't assign the case. You'll see the decision on the case once it's made."
+                </p>
+            </div>
+        </section>
+        <Show when=move || !send_error.get().is_empty()>
+            <p class=ERRMSG role="alert">{move || send_error.get()}</p>
+        </Show>
+        <div class="flex flex-wrap items-center gap-2">
+            <button
+                type="button"
+                class=BTN_PRIMARY
+                prop:disabled=move || submitting.get() || !fix_items.with(Vec::is_empty)
+                on:click=send
+            >
+                {move || if submitting.get() { "Sending\u{2026}" } else { "Send summary to triage" }}
+                {icon(Icon::ArrowRight, "h-4 w-4 flex-none")}
+            </button>
+            <a class=BTN href=intake_href(&case_id, REVIEW_STEP - 1)>"Go back and edit"</a>
+            <a class=BTN href=case_href>"Save and finish later"</a>
+        </div>
+    }
+    .into_any()
+}
+
 #[component]
 pub fn GuidedIntake(
     case_id: String,
@@ -546,7 +916,6 @@ pub fn GuidedIntake(
     let prefill_note = RwSignal::new(String::new());
     let marker_error = RwSignal::new(String::new());
     let saved_label = RwSignal::new(String::new());
-    let _ = on_sent;
 
     if answers.with_untracked(BTreeMap::is_empty) {
         prefill_from_signup(case_sv, answers, ignore_next_change, prefill_note);
@@ -695,10 +1064,13 @@ pub fn GuidedIntake(
         let n = step.get();
         untrack(|| {
             if n == REVIEW_STEP {
-                return view! {
-                    <p class=MUTED>"Review comes next."</p>
-                }
-                .into_any();
+                return review_view(ReviewContext {
+                    guided,
+                    intake,
+                    draft,
+                    submitting,
+                    on_sent,
+                });
             }
             let case_id = case_sv.get_value();
             let back = (n > 1).then(|| {
