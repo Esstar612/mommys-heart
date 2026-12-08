@@ -96,6 +96,7 @@ pub async fn start(
 }
 
 pub async fn set_marker(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     case_id: &str,
     key: &str,
     marker: Option<&str>,
@@ -109,7 +110,7 @@ pub async fn set_marker(
             .bind(case_id)
             .bind(key)
             .bind(marker)
-            .execute(pool())
+            .execute(&mut **tx)
             .await?
         }
         None => {
@@ -119,7 +120,7 @@ pub async fn set_marker(
             )
             .bind(case_id)
             .bind(key)
-            .execute(pool())
+            .execute(&mut **tx)
             .await?
         }
     };

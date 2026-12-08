@@ -116,8 +116,10 @@ pub async fn set_intake_marker(
     key: String,
     marker: Option<String>,
 ) -> Result<(), ServerFnError> {
-    use crate::helpers::case_questionnaires::{is_field_key, ANSWER_MARKERS, GENERAL_QUESTIONNAIRE};
-    use crate::server::db::case_intakes;
+    use crate::helpers::case_questionnaires::{
+        answers_for, is_field_key, ANSWER_MARKERS, GENERAL_QUESTIONNAIRE,
+    };
+    use crate::server::db::{case_intakes, case_properties, pool};
 
     require_intake_access(&case_id).await?;
     if !is_field_key(&GENERAL_QUESTIONNAIRE, &key) {
@@ -128,9 +130,25 @@ pub async fn set_intake_marker(
             return Err(ServerFnError::new("Choose Unknown, Declined or Not yet assessed."));
         }
     }
-    let saved = case_intakes::set_marker(&case_id, &key, marker.as_deref())
+    let mut tx = pool().begin().await.map_err(ServerFnError::new)?;
+    lock_case(&mut tx, &case_id).await?;
+    if marker.is_some() {
+        let properties = case_properties::get_case_properties_with(&mut *tx, &case_id, true)
+            .await
+            .map_err(ServerFnError::new)?;
+        let answered = answers_for(&properties, &GENERAL_QUESTIONNAIRE)
+            .get(&key)
+            .is_some_and(|value| !value.trim().is_empty());
+        if answered {
+            return Err(ServerFnError::new(
+                "This question has an answer. Clear it before marking it.",
+            ));
+        }
+    }
+    let saved = case_intakes::set_marker(&mut tx, &case_id, &key, marker.as_deref())
         .await
         .map_err(ServerFnError::new)?;
+    tx.commit().await.map_err(ServerFnError::new)?;
     if saved {
         Ok(())
     } else {
