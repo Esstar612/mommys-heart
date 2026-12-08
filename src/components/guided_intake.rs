@@ -894,7 +894,7 @@ fn review_view(ctx: ReviewContext) -> AnyView {
                     {summary_item("Inquiry", true, view! {
                         <dd class="font-bold">{format!("{topic} \u{00B7} Legal matter: {legal}")}</dd>
                         {(!own_words.is_empty()).then(|| view! {
-                            <dd class="text-[13.5px]">{format!("\u{201C}{own_words}\u{201D}")}</dd>
+                            <dd class="text-[13.5px]">{format!("\"{own_words}\"")}</dd>
                         })}
                     }.into_any())}
                     {summary_item("Lives in", false, view! {
