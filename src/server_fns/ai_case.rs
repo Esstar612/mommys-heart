@@ -1,3 +1,4 @@
+use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::server_fns::case_plan::PlanAssignee;
@@ -291,7 +292,7 @@ pub struct NewerInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AiOverview {
+pub struct CaseAiOverview {
     pub summary: Option<SummaryView>,
     pub summary_shown: Option<SummaryView>,
     pub plan: Option<PlanView>,
@@ -311,7 +312,7 @@ pub struct AiRunState {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AiGenerationStatus {
+pub struct AiGenerationProgress {
     pub generating: bool,
     pub summary: Option<AiRunState>,
     pub plan: Option<AiRunState>,
@@ -326,6 +327,7 @@ pub struct SummaryEditInput {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApprovalTaskInput {
+    pub from_assignment: Option<usize>,
     pub role: String,
     pub task: String,
     pub assignee_id: String,
@@ -346,7 +348,7 @@ pub struct SourceGroup {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AiSources {
+pub struct AiSourceList {
     pub summary_version: Option<i32>,
     pub plan_version: Option<i32>,
     pub generated_at: String,
@@ -381,4 +383,445 @@ pub struct ActionDetail {
     pub past_actions: Vec<PastAction>,
     pub assignees: Vec<PlanAssignee>,
     pub can_decide: bool,
+}
+
+pub const MAX_REVIEW_EDITS: usize = 50;
+pub const MAX_APPROVAL_TASKS: usize = 10;
+
+#[server(prefix = "/api")]
+pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnError> {
+    use crate::server::ai_case::inputs;
+    use crate::server::config::AzureConfig;
+    use crate::server::db::ai_case;
+
+    let user = authorize(&case_id).await?;
+    let can_edit = can_edit(&user, &case_id).await;
+    let summary = ai_case::latest_summary(&case_id).await.map_err(db_error)?;
+    let summary_shown = match &summary {
+        Some(s) if s.status == AiRunStatus::Ready => Some(s.clone()),
+        _ => ai_case::latest_ready_summary(&case_id).await.map_err(db_error)?,
+    };
+    let plan = ai_case::latest_plan(&case_id).await.map_err(db_error)?;
+    let plan_shown = match &plan {
+        Some(p) if p.status == AiRunStatus::Ready => Some(p.clone()),
+        _ => ai_case::latest_ready_plan(&case_id).await.map_err(db_error)?,
+    };
+    let gathered = inputs::gather(&case_id).await.map_err(db_error)?;
+    let newer_info = match ai_case::latest_records_through(&case_id)
+        .await
+        .map_err(db_error)?
+    {
+        Some(through) => {
+            ai_case::newer_info(&case_id, through.unwrap_or(chrono::DateTime::UNIX_EPOCH))
+                .await
+                .map_err(db_error)?
+        }
+        None => NewerInfo::default(),
+    };
+    Ok(CaseAiOverview {
+        summary,
+        summary_shown,
+        plan,
+        plan_shown,
+        records_available: (gathered.records.len() + gathered.omitted_notes) as i64,
+        newer_info,
+        ai_configured: AzureConfig::from_env().is_configured(),
+        can_edit,
+    })
+}
+
+#[server(prefix = "/api")]
+pub async fn start_ai_generation(case_id: String, refresh: bool) -> Result<(), ServerFnError> {
+    use crate::server::ai_case::{start_generation, Starter};
+
+    let user = authorize_edit(&case_id).await?;
+    let actor = user.full_name();
+    start_generation(
+        &case_id,
+        Starter {
+            trigger: if refresh {
+                AiTrigger::Refresh
+            } else {
+                AiTrigger::Manual
+            },
+            trigger_note: "",
+            actor_user_id: Some(&user.id),
+            actor: &actor,
+        },
+    )
+    .await
+    .map_err(ServerFnError::new)
+}
+
+#[server(prefix = "/api")]
+pub async fn ai_generation_status(case_id: String) -> Result<AiGenerationProgress, ServerFnError> {
+    use crate::server::db::ai_case;
+
+    authorize(&case_id).await?;
+    let (summary, plan) = ai_case::latest_runs(&case_id).await.map_err(db_error)?;
+    let generating = [&summary, &plan]
+        .iter()
+        .any(|run| run.as_ref().is_some_and(|r| r.status == AiRunStatus::Generating));
+    Ok(AiGenerationProgress {
+        generating,
+        summary,
+        plan,
+    })
+}
+
+#[server(prefix = "/api")]
+pub async fn review_summary(
+    summary_id: String,
+    status: SummaryReviewStatus,
+    reason: String,
+    #[server(default)] edits: Vec<SummaryEditInput>,
+) -> Result<(), ServerFnError> {
+    use crate::server::db::ai_case::{self, ReviewInput};
+    use crate::server_fns::crm::{clean_text, MAX_LONG_TEXT};
+
+    let header = ai_case::summary_header(&summary_id)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| ServerFnError::new("Summary not found."))?;
+    let user = authorize_edit(&header.case_id).await?;
+    if header.status != AiRunStatus::Ready {
+        return Err(ServerFnError::new("Only a finished summary can be reviewed."));
+    }
+    if header.review_status != SummaryReviewStatus::NotReviewed {
+        return Err(ServerFnError::new("This summary has already been reviewed."));
+    }
+    let reason = clean_text(&reason, "reason", MAX_LONG_TEXT).map_err(ServerFnError::new)?;
+    let mut cleaned = Vec::with_capacity(edits.len());
+    for edit in &edits {
+        let removed =
+            clean_text(&edit.removed, "removed text", MAX_LONG_TEXT).map_err(ServerFnError::new)?;
+        let added =
+            clean_text(&edit.added, "added text", MAX_LONG_TEXT).map_err(ServerFnError::new)?;
+        if removed.is_empty() && added.is_empty() {
+            continue;
+        }
+        cleaned.push(SummaryEditInput {
+            section: edit.section,
+            removed,
+            added,
+        });
+    }
+    match status {
+        SummaryReviewStatus::NotReviewed => {
+            return Err(ServerFnError::new("Choose reviewed or reviewed with edits."));
+        }
+        SummaryReviewStatus::Reviewed if !cleaned.is_empty() => {
+            return Err(ServerFnError::new(
+                "You recorded edits. Mark the summary as reviewed with edits.",
+            ));
+        }
+        SummaryReviewStatus::ReviewedWithEdits if cleaned.is_empty() => {
+            return Err(ServerFnError::new("Record at least one edit."));
+        }
+        SummaryReviewStatus::ReviewedWithEdits if reason.is_empty() => {
+            return Err(ServerFnError::new("Give a reason for the edits."));
+        }
+        _ => {}
+    }
+    if cleaned.len() > MAX_REVIEW_EDITS {
+        return Err(ServerFnError::new(format!(
+            "A review can record at most {MAX_REVIEW_EDITS} edits."
+        )));
+    }
+    ai_case::review_summary(ReviewInput {
+        summary_id: &summary_id,
+        status,
+        reason: &reason,
+        edits: &cleaned,
+        actor_user_id: &user.id,
+        actor: &user.full_name(),
+    })
+    .await
+    .map_err(db_error)
+}
+
+#[server(prefix = "/api")]
+pub async fn decide_action(
+    action_id: String,
+    decision: ActionDecision,
+    reason: String,
+    #[server(default)] tasks: Vec<ApprovalTaskInput>,
+) -> Result<(), ServerFnError> {
+    use crate::server::db::ai_case::{self, NewDecision};
+    use crate::server::db::case_plan;
+    use crate::server_fns::crm::{clean_date, clean_text, MAX_LONG_TEXT, MAX_SHORT_TEXT};
+
+    let header = ai_case::action_header(&action_id)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| ServerFnError::new("Proposed action not found."))?;
+    let user = authorize_edit(&header.case_id).await?;
+    let reason = clean_text(&reason, "reason", MAX_LONG_TEXT).map_err(ServerFnError::new)?;
+    if decision != ActionDecision::Approved && reason.is_empty() {
+        return Err(ServerFnError::new(format!(
+            "Give a reason to {} this action.",
+            if decision == ActionDecision::Deferred {
+                "defer"
+            } else {
+                "reject"
+            }
+        )));
+    }
+
+    let mut approved = Vec::new();
+    let mut edits = Vec::new();
+    if decision == ActionDecision::Approved {
+        if tasks.is_empty() {
+            return Err(ServerFnError::new(
+                "Assign at least one task to someone on this case.",
+            ));
+        }
+        if tasks.len() > MAX_APPROVAL_TASKS {
+            return Err(ServerFnError::new(format!(
+                "An action can have at most {MAX_APPROVAL_TASKS} tasks."
+            )));
+        }
+        let assignees = case_plan::assignees(&header.case_id)
+            .await
+            .map_err(db_error)?;
+        let earliest = (chrono::Local::now() - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        for task in &tasks {
+            let assignee = assignees
+                .iter()
+                .find(|a| a.id == task.assignee_id)
+                .ok_or_else(|| ServerFnError::new("Choose someone who is on this case for each task."))?;
+            let role = clean_text(&task.role, "role", MAX_SHORT_TEXT).map_err(ServerFnError::new)?;
+            let text = clean_text(&task.task, "task", MAX_LONG_TEXT).map_err(ServerFnError::new)?;
+            let follow_up_on =
+                clean_date(&task.follow_up_on, "follow-up date").map_err(ServerFnError::new)?;
+            if !follow_up_on.is_empty() && follow_up_on < earliest {
+                return Err(ServerFnError::new("The follow-up date can't be in the past."));
+            }
+            match task
+                .from_assignment
+                .and_then(|i| header.team_assignments.get(i))
+            {
+                Some(proposed) => {
+                    if proposed.role != role {
+                        edits.push(DecisionEdit {
+                            field: "Responsible role".into(),
+                            removed: proposed.role.clone(),
+                            added: role.clone(),
+                        });
+                    }
+                    if proposed.task != text {
+                        edits.push(DecisionEdit {
+                            field: format!("Task for {role}"),
+                            removed: proposed.task.clone(),
+                            added: text.clone(),
+                        });
+                    }
+                }
+                None => edits.push(DecisionEdit {
+                    field: "Added task".into(),
+                    removed: String::new(),
+                    added: format!("{role}: {text}"),
+                }),
+            }
+            approved.push(ApprovedTask {
+                role,
+                task: text,
+                assignee_id: assignee.id.clone(),
+                assignee_name: assignee.name.clone(),
+                follow_up_on,
+            });
+        }
+    }
+
+    ai_case::decide(NewDecision {
+        action_id: &action_id,
+        case_id: &header.case_id,
+        decision,
+        reason: &reason,
+        edits,
+        tasks: approved,
+        actor_user_id: &user.id,
+        actor: &user.full_name(),
+    })
+    .await
+    .map_err(db_error)
+}
+
+#[server(prefix = "/api")]
+pub async fn summary_history(case_id: String) -> Result<Vec<SummaryView>, ServerFnError> {
+    authorize(&case_id).await?;
+    crate::server::db::ai_case::summary_history(&case_id)
+        .await
+        .map_err(db_error)
+}
+
+#[server(prefix = "/api")]
+pub async fn plan_history(case_id: String) -> Result<Vec<PlanView>, ServerFnError> {
+    authorize(&case_id).await?;
+    crate::server::db::ai_case::plan_history(&case_id)
+        .await
+        .map_err(db_error)
+}
+
+#[server(prefix = "/api")]
+pub async fn ai_sources(case_id: String) -> Result<AiSourceList, ServerFnError> {
+    use crate::helpers::new_case_folders::NEW_CASE_FOLDERS;
+    use crate::server::db::ai_case;
+
+    authorize(&case_id).await?;
+    let summary = ai_case::latest_ready_summary(&case_id)
+        .await
+        .map_err(db_error)?;
+    let plan = ai_case::latest_ready_plan(&case_id).await.map_err(db_error)?;
+    let mut groups: Vec<SourceGroup> = SourceKind::ALL
+        .iter()
+        .map(|kind| SourceGroup {
+            kind: *kind,
+            records: Vec::new(),
+        })
+        .collect();
+    let used = summary
+        .iter()
+        .flat_map(|s| s.sources.iter().map(|r| (r, true)))
+        .chain(plan.iter().flat_map(|p| p.sources.iter().map(|r| (r, false))));
+    for (record, from_summary) in used {
+        let Some(group) = groups.iter_mut().find(|g| g.kind == record.kind) else {
+            continue;
+        };
+        let existing = group.records.iter_mut().find(|u| {
+            u.record.record_id == record.record_id && u.record.label == record.label
+        });
+        match existing {
+            Some(usage) => {
+                usage.in_summary |= from_summary;
+                usage.in_plan |= !from_summary;
+            }
+            None => group.records.push(SourceUsage {
+                record: record.clone(),
+                in_summary: from_summary,
+                in_plan: !from_summary,
+            }),
+        }
+    }
+    groups.retain(|g| !g.records.is_empty());
+    Ok(AiSourceList {
+        summary_version: summary.as_ref().and_then(|s| s.version_no),
+        plan_version: plan.as_ref().and_then(|p| p.version_no),
+        generated_at: summary
+            .as_ref()
+            .map(|s| s.finished_at.clone())
+            .unwrap_or_default(),
+        groups,
+        draft_notes: ai_case::draft_note_count(&case_id)
+            .await
+            .map_err(db_error)?,
+        folders_not_connected: NEW_CASE_FOLDERS
+            .iter()
+            .map(|f| f.name.to_string())
+            .collect(),
+    })
+}
+
+#[server(prefix = "/api")]
+pub async fn ai_action_detail(action_id: String) -> Result<ActionDetail, ServerFnError> {
+    use crate::server::db::{ai_case, case_plan};
+
+    let header = ai_case::action_header(&action_id)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| ServerFnError::new("Proposed action not found."))?;
+    let user = authorize(&header.case_id).await?;
+    let plan = ai_case::plan(&header.plan_id)
+        .await
+        .map_err(db_error)?
+        .filter(|p| p.status == AiRunStatus::Ready)
+        .ok_or_else(|| ServerFnError::new("Proposed action not found."))?;
+    let plan_version = plan.version_no.unwrap_or_default();
+    let index = plan
+        .actions
+        .iter()
+        .position(|a| a.id == action_id)
+        .ok_or_else(|| ServerFnError::new("Proposed action not found."))?;
+    let latest = ai_case::latest_ready_plan_id(&header.case_id)
+        .await
+        .map_err(db_error)?;
+    let plan_is_latest = latest.as_deref() == Some(plan.id.as_str());
+    let can_edit = can_edit(&user, &header.case_id).await;
+    let action = plan.actions[index].clone();
+    let past_actions = ai_case::prior_decided_actions(&header.case_id)
+        .await
+        .map_err(db_error)?
+        .into_iter()
+        .map(|p| p.past)
+        .filter(|p| p.plan_version < plan_version)
+        .collect();
+    let assignees = if can_edit {
+        case_plan::assignees(&header.case_id)
+            .await
+            .map_err(db_error)?
+    } else {
+        Vec::new()
+    };
+    Ok(ActionDetail {
+        case_id: header.case_id,
+        plan_id: plan.id.clone(),
+        plan_version,
+        plan_is_latest,
+        position: index + 1,
+        total: plan.actions.len(),
+        prev_action_id: index
+            .checked_sub(1)
+            .and_then(|i| plan.actions.get(i))
+            .map(|a| a.id.clone()),
+        next_action_id: plan.actions.get(index + 1).map(|a| a.id.clone()),
+        can_decide: can_edit && plan_is_latest && action.decision.is_none(),
+        action,
+        sources: plan.sources,
+        past_actions,
+        assignees,
+    })
+}
+
+#[cfg(feature = "ssr")]
+async fn authorize(case_id: &str) -> Result<crate::server_fns::users::User, ServerFnError> {
+    use crate::server::permissions::{require_cap, require_user};
+    use crate::server_fns::capabilities::CaseCapability;
+
+    let user = require_user().await?;
+    crate::server_fns::crm::require_staff(&user)?;
+    require_cap(&user, case_id, CaseCapability::ViewCase).await?;
+    Ok(user)
+}
+
+#[cfg(feature = "ssr")]
+async fn authorize_edit(case_id: &str) -> Result<crate::server_fns::users::User, ServerFnError> {
+    use crate::server::permissions::require_cap;
+    use crate::server_fns::capabilities::CaseCapability;
+
+    let user = authorize(case_id).await?;
+    require_cap(&user, case_id, CaseCapability::EditCase).await?;
+    Ok(user)
+}
+
+#[cfg(feature = "ssr")]
+async fn can_edit(user: &crate::server_fns::users::User, case_id: &str) -> bool {
+    use crate::server::permissions::require_cap;
+    use crate::server_fns::capabilities::CaseCapability;
+
+    require_cap(user, case_id, CaseCapability::EditCase)
+        .await
+        .is_ok()
+}
+
+#[cfg(feature = "ssr")]
+fn db_error(error: sqlx::Error) -> ServerFnError {
+    match error {
+        sqlx::Error::Protocol(message) => ServerFnError::new(message),
+        other => {
+            tracing::warn!("AI case request failed: {other}");
+            ServerFnError::new("Something went wrong. Try again.")
+        }
+    }
 }
