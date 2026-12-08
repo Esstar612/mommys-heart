@@ -100,8 +100,14 @@ pub async fn save_case_questionnaire(
 
     let questionnaire = questionnaire(&questionnaire_slug)
         .ok_or_else(|| ServerFnError::new("Questionnaire not found."))?;
+    let mut tx = crate::server::db::pool().begin().await.map_err(ServerFnError::new)?;
+    sqlx::query("SELECT id FROM cases WHERE id = $1 FOR UPDATE")
+        .bind(&case_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(ServerFnError::new)?;
     let markers = if questionnaire.slug == GENERAL_QUESTIONNAIRE.slug {
-        match case_intakes::get(&case_id).await.map_err(ServerFnError::new)? {
+        match case_intakes::get_with(&mut *tx, &case_id).await.map_err(ServerFnError::new)? {
             Some(intake) if intake.sent_to_triage_at.is_none() => {
                 return Err(ServerFnError::new(
                     "This intake is in progress. Send it to triage from the guided intake.",
@@ -114,7 +120,6 @@ pub async fn save_case_questionnaire(
         BTreeMap::new()
     };
     let actor = user.full_name();
-    let mut tx = crate::server::db::pool().begin().await.map_err(ServerFnError::new)?;
     let outcome =
         submit_questionnaire_in(&mut tx, &case_id, questionnaire, &answers, &markers).await?;
     tx.commit().await.map_err(ServerFnError::new)?;

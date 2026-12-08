@@ -20,6 +20,14 @@ pub async fn get_case_properties(
     case_id: &str,
     include_volunteer_only: bool,
 ) -> Result<Vec<CaseProperty>, sqlx::Error> {
+    get_case_properties_with(pool(), case_id, include_volunteer_only).await
+}
+
+pub async fn get_case_properties_with<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    case_id: &str,
+    include_volunteer_only: bool,
+) -> Result<Vec<CaseProperty>, sqlx::Error> {
     let rows: Vec<(String, String, String, String)> = sqlx::query_as(
         "SELECT key, value, section, visibility FROM case_properties
          WHERE case_id = $1 AND ($2 OR visibility <> $3)
@@ -28,7 +36,7 @@ pub async fn get_case_properties(
     .bind(case_id)
     .bind(include_volunteer_only)
     .bind(Visibility::VolunteerOnly.slug())
-    .fetch_all(pool())
+    .fetch_all(executor)
     .await?;
 
     Ok(rows

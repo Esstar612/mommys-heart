@@ -55,6 +55,29 @@ async fn require_intake_access(
     Ok(user)
 }
 
+#[cfg(feature = "ssr")]
+fn sender_name(user: &crate::server_fns::users::User) -> String {
+    let name = user.full_name();
+    if name.trim().is_empty() {
+        user.email.clone()
+    } else {
+        name
+    }
+}
+
+#[cfg(feature = "ssr")]
+async fn lock_case(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
+) -> Result<(), ServerFnError> {
+    sqlx::query("SELECT id FROM cases WHERE id = $1 FOR UPDATE")
+        .bind(case_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(ServerFnError::new)?;
+    Ok(())
+}
+
 #[server(prefix = "/api")]
 pub async fn load_case_intake(case_id: String) -> Result<Option<CaseIntake>, ServerFnError> {
     use crate::server::db::case_intakes;
@@ -69,18 +92,21 @@ pub async fn load_case_intake(case_id: String) -> Result<Option<CaseIntake>, Ser
 #[server(prefix = "/api")]
 pub async fn start_phone_intake(case_id: String) -> Result<CaseIntake, ServerFnError> {
     use crate::helpers::case_questionnaires::{is_complete, GENERAL_QUESTIONNAIRE};
-    use crate::server::db::{case_intakes, case_properties};
+    use crate::server::db::{case_intakes, case_properties, pool};
 
     let user = require_intake_access(&case_id).await?;
-    let properties = case_properties::get_case_properties(&case_id, true)
+    let mut tx = pool().begin().await.map_err(ServerFnError::new)?;
+    lock_case(&mut tx, &case_id).await?;
+    let properties = case_properties::get_case_properties_with(&mut *tx, &case_id, true)
         .await
         .map_err(ServerFnError::new)?;
     if is_complete(&properties, &GENERAL_QUESTIONNAIRE) {
         return Err(ServerFnError::new("The general intake is already complete."));
     }
-    let row = case_intakes::start(&case_id, "phone", &user.id, &user.full_name())
+    let row = case_intakes::start(&mut tx, &case_id, "phone", &user.id, &sender_name(&user))
         .await
         .map_err(ServerFnError::new)?;
+    tx.commit().await.map_err(ServerFnError::new)?;
     Ok(row.into())
 }
 
@@ -120,7 +146,8 @@ pub async fn send_intake_to_triage(
     answers: BTreeMap<String, String>,
 ) -> Result<(), ServerFnError> {
     use crate::helpers::case_questionnaires::{
-        open_markers, supervised_visitation_conflict, GENERAL_QUESTIONNAIRE, REFERRAL_SOURCE_KEY,
+        is_complete, open_markers, supervised_visitation_conflict, GENERAL_QUESTIONNAIRE,
+        REFERRAL_SOURCE_KEY,
     };
     use crate::helpers::sections;
     use crate::helpers::visibility::Visibility;
@@ -129,13 +156,15 @@ pub async fn send_intake_to_triage(
     use crate::server_fns::case_properties::{record_submission, submit_questionnaire_in};
 
     let user = require_intake_access(&case_id).await?;
-    let actor = user.full_name();
+    let actor = sender_name(&user);
     let mut tx = pool().begin().await.map_err(ServerFnError::new)?;
-    sqlx::query("SELECT id FROM cases WHERE id = $1 FOR UPDATE")
-        .bind(&case_id)
-        .execute(&mut *tx)
+    lock_case(&mut tx, &case_id).await?;
+    let properties = case_properties::get_case_properties_with(&mut *tx, &case_id, true)
         .await
         .map_err(ServerFnError::new)?;
+    if is_complete(&properties, &GENERAL_QUESTIONNAIRE) {
+        return Err(ServerFnError::new("The general intake is already complete."));
+    }
     let Some(claimed) = case_intakes::claim_send(&mut tx, &case_id, &user.id, &actor)
         .await
         .map_err(ServerFnError::new)?
