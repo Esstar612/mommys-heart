@@ -22,6 +22,8 @@ const MAX_INPUT_CHARS: usize = 60_000;
 const MAX_RECORD_CHARS: usize = 12_000;
 const MAX_MEMO_CHARS: usize = 8_000;
 const MAX_TASK_CHARS: usize = 1_500;
+const MEMO_SHARE: usize = 4;
+const TASK_SHARE: usize = 8;
 const CLIENT_CASE: &str = "the client's case";
 
 const GENERAL_INTAKE_KEYS: &[&str] = &[
@@ -218,8 +220,8 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
     fixed.extend(intake_record(case_id, &properties, started));
     fixed.extend(legal_matter_record(case_id, &properties));
 
-    let mut droppable: Vec<(bool, InputRecord)> = Vec::new();
     let (mut staff, mut legacy) = (0, 0);
+    let mut note_records: Vec<InputRecord> = Vec::new();
     for note in &notes {
         let is_legacy = note.state == "legacy";
         let ref_id = if is_legacy {
@@ -229,32 +231,39 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
             staff += 1;
             format!("n{staff}")
         };
-        droppable.push((true, note_record(note, ref_id, is_legacy)));
+        note_records.push(note_record(note, ref_id, is_legacy));
     }
-    for (index, memo) in memos.iter().enumerate() {
-        droppable.push((false, memo_record(index, memo)));
-    }
-    for (index, action) in plan.iter().enumerate() {
-        droppable.push((false, task_record(index, action)));
-    }
-    for (index, contact) in contacts.iter().enumerate() {
-        droppable.push((false, contact_record(index, contact)));
-    }
+    let memo_records: Vec<InputRecord> =
+        memos.iter().enumerate().map(|(i, m)| memo_record(i, m)).collect();
+    let task_records: Vec<InputRecord> =
+        plan.iter().enumerate().map(|(i, a)| task_record(i, a)).collect();
+    let contact_records: Vec<InputRecord> =
+        contacts.iter().enumerate().map(|(i, c)| contact_record(i, c)).collect();
 
-    let fixed_chars: usize = fixed.iter().map(|r| r.text.len()).sum();
-    let mut droppable_chars: usize = droppable.iter().map(|(_, r)| r.text.len()).sum();
-    let (mut omitted_notes, mut omitted_other) = (0, 0);
-    while fixed_chars + droppable_chars > MAX_INPUT_CHARS && !droppable.is_empty() {
-        let (is_note, dropped) = droppable.remove(0);
-        droppable_chars -= dropped.text.len();
-        if is_note {
-            omitted_notes += 1;
-        } else {
-            omitted_other += 1;
-        }
-    }
+    let mut omitted_other = 0;
+    let memo_records =
+        keep_newest(memo_records, MAX_INPUT_CHARS / MEMO_SHARE, &mut omitted_other);
+    let task_records =
+        keep_newest(task_records, MAX_INPUT_CHARS / TASK_SHARE, &mut omitted_other);
+    let others: usize = [&fixed, &memo_records, &task_records, &contact_records]
+        .iter()
+        .flat_map(|list| list.iter())
+        .map(|r| r.text.len())
+        .sum();
+    let mut omitted_notes = 0;
+    let note_records = keep_newest(
+        note_records,
+        MAX_INPUT_CHARS.saturating_sub(others),
+        &mut omitted_notes,
+    );
+    let droppable: Vec<InputRecord> = note_records
+        .into_iter()
+        .chain(memo_records)
+        .chain(task_records)
+        .chain(contact_records)
+        .collect();
 
-    let mut records: Vec<InputRecord> = droppable.into_iter().map(|(_, r)| r).collect();
+    let mut records = droppable;
     records.extend(fixed);
     Ok(CaseInputs {
         records,
@@ -262,6 +271,19 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
         omitted_notes,
         omitted_other,
     })
+}
+
+fn keep_newest(
+    mut records: Vec<InputRecord>,
+    budget: usize,
+    omitted: &mut usize,
+) -> Vec<InputRecord> {
+    let mut total: usize = records.iter().map(|r| r.text.len()).sum();
+    while total > budget && records.len() > 1 {
+        total -= records.remove(0).text.len();
+        *omitted += 1;
+    }
+    records
 }
 
 #[allow(clippy::too_many_arguments)]
