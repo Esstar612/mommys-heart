@@ -490,7 +490,7 @@ pub fn CaseSignupTermsPage() -> impl IntoView {
                             aria-describedby=move || (!read_to_end.get()).then_some("accept-hint")
                             on:change=move |event| accepted.set(event_target_checked(&event))
                         />
-                        <span class="font-semibold">{CONSENT_CHECKBOX_LABEL}</span>
+                        <span class="font-semibold">"I have read and accept the service agreement"</span>
                     </label>
                     <Show when=move || !read_to_end.get()>
                         <p id="accept-hint" class=format!("{HINT} mt-1.5 flex items-center gap-1.5")>
@@ -530,7 +530,7 @@ impl Field {
     fn id(self) -> &'static str {
         match self {
             Field::Details(field) => match field {
-                DetailsField::Consent => "apply-legal-name",
+                DetailsField::Consent => "apply-consent",
                 DetailsField::LegalName => "apply-legal-name",
                 DetailsField::Signature => "apply-signature",
                 DetailsField::Email => "apply-email",
@@ -664,6 +664,47 @@ fn TextField(
 }
 
 #[component]
+fn ConsentCheckbox(
+    checked: Signal<bool>,
+    on_change: Callback<bool>,
+    error: Signal<Option<String>>,
+) -> impl IntoView {
+    let id = Field::Details(DetailsField::Consent).id();
+    let error_id = format!("{id}-e");
+    let label_class = move || {
+        let tone = if error.with(Option::is_some) {
+            "border-2 border-danger-600 bg-danger-50"
+        } else if checked.get() {
+            "border border-peach-300 bg-peach-100"
+        } else {
+            "border border-slate-700 bg-white"
+        };
+        format!("flex min-h-11 cursor-pointer items-start gap-2.5 rounded-xl px-3.5 py-3 {tone}")
+    };
+    view! {
+        <div class=FIELD>
+            <label class=label_class>
+                <input
+                    id=id
+                    type="checkbox"
+                    required=true
+                    class="mt-px h-[22px] w-[22px] flex-none accent-primary-600"
+                    aria-invalid=move || error.with(Option::is_some).then_some("true")
+                    aria-describedby=move || error.with(Option::is_some).then_some(format!("{id}-e"))
+                    prop:checked=move || checked.get()
+                    on:change=move |event| on_change.run(event_target_checked(&event))
+                />
+                <span class="font-semibold">
+                    {CONSENT_CHECKBOX_LABEL}
+                    <span class="text-danger-700" aria-hidden="true">" *"</span>
+                </span>
+            </label>
+            {move || error.get().map(|message| view! { <ErrorMessage id=error_id.clone() message /> })}
+        </div>
+    }
+}
+
+#[component]
 fn Section(
     id: &'static str,
     #[prop(into)] title: String,
@@ -761,9 +802,8 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
         if !attempted.get() {
             return Vec::new();
         }
-        let mut signed = details.get();
-        signed.electronic_consent = true;
-        let mut errors: Vec<FieldError<Field>> = signed
+        let mut errors: Vec<FieldError<Field>> = details
+            .get()
             .field_errors()
             .into_iter()
             .map(|error| FieldError {
@@ -830,9 +870,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                 focus_summary();
                 return;
             }
-            let mut signed = details.get_untracked();
-            signed.electronic_consent = true;
-            let signed = signed.normalized();
+            let signed = details.get_untracked().normalized();
             let summary = message.get_untracked().trim().to_string();
             let (password, confirmation) = (password.get_untracked(), confirmation.get_untracked());
             pending.set(true);
@@ -964,6 +1002,11 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                 }
             >
                 <Section id="apply-s-signature" title="Signature">
+                    <ConsentCheckbox
+                        checked=Signal::derive(move || details.with(|d| d.electronic_consent))
+                        on_change=Callback::new(move |on: bool| details.update(|d| d.electronic_consent = on))
+                        error=error_for(Field::Details(DetailsField::Consent))
+                    />
                     <div class=GRID>
                         <TextField
                             field=Field::Details(DetailsField::LegalName)

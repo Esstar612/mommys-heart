@@ -214,7 +214,7 @@ impl ClientAgreementDetails {
         if !self.electronic_consent {
             push(
                 Consent,
-                "Service agreement: accept it before you continue",
+                "Electronic signature consent: check the box",
                 "Click the acknowledgment box to adopt your typed name as your electronic signature.",
             );
         }
