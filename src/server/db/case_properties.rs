@@ -89,7 +89,7 @@ fn for_new_case() -> Vec<CaseProperty> {
         .collect()
 }
 
-/// Insert the standing fields, filling any blank one an `extra` property shares a key and visibility with.
+/// Insert the standing fields, filling any blank one an `extra` property shares a key, section and visibility with.
 pub async fn add_for_new_case(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     case_id: &str,
@@ -99,6 +99,7 @@ pub async fn add_for_new_case(
     for property in extra {
         let standing = starting.iter_mut().find(|standing| {
             standing.key == property.key
+                && standing.section == property.section
                 && standing.visibility == property.visibility
                 && standing.value.is_empty()
         });
