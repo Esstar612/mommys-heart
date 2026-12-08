@@ -595,13 +595,13 @@ fn password_errors(password: &str, confirmation: &str) -> Vec<FieldError<Field>>
         errors.push(FieldError::new(
             Field::Password,
             "Password: choose a password",
-            "Choose a password of at least 8 characters.",
+            &format!("Choose a password of at least {MIN_PASSWORD_LENGTH} characters."),
         ));
     } else if password.chars().count() < MIN_PASSWORD_LENGTH {
         errors.push(FieldError::new(
             Field::Password,
-            "Password: use at least 8 characters",
-            "Use at least 8 characters.",
+            &format!("Password: use at least {MIN_PASSWORD_LENGTH} characters"),
+            &format!("Use at least {MIN_PASSWORD_LENGTH} characters."),
         ));
     }
     if !password.is_empty() && confirmation.is_empty() {
@@ -1335,7 +1335,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                         <PasswordField
                             field=Field::Password
                             label="Password"
-                            hint=Some("At least 8 characters.")
+                            hint=Some(format!("At least {MIN_PASSWORD_LENGTH} characters."))
                             input_type=Signal::derive(password_type)
                             value=password
                             error=error_for(Field::Password)
@@ -1387,7 +1387,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
 fn PasswordField(
     field: Field,
     label: &'static str,
-    hint: Option<&'static str>,
+    hint: Option<String>,
     input_type: Signal<&'static str>,
     value: RwSignal<String>,
     error: Signal<Option<String>>,
@@ -1395,15 +1395,14 @@ fn PasswordField(
     let id = field.id();
     let hint_id = format!("{id}-h");
     let error_id = format!("{id}-e");
-    let invalid = INPUT
-        .replace("border border-sand-500", "border-2 border-danger-600")
-        .replace("bg-white", "bg-danger-50");
+    let invalid = invalid_input();
+    let has_hint = hint.is_some();
     let described_by = {
         let hint_id = hint_id.clone();
         let error_id = error_id.clone();
         move || {
             let mut ids = Vec::new();
-            if hint.is_some() {
+            if has_hint {
                 ids.push(hint_id.clone());
             }
             if error.with(Option::is_some) {
