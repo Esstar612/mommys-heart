@@ -4,7 +4,8 @@ use leptos_router::hooks::use_navigate;
 
 use super::{
     action_href, card_header, copy_with_status, eligibility_label, has_deadline, loading_card,
-    month_day, newer_breakdown, newer_fact, pill, plan_badge, priority_tone, quoted, source_label,
+    month_day, newer_breakdown, newer_fact, pill, plan_badge, priority_tone, quoted,
+    restricted_notice, source_label,
     status_pill, when, when_long, ActionStatus, AiOverview, CardHeader, MenuItem, MoreMenu,
     AI_BODY, AI_CARD, AI_FOOT, BTN_BLUE, BTN_SOFT, NOTICE, NOTICE_RED, NOTICE_YELLOW,
 };
@@ -243,8 +244,11 @@ fn plan_card(
     let failed = latest.as_ref().is_some_and(|p| p.status == AiRunStatus::Failed);
     let can_start = ov.can_edit && ov.ai_configured;
     let out_of_date = ov.newer_info.count > 0 && !generating;
+    let restricted = shown.as_ref().is_some_and(|p| p.restricted);
     let changes = match (&shown, ai.previous_plan.get()) {
-        (Some(current), Some(previous)) => plan_changes(current, &previous),
+        (Some(current), Some(previous)) if !current.restricted && !previous.restricted => {
+            plan_changes(current, &previous)
+        }
         _ => Vec::new(),
     };
     let pending = pending_changes(&changes);
@@ -269,6 +273,8 @@ fn plan_card(
         (label.to_string(), Tone::Red, Some(Icon::Alert))
     } else if shown.is_none() {
         ("Not generated".to_string(), Tone::Sand, None)
+    } else if restricted {
+        ("Restricted".to_string(), Tone::Sand, Some(Icon::Lock))
     } else if out_of_date {
         ("Out of date".to_string(), Tone::Yellow, Some(Icon::Warning))
     } else if pending > 0 {
@@ -287,7 +293,9 @@ fn plan_card(
             ("Newer info", "Included".to_string()),
         ],
         (Some(p), _) => {
-            let review = if decided == total && total > 0 {
+            let review = if p.restricted {
+                "Not shown".to_string()
+            } else if decided == total && total > 0 {
                 decision_tally(p)
             } else {
                 format!("{decided} of {total} actions")
@@ -335,7 +343,7 @@ fn plan_card(
         } else {
             format!("Review proposed changes ({listed})")
         };
-        let items = vec![
+        let mut items = vec![
             MenuItem {
                 label: "View plan history".to_string(),
                 disabled: false,
@@ -346,17 +354,19 @@ fn plan_card(
                 disabled: !can_start || generating,
                 run: Callback::new(move |_| ai.start(true)),
             },
-            MenuItem {
+        ];
+        if !p.restricted {
+            items.push(MenuItem {
                 label: "Copy".to_string(),
                 disabled: false,
                 run: Callback::new(move |_| copy_with_status(text.clone(), copied)),
-            },
-            MenuItem {
+            });
+            items.push(MenuItem {
                 label: changes_label,
                 disabled: listed == 0,
                 run: Callback::new(move |_| reviewing_changes.set(true)),
-            },
-        ];
+            });
+        }
         view! {
             <A href=super::sources_href(&case_id) attr:class=BTN_SOFT>
                 {icon(Icon::Link, "h-4 w-4 flex-none")}
@@ -521,6 +531,9 @@ fn plan_card(
                 </p>
             }
         });
+        if p.restricted {
+            return view! { {possibly_outdated} {restricted_notice(&p.restricted_message)} }.into_any();
+        }
         let rows = p
             .actions
             .iter()
@@ -532,10 +545,11 @@ fn plan_card(
             {empty}
             <ol class="flex flex-col gap-3" aria-label="Proposed actions">{rows}</ol>
         }
+        .into_any()
     });
 
     let footer = shown.is_some().then(|| {
-        let note = if ov.can_edit {
+        let note = if ov.can_edit && !restricted {
             "Nothing becomes a task until a reviewer approves it. Open an action to approve, edit, defer or reject it."
         } else {
             "Nothing becomes a task until a reviewer approves it."

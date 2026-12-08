@@ -120,6 +120,16 @@ pub fn newer_fact(newer: &NewerInfo) -> String {
     }
 }
 
+pub fn restricted_notice(message: &str) -> AnyView {
+    view! {
+        <div role="note" class=format!("{NOTICE} border border-slate-700 bg-sand-50 text-slate-200")>
+            {icon(Icon::Lock, "mt-0.5 h-[18px] w-[18px] flex-none")}
+            <p>{message.to_string()}</p>
+        </div>
+    }
+    .into_any()
+}
+
 pub fn quoted(text: &str) -> String {
     if text.chars().next().is_some_and(char::is_lowercase) {
         text.to_string()

@@ -6,7 +6,8 @@ use leptos_router::hooks::use_params_map;
 use super::{added, card, removed, H1, SECTION};
 use crate::components::ai_case::{
     action_href, eligibility_label, has_deadline, month_day, pill, priority_tone,
-    quoted, source_chips, source_label, sources_href, status_pill, AiBadge, ActionStatus,
+    plan_history_href, quoted, restricted_notice, source_chips, source_label, sources_href,
+    status_pill, AiBadge, ActionStatus,
     BTN_BLUE, REF_CHIP, UNVERIFIED_NOTE,
 };
 use crate::components::case_tabs::CaseTab;
@@ -19,7 +20,7 @@ use crate::components::layout::Layout;
 use crate::components::loading::Loading;
 use crate::server_fns::ai_case::{
     ai_action_detail, decide_action, ActionDecision, ActionDetail, ApprovalTaskInput,
-    EligibilityStatus, FactKind,
+    EligibilityStatus, FactKind, LEGAL_MEMO_RESTRICTED,
 };
 use crate::server_fns::err_text;
 use crate::state::{now_stamp, AppState};
@@ -106,6 +107,28 @@ pub fn AiActionPage() -> impl IntoView {
                     {move || match data.get() {
                         _ if !state.is_volunteer_or_admin() => super::staff_only(&ids.get().0),
                         None => view! { <Loading label="Loading proposed action\u{2026}" /> }.into_any(),
+                        Some(Err(error)) if error == LEGAL_MEMO_RESTRICTED => {
+                            let case_id = ids.get().0;
+                            let (href, label) = super::back_to_case(&case_id, &case_name.get());
+                            view! {
+                                <PageHeader back_href=href back_label=label>
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <AiBadge label="AI-generated" />
+                                        <VolunteersOnlyBadge />
+                                    </div>
+                                    <h1 class=format!("{H1} mt-2.5")>"Proposed action"</h1>
+                                </PageHeader>
+                                <section class=format!("{SECTION} flex flex-col gap-4") aria-label="Proposed action not shown">
+                                    {restricted_notice(&error)}
+                                    <p class=MUTED>"Someone with access to this case's legal documents can review this action."</p>
+                                    <p class="flex flex-wrap gap-2">
+                                        <A href=format!("{}#ai-plan", CaseTab::Overview.href(&case_id)) attr:class=BTN>"Back to the plan"</A>
+                                        <A href=plan_history_href(&case_id) attr:class=BTN>"View plan history"</A>
+                                    </p>
+                                </section>
+                            }
+                            .into_any()
+                        }
                         Some(Err(error)) => {
                             let (href, label) = super::back_to_case(&ids.get().0, &case_name.get());
                             view! {
