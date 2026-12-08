@@ -6,8 +6,8 @@ use leptos_router::components::A;
 use leptos_router::hooks::{use_navigate, use_params_map};
 
 use crate::components::design::{
-    icon, Icon, StatusPill, Tone, BTN, BTN_PRIMARY, BTN_SM, CARD, CARD_HEAD, ERRMSG, FIELD, HINT, INPUT, LBL, LINK,
-    MUTED, SAVED, SERIF_H1, SERIF_H2,
+    icon, Icon, StatusPill, Tone, VolunteersOnlyBadge, BTN, BTN_PRIMARY, BTN_SM, CARD, CARD_HEAD, ERRMSG, FIELD, HINT, INPUT, LBL, LINK,
+    MUTED, SAVED, SERIF_H1, SERIF_H2, SERIF_PAGE_H2,
 };
 use crate::components::guard::require_login;
 use crate::components::layout::Layout;
@@ -18,11 +18,11 @@ use crate::server_fns::case_notes::{
     create_case_note_draft, discard_case_note_draft, file_case_note_document,
     finalize_case_note_draft, follow_up_field, list_case_notes, load_case_note,
     load_case_note_context, load_case_note_document, save_case_note_draft, AddendumCategory,
-    CaseNoteAddendumInput, CaseNoteContext, CaseNoteDetail, CaseNoteDocument, CaseNoteDraftInput,
+    CaseNoteAddendumInput, CaseNoteAudience, CaseNoteContext, CaseNoteDetail, CaseNoteDocument, CaseNoteDraftInput,
     CaseNoteFollowUp, CaseNoteInteractionType, CaseNoteListFilters, CaseNoteListItem,
     CaseNoteState, CaseNoteValidationError, CompletionOutcome, ContactCategory, ContactDirection,
     ContactStatus, FinalizeOutcome, InformationSource, NoteParticipant, ServiceArea, UrgencyFilter,
-    UrgencyLevel, CONTACT_METHODS, MAX_DURATION_MINUTES, MAX_FOLLOW_UPS, MAX_LONG_TEXT_CHARS,
+    UrgencyLevel, CONTACT_METHODS, LISTED_INTERACTIONS, MAX_DURATION_MINUTES, MAX_FOLLOW_UPS, MAX_LONG_TEXT_CHARS,
     MAX_MEDIUM_TEXT_CHARS, MAX_MULTISELECT_CHOICES, MAX_NARRATIVE_CHARS, MAX_SHORT_TEXT_CHARS,
     NARRATIVE_PROMPTS, NOTE_PURPOSES, SAFETY_WARNING,
 };
@@ -136,15 +136,6 @@ fn state_badge(state: CaseNoteState) -> &'static str {
     }
 }
 
-fn urgency_badge(urgency: Option<UrgencyLevel>) -> &'static str {
-    match urgency {
-        Some(UrgencyLevel::Urgent) => "bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/30",
-        Some(UrgencyLevel::Elevated) => "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30",
-        Some(UrgencyLevel::Routine) => "bg-slate-700/50 text-slate-300 ring-1 ring-slate-600/40",
-        None => "bg-slate-800 text-slate-500 ring-1 ring-slate-700",
-    }
-}
-
 #[component]
 fn SafetyWarning() -> impl IntoView {
     view! {
@@ -252,7 +243,19 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
     let window = RwSignal::new(PAGE_SIZE);
     let loading = RwSignal::new(false);
     let load_error = RwSignal::new(None::<String>);
-    let reload = RwSignal::new(0u32);
+    let client_first_name = RwSignal::new(String::new());
+
+    Effect::new(move |_| {
+        if !state.is_authenticated() {
+            return;
+        }
+        let case_id = case_id_sv.get_value();
+        spawn_local(async move {
+            if let Ok(found) = load_case_note_context(case_id).await {
+                let _ = client_first_name.try_set(found.client_first_name);
+            }
+        });
+    });
 
     Effect::new(move |_| {
         if !state.is_authenticated() {
@@ -261,7 +264,6 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
         let case_id = case_id_sv.get_value();
         let applied = applied_filters.get();
         let limit = window.get();
-        reload.track();
         loading.set(true);
         spawn_local(async move {
             match list_case_notes(case_id, applied, 0, limit).await {
@@ -276,13 +278,16 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
         });
     });
 
-    let apply_filters = move |_| match filters.get_untracked().validate() {
-        Ok(valid) => {
-            filter_errors.set(Vec::new());
-            window.set(PAGE_SIZE);
-            applied_filters.set(valid);
+    let apply_filters = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        match filters.get_untracked().validate() {
+            Ok(valid) => {
+                filter_errors.set(Vec::new());
+                window.set(PAGE_SIZE);
+                applied_filters.set(valid);
+            }
+            Err(errors) => filter_errors.set(errors),
         }
-        Err(errors) => filter_errors.set(errors),
     };
 
     let clear_filters = move |_| {
@@ -293,182 +298,231 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
         window.set(PAGE_SIZE);
     };
 
+    let audience_name = move || {
+        let first = client_first_name.get();
+        if first.is_empty() {
+            "The client".to_string()
+        } else {
+            first
+        }
+    };
+
     let list_view = move || {
         if let Some(message) = load_error.get() {
-            return view! { <p class="text-sm text-rose-300">"Could not load case notes: " {message}</p> }.into_any();
+            return view! { <p class=ERRMSG>"Could not load case notes: " {message}</p> }.into_any();
         }
         let rows = items.get();
         if rows.is_empty() {
             let message = if loading.get() {
-                "Loading case notes…"
+                "Loading case notes\u{2026}"
             } else {
                 "No case notes match these filters."
             };
-            return view! { <p class="text-sm text-slate-500">{message}</p> }.into_any();
+            return view! { <p class=format!("text-[14.5px] {MUTED}")>{message}</p> }.into_any();
         }
         let current_user_id = state.current_user_summary.get().map(|user| user.id);
-        rows.into_iter()
+        let who = audience_name();
+        let items_view = rows
+            .into_iter()
             .map(|note| {
-                let href = format!("/cases/{}/notes/{}", note.case_id, note.id);
-                let state_label = note.state.label();
-                let interaction = note.primary_interaction.map(|v| v.label()).unwrap_or("Unspecified");
-                let urgency = note.urgency.map(|v| v.label()).unwrap_or("No urgency");
                 let own = current_user_id.as_deref() == Some(note.author_user_id.as_str());
-                let has_addenda = note.addendum_count > 0;
-                let addendum_count = note.addendum_count;
-                let finalized_at = note.finalized_at.clone();
-                let has_finalized_at = !finalized_at.is_empty();
+                let own_draft = own && note.state == CaseNoteState::Draft;
+                let href = format!("/cases/{}/notes/{}", note.case_id, note.id);
+                let interaction = note
+                    .primary_interaction
+                    .map(|v| v.label())
+                    .unwrap_or("Unspecified");
+                let state_pill = match note.state {
+                    CaseNoteState::Draft if own => view! {
+                        <StatusPill label="Draft, yours" tone=Tone::Sand icon_kind=Icon::Pencil />
+                    }
+                    .into_any(),
+                    CaseNoteState::Finalized => view! {
+                        <StatusPill label="Finalized" tone=Tone::Green icon_kind=Icon::Check />
+                    }
+                    .into_any(),
+                    other => view! { <StatusPill label=other.label() tone=Tone::Sand /> }.into_any(),
+                };
+                let urgency_pill = match note.urgency {
+                    None => view! { <StatusPill label="No urgency" tone=Tone::Sand /> }.into_any(),
+                    Some(UrgencyLevel::Urgent) => {
+                        view! { <StatusPill label="Urgent" tone=Tone::Red icon_kind=Icon::Warning /> }.into_any()
+                    }
+                    Some(level) => view! { <StatusPill label=level.label() tone=Tone::Yellow /> }.into_any(),
+                };
+                let audience_pill = match note.audience {
+                    CaseNoteAudience::VolunteerOnly => view! { <VolunteersOnlyBadge /> }.into_any(),
+                    CaseNoteAudience::SharedLegacy => view! {
+                        <span class="inline-flex items-center gap-[5px] whitespace-nowrap rounded-full border border-slate-700 bg-sand-300 px-2.5 py-0.5 text-[12.5px] font-bold text-slate-400">
+                            <svg class="h-3.5 w-3.5 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                            {format!("{who} can see this")}
+                        </span>
+                    }
+                    .into_any(),
+                };
+                let mut byline = match note.state {
+                    CaseNoteState::Draft => {
+                        format!("By {} · last edited {}", note.author, short_stamp(&note.updated_at))
+                    }
+                    CaseNoteState::Finalized => {
+                        format!("By {} · finalized {}", note.author, short_stamp(&note.finalized_at))
+                    }
+                    _ => format!(
+                        "By {} · created {}, {} · urgency not calculated",
+                        note.author,
+                        long_date(&note.created_at),
+                        clock_label(&note.created_at)
+                    ),
+                };
+                if note.addendum_count > 0 {
+                    let plural = if note.addendum_count == 1 { "addendum" } else { "addenda" };
+                    byline.push_str(&format!(" · {} {plural}", note.addendum_count));
+                }
                 let action = match note.state {
-                    CaseNoteState::Draft if own => "Resume draft",
+                    CaseNoteState::Draft if own => "Continue draft",
                     CaseNoteState::Draft => "Inspect draft",
-                    CaseNoteState::Discarded => "View discarded draft",
                     _ => "Open note",
                 };
+                let excerpt = (!note.excerpt.is_empty()).then(|| note.excerpt.clone());
+                let row_class = if own_draft {
+                    "grid grid-cols-1 items-start gap-x-5 gap-y-2 border-t border-sand-300 bg-sand-50 px-[22px] py-[18px] first:border-t-0 sm:grid-cols-[130px_minmax(0,1fr)_auto]"
+                } else {
+                    "grid grid-cols-1 items-start gap-x-5 gap-y-2 border-t border-sand-300 px-[22px] py-[18px] first:border-t-0 sm:grid-cols-[130px_minmax(0,1fr)_auto]"
+                };
                 view! {
-                    <article class="rounded-lg border border-slate-800 bg-slate-950 p-3">
-                        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                            <div class="min-w-0">
-                                <div class="flex flex-wrap items-center gap-2">
-                                    <span class=format!("inline-flex rounded-full px-2 py-0.5 text-xs font-medium {}", state_badge(note.state))>{state_label}</span>
-                                    <span class=format!("inline-flex rounded-full px-2 py-0.5 text-xs font-medium {}", urgency_badge(note.urgency))>{urgency}</span>
-                                    <span class="text-xs text-slate-500">{interaction}</span>
-                                </div>
-                                <h3 class="mt-2 text-sm font-semibold text-slate-100">
-                                    {if note.activity_date.is_empty() { "No activity date".to_string() } else { note.activity_date.clone() }}
-                                    " · " {duration_label(note.total_minutes)}
-                                </h3>
-                                <p class="mt-1 text-xs text-slate-500">
-                                    "By " {note.author.clone()} " · created " {note.created_at.clone()}
-                                    <Show when=move || has_finalized_at>
-                                        " · finalized " {finalized_at.clone()}
-                                    </Show>
-                                    <Show when=move || has_addenda>
-                                        " · " {addendum_count} " addendum" {if addendum_count == 1 { "" } else { "s" }}
-                                    </Show>
-                                </p>
-                            </div>
-                            <A href=href attr:class="shrink-0 rounded-full border border-primary-500/40 px-3 py-1.5 text-sm font-medium text-primary-300 hover:bg-primary-500/10">
-                                {action}
-                            </A>
+                    <li class=row_class>
+                        <div>
+                            <p class="text-[15px] font-bold">{long_date(&note.activity_date)}</p>
+                            <p class=format!("text-[13.5px] {MUTED}")>{interaction}</p>
                         </div>
-                    </article>
+                        <div class="min-w-0">
+                            <div class="mb-2 flex flex-wrap gap-1.5">{state_pill}{urgency_pill}{audience_pill}</div>
+                            {excerpt.map(|text| view! { <p class="text-[14.5px]">{text}</p> })}
+                            <p class=format!("mt-1 text-[13.5px] {MUTED}")>{byline}</p>
+                        </div>
+                        <A href=href attr:class=BTN_SM>{action}</A>
+                    </li>
                 }
             })
-            .collect_view()
-            .into_any()
+            .collect_view();
+        view! { <ol class=format!("{CARD} overflow-hidden")>{items_view}</ol> }.into_any()
     };
 
-    let footer = move || {
+    let summary = move || {
         let shown = items.get().len() as i64;
         let total_count = total.get();
-        if total_count == 0 {
-            return ().into_any();
-        }
         view! {
-            <div class="flex flex-col gap-2 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
-                <span>"Showing " {shown} " of " {total_count} " structured/legacy staff-visible notes"</span>
-                <Show when=move || shown < total.get()>
-                    <button
-                        type="button"
-                        prop:disabled=move || loading.get()
-                        on:click=move |_| window.update(|count| *count += PAGE_SIZE)
-                        class="rounded-full border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
-                    >
-                        {move || if loading.get() { "Loading…" } else { "Load more" }}
-                    </button>
-                </Show>
+            <div class="flex flex-wrap items-baseline justify-between gap-2">
+                <p class=format!("text-[13.5px] {MUTED}") aria-live="polite">
+                    {format!("Showing {shown} of {total_count} staff-visible notes, newest first")}
+                </p>
+                <p class=format!("text-[13.5px] {MUTED}")>
+                    "Notes marked " <strong>{move || format!("{} can see this", audience_name())}</strong> " appear on the client's page."
+                </p>
             </div>
         }
-        .into_any()
+    };
+
+    let load_more = move || {
+        (items.with(|all| all.len() as i64) < total.get()).then(|| view! {
+            <div>
+                <button
+                    type="button"
+                    class=BTN
+                    prop:disabled=move || loading.get()
+                    on:click=move |_| window.update(|count| *count += PAGE_SIZE)
+                >
+                    {move || if loading.get() { "Loading\u{2026}" } else { "Show more notes" }}
+                </button>
+            </div>
+        })
     };
 
     let new_href = format!("/cases/{}/notes/new", case_id_sv.get_value());
+    let select_class = INPUT;
 
     view! {
-        <section class="space-y-4">
-            <SafetyWarning />
-            <div class=PANEL_CLASS>
-                <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div>
-                        <h2 class="text-lg font-semibold text-slate-100">"Case notes"</h2>
-                        <p class="mt-1 text-sm text-slate-500">"Structured staff notes, finalized legacy notes, drafts you own, and administratively visible draft rows."</p>
-                    </div>
-                    <Show when=move || can_add>
-                        <A href=new_href.clone() attr:class="rounded-full bg-primary-500 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-600">
-                            "+ New structured note"
-                        </A>
-                    </Show>
+        <section class="flex flex-col gap-4">
+            <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
+                <div class="max-w-[680px]">
+                    <h2 class=SERIF_PAGE_H2>"Case notes"</h2>
+                    <p class=format!("mt-0.5 {MUTED}")>"Structured staff notes, finalized legacy notes, drafts you own, and administratively visible draft rows."</p>
                 </div>
-                <div class="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                    <div>
-                        <label class=LABEL_CLASS>"From date"</label>
-                        <input
-                            type="date"
-                            class=INPUT_CLASS
+                <Show when=move || can_add>
+                    <A href=new_href.clone() attr:class=format!("{BTN_PRIMARY} min-h-11 px-5")>
+                        {icon(Icon::Plus, "h-4 w-4 flex-none")}
+                        "New structured note"
+                    </A>
+                </Show>
+            </div>
+
+            <div role="note" class="flex items-start gap-3 rounded-2xl border border-caution-300 bg-caution-50 px-[18px] py-4 text-caution-800">
+                {icon(Icon::Warning, "mt-px h-5 w-5 flex-none")}
+                <p class="text-[14.5px]">
+                    <strong>"Recording an urgent concern here does not contact emergency services"</strong>
+                    " and does not replace Mommy's Heart escalation procedures. If someone is in immediate danger, follow the escalation steps first."
+                </p>
+            </div>
+
+            <form class=format!("{CARD} flex flex-col gap-3.5 px-[22px] py-5") role="search" aria-label="Filter case notes" on:submit=apply_filters>
+                <div class="grid grid-cols-[repeat(auto-fit,minmax(min(170px,100%),1fr))] gap-x-4 gap-y-3">
+                    <div class=FIELD>
+                        <label class=LBL for="f-from">"From date"</label>
+                        <input id="f-from" type="date" class=INPUT
                             prop:value=move || filters.get().start_date
-                            on:input=move |ev| filters.update(|f| f.start_date = event_target_value(&ev))
-                        />
-                        <FieldError errors=filter_errors field="start_date" />
+                            on:input=move |ev| filters.update(|f| f.start_date = event_target_value(&ev)) />
+                        <FieldMessage errors=filter_errors field="start_date" />
                     </div>
-                    <div>
-                        <label class=LABEL_CLASS>"To date"</label>
-                        <input
-                            type="date"
-                            class=INPUT_CLASS
+                    <div class=FIELD>
+                        <label class=LBL for="f-to">"To date"</label>
+                        <input id="f-to" type="date" class=INPUT
                             prop:value=move || filters.get().end_date
-                            on:input=move |ev| filters.update(|f| f.end_date = event_target_value(&ev))
-                        />
-                        <FieldError errors=filter_errors field="end_date" />
+                            on:input=move |ev| filters.update(|f| f.end_date = event_target_value(&ev)) />
+                        <FieldMessage errors=filter_errors field="end_date" />
                     </div>
-                    <div>
-                        <label class=LABEL_CLASS>"Author name"</label>
-                        <input
-                            class=INPUT_CLASS
-                            maxlength=MAX_SHORT_TEXT_CHARS
-                            placeholder="Name contains…"
+                    <div class=FIELD>
+                        <label class=LBL for="f-author">"Author name"</label>
+                        <input id="f-author" class=INPUT maxlength=MAX_SHORT_TEXT_CHARS placeholder="Name contains"
                             prop:value=move || filters.get().author
-                            on:input=move |ev| filters.update(|f| f.author = event_target_value(&ev))
-                        />
-                        <FieldError errors=filter_errors field="author" />
+                            on:input=move |ev| filters.update(|f| f.author = event_target_value(&ev)) />
+                        <FieldMessage errors=filter_errors field="author" />
                     </div>
-                    <div>
-                        <label class=LABEL_CLASS>"Keyword"</label>
-                        <input
-                            class=INPUT_CLASS
-                            maxlength=MAX_SHORT_TEXT_CHARS
-                            placeholder="Search note text or author"
+                    <div class=FIELD>
+                        <label class=LBL for="f-kw">"Keyword"</label>
+                        <input id="f-kw" type="search" class=INPUT maxlength=MAX_SHORT_TEXT_CHARS placeholder="Note text or author"
                             prop:value=move || filters.get().keyword
-                            on:input=move |ev| filters.update(|f| f.keyword = event_target_value(&ev))
-                        />
-                        <FieldError errors=filter_errors field="keyword" />
+                            on:input=move |ev| filters.update(|f| f.keyword = event_target_value(&ev)) />
+                        <FieldMessage errors=filter_errors field="keyword" />
                     </div>
-                    <div>
-                        <label class=LABEL_CLASS>"Interaction"</label>
-                        <select class=INPUT_CLASS on:change=move |ev| {
+                </div>
+                <div class="flex flex-wrap items-end gap-x-4 gap-y-3">
+                    <div class=format!("{FIELD} flex-[1_1_170px]")>
+                        <label class=LBL for="f-int">"Interaction"</label>
+                        <select id="f-int" class=select_class on:change=move |ev| {
                             let value = event_target_value(&ev);
                             filters.update(|f| f.primary_interaction = CaseNoteInteractionType::from_slug(&value));
                         }>
                             <option value="" selected=move || filters.get().primary_interaction.is_none()>"All interactions"</option>
-                            {CaseNoteInteractionType::ALL.iter().copied().map(|choice| view! {
+                            {LISTED_INTERACTIONS.iter().copied().map(|choice| view! {
                                 <option value=choice.slug() selected=move || filters.get().primary_interaction == Some(choice)>{choice.label()}</option>
                             }).collect_view()}
                         </select>
                     </div>
-                    <div>
-                        <label class=LABEL_CLASS>"State"</label>
-                        <select class=INPUT_CLASS on:change=move |ev| {
+                    <div class=format!("{FIELD} flex-[1_1_170px]")>
+                        <label class=LBL for="f-state">"State"</label>
+                        <select id="f-state" class=select_class on:change=move |ev| {
                             let value = event_target_value(&ev);
                             filters.update(|f| f.state = CaseNoteState::from_slug(&value));
                         }>
                             <option value="" selected=move || filters.get().state.is_none()>"All states"</option>
-                            {CaseNoteState::ALL.iter().copied().map(|choice| view! {
+                            {[CaseNoteState::Draft, CaseNoteState::Finalized, CaseNoteState::Legacy].into_iter().map(|choice| view! {
                                 <option value=choice.slug() selected=move || filters.get().state == Some(choice)>{choice.label()}</option>
                             }).collect_view()}
                         </select>
                     </div>
-                    <div>
-                        <label class=LABEL_CLASS>"Urgency"</label>
-                        <select class=INPUT_CLASS on:change=move |ev| {
+                    <div class=format!("{FIELD} flex-[1_1_170px]")>
+                        <label class=LBL for="f-urg">"Urgency"</label>
+                        <select id="f-urg" class=select_class on:change=move |ev| {
                             let value = event_target_value(&ev);
                             filters.update(|f| f.urgency = UrgencyFilter::from_slug(&value));
                         }>
@@ -478,14 +532,16 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
                             }).collect_view()}
                         </select>
                     </div>
-                    <div class="flex items-end gap-2">
-                        <button type="button" on:click=apply_filters class="rounded-full bg-primary-500 px-3 py-2 text-sm font-semibold text-white hover:bg-primary-600">"Apply"</button>
-                        <button type="button" on:click=clear_filters class="rounded-full border border-slate-700 px-3 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800">"Clear"</button>
+                    <div class="flex gap-2">
+                        <button type="submit" class=BTN_PRIMARY>"Apply"</button>
+                        <button type="button" class=BTN on:click=clear_filters>"Clear"</button>
                     </div>
                 </div>
-            </div>
-            <div class="space-y-3">{list_view}</div>
-            {footer}
+            </form>
+
+            {summary}
+            {list_view}
+            {load_more}
         </section>
     }
 }
