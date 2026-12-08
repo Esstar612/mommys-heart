@@ -85,7 +85,7 @@ pub const CASE_DAILY_LIMIT: i32 = 6;
 pub const USER_DAILY_LIMIT: i32 = 20;
 pub const LEGAL_MEMO_RESTRICTED: &str =
     "This version draws on legal memos you don't have access to.";
-pub const PRIVACY_NOTE: &str = "The AI service receives, as written: case note and legacy note text with addenda, the client's signup message and stated priorities, approved legal memo facts and analysis, task titles and outcome notes, the case outcome, staff names, professional contacts' names and organizations, and staff's reasons for earlier decisions. It also receives intake answers picked from lists, dates, the court and the case status. It does not receive the client's or family members' names, birth dates, addresses, phone numbers or emails, the case name, or docket numbers.";
+pub const PRIVACY_NOTE: &str = "Free text staff and the client typed is sent to the AI service: note and legacy note text with addenda, the signup message and stated priorities, task titles and outcome notes, legal memo titles and sections, case fields such as the court and outcome, and staff's reasons for earlier decisions. Before it is sent, the names of the client, family members and other people on the case are replaced with their role, and email addresses, phone numbers and docket numbers are masked. Other details staff typed, such as addresses or places, may still reach the service. Staff names and professional contacts' names and organizations are sent as written. The service also receives intake answers picked from lists, dates and the case status. It does not receive birth dates or the case name.";
 pub const POTENTIALLY_ELIGIBLE: &str = "Potentially eligible, verification required";
 pub const ELIGIBILITY_ESTABLISHED: &str = "Criteria met according to documents on record";
 
