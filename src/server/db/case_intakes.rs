@@ -51,6 +51,23 @@ fn parse_markers(value: serde_json::Value) -> BTreeMap<String, String> {
 
 const COLUMNS: &str = "mode, started_by_name, started_at, sent_to_triage_at, sent_to_triage_by_name, markers";
 
+pub async fn last_saved_at(
+    case_id: &str,
+    section: &str,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT GREATEST(
+             (SELECT started_at FROM case_intakes WHERE case_id = $1),
+             (SELECT MAX(created_at) FROM audit_log
+              WHERE entity_type = 'case' AND entity_id = $1 AND field = $2)
+         )",
+    )
+    .bind(case_id)
+    .bind(section)
+    .fetch_one(pool())
+    .await
+}
+
 pub async fn get(case_id: &str) -> Result<Option<IntakeRow>, sqlx::Error> {
     get_with(pool(), case_id).await
 }

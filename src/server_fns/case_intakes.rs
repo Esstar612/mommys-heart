@@ -11,6 +11,7 @@ pub struct CaseIntake {
     pub markers: BTreeMap<String, String>,
     pub sent_to_triage_on: Option<String>,
     pub sent_to_triage_by_name: String,
+    pub saved_at: Option<String>,
 }
 
 #[cfg(feature = "ssr")]
@@ -37,6 +38,7 @@ impl From<crate::server::db::case_intakes::IntakeRow> for CaseIntake {
                 .sent_to_triage_at
                 .map(|at| local(at).format("%b %-d, %Y at %-I:%M %p").to_string()),
             sent_to_triage_by_name: row.sent_to_triage_by_name,
+            saved_at: None,
         }
     }
 }
@@ -80,13 +82,20 @@ async fn lock_case(
 
 #[server(prefix = "/api")]
 pub async fn load_case_intake(case_id: String) -> Result<Option<CaseIntake>, ServerFnError> {
+    use crate::helpers::case_questionnaires::GENERAL_QUESTIONNAIRE;
     use crate::server::db::case_intakes;
 
     require_intake_access(&case_id).await?;
-    Ok(case_intakes::get(&case_id)
+    let Some(row) = case_intakes::get(&case_id).await.map_err(ServerFnError::new)? else {
+        return Ok(None);
+    };
+    let saved_at = case_intakes::last_saved_at(&case_id, GENERAL_QUESTIONNAIRE.section)
         .await
-        .map_err(ServerFnError::new)?
-        .map(CaseIntake::from))
+        .map_err(ServerFnError::new)?;
+    Ok(Some(CaseIntake {
+        saved_at: saved_at.map(|at| at.to_rfc3339()),
+        ..CaseIntake::from(row)
+    }))
 }
 
 #[server(prefix = "/api")]
