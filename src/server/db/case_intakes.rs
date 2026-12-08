@@ -52,16 +52,24 @@ fn parse_markers(value: serde_json::Value) -> BTreeMap<String, String> {
 const COLUMNS: &str = "mode, started_by_name, started_at, sent_to_triage_at, sent_to_triage_by_name, markers";
 
 pub async fn get(case_id: &str) -> Result<Option<IntakeRow>, sqlx::Error> {
+    get_with(pool(), case_id).await
+}
+
+pub async fn get_with<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    case_id: &str,
+) -> Result<Option<IntakeRow>, sqlx::Error> {
     let row = sqlx::query_as::<_, RawRow>(&format!(
         "SELECT {COLUMNS} FROM case_intakes WHERE case_id = $1"
     ))
     .bind(case_id)
-    .fetch_optional(pool())
+    .fetch_optional(executor)
     .await?;
     Ok(row.map(from_raw))
 }
 
 pub async fn start(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     case_id: &str,
     mode: &str,
     user_id: &str,
@@ -76,13 +84,13 @@ pub async fn start(
     .bind(mode)
     .bind(user_id)
     .bind(user_name)
-    .execute(pool())
+    .execute(&mut **tx)
     .await?;
     let row = sqlx::query_as::<_, RawRow>(&format!(
         "SELECT {COLUMNS} FROM case_intakes WHERE case_id = $1"
     ))
     .bind(case_id)
-    .fetch_one(pool())
+    .fetch_one(&mut **tx)
     .await?;
     Ok(from_raw(row))
 }
