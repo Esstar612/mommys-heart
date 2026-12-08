@@ -18,7 +18,7 @@ use crate::helpers::terms::{
     ELECTRONIC_EXECUTION_HEADING, TERMS_ATTESTATION, TERMS_MINOR_NOTICE, TERMS_SECTIONS,
     TERMS_VERSION,
 };
-use crate::server_fns::auth::MIN_PASSWORD_LENGTH;
+use crate::server_fns::auth::{MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH};
 #[cfg(feature = "hydrate")]
 use crate::server_fns::{auth, err_text};
 use crate::server_fns::settings::org_public_phone;
@@ -602,6 +602,12 @@ fn password_errors(password: &str, confirmation: &str) -> Vec<FieldError<Field>>
             Field::Password,
             &format!("Password: use at least {MIN_PASSWORD_LENGTH} characters"),
             &format!("Use at least {MIN_PASSWORD_LENGTH} characters."),
+        ));
+    } else if password.chars().count() > MAX_PASSWORD_LENGTH {
+        errors.push(FieldError::new(
+            Field::Password,
+            &format!("Password: use {MAX_PASSWORD_LENGTH} characters or fewer"),
+            &format!("Use {MAX_PASSWORD_LENGTH} characters or fewer."),
         ));
     }
     if !password.is_empty() && confirmation.is_empty() {
@@ -1426,6 +1432,7 @@ fn PasswordField(
                 class=move || if error.with(Option::is_some) { invalid.clone() } else { INPUT.to_string() }
                 type=move || input_type.get()
                 autocomplete="new-password"
+                maxlength=MAX_PASSWORD_LENGTH
                 required=true
                 aria-invalid=move || error.with(Option::is_some).then_some("true")
                 aria-describedby=described_by

@@ -301,8 +301,7 @@ pub(crate) fn validate_confirmed_email(
 }
 
 /// Upper bound for a password, so hashing cost stays bounded.
-#[cfg(feature = "ssr")]
-const MAX_PASSWORD_LENGTH: usize = 200;
+pub const MAX_PASSWORD_LENGTH: usize = 200;
 
 /// Reject a password that is too short or implausibly long.
 #[cfg(feature = "ssr")]
