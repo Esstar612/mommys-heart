@@ -434,7 +434,7 @@ pub async fn record_section_write(
 ) -> Result<(), sqlx::Error> {
     match write {
         SectionWrite::Submit { audit_event } => {
-            audit::record(pool(), audit::Entity::Case, case_id, actor, section, "", *audit_event)
+            audit::record(pool(), audit::Entity::Case, case_id, actor, section, "", audit_event)
                 .await?;
         }
         SectionWrite::Draft => {
