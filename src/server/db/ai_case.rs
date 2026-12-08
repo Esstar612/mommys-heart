@@ -1240,7 +1240,10 @@ pub async fn newer_info_since(case_id: &str) -> Result<Option<DateTime<Utc>>, sq
     }))
 }
 
-pub async fn auto_refresh_candidates(retry_after_hours: i32) -> Result<Vec<String>, sqlx::Error> {
+pub async fn auto_refresh_candidates(
+    retry_after_hours: i32,
+    fresh_for_hours: i32,
+) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT s.case_id
          FROM (SELECT DISTINCT case_id FROM ai_case_summaries WHERE status = 'ready') s
@@ -1261,9 +1264,13 @@ pub async fn auto_refresh_candidates(retry_after_hours: i32) -> Result<Vec<Strin
                              AND f.trigger_kind = 'auto'
                              AND f.started_at > now() - make_interval(hours => $1)
                              AND f.seq = (SELECT max(seq) FROM ai_action_plans l
-                                          WHERE l.case_id = s.case_id))",
+                                          WHERE l.case_id = s.case_id))
+           AND NOT EXISTS (SELECT 1 FROM ai_case_summaries r
+                           WHERE r.case_id = s.case_id AND r.status = 'ready'
+                             AND r.finished_at > now() - make_interval(hours => $2))",
     )
     .bind(retry_after_hours)
+    .bind(fresh_for_hours)
     .fetch_all(pool())
     .await
 }
