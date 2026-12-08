@@ -2365,7 +2365,7 @@ fn narrative_view(text: &str) -> AnyView {
             let answer = if lines.is_empty() && heading.is_some() {
                 "Not answered.".to_string()
             } else {
-                lines.join(" ")
+                lines.join("\n")
             };
             view! {
                 <p class="whitespace-pre-wrap">
