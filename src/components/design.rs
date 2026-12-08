@@ -42,6 +42,13 @@ pub enum Icon {
     Mail,
     ChevronRight,
     Search,
+    Spinner,
+    Alert,
+    Link,
+    ChevronDown,
+    Calendar,
+    Document,
+    Checklist,
 }
 
 pub fn icon(kind: Icon, class: &'static str) -> AnyView {
@@ -60,6 +67,13 @@ pub fn icon(kind: Icon, class: &'static str) -> AnyView {
         Icon::Mail => view! { <rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 7l9 6 9-6"></path> }.into_any(),
         Icon::ChevronRight => view! { <path d="M9 6l6 6-6 6"></path> }.into_any(),
         Icon::Search => view! { <circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path> }.into_any(),
+        Icon::Spinner => view! { <path d="M12 3a9 9 0 1 0 9 9"></path> }.into_any(),
+        Icon::Alert => view! { <circle cx="12" cy="12" r="9"></circle><path d="M12 8v5"></path><path d="M12 16h.01"></path> }.into_any(),
+        Icon::Link => view! { <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"></path><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"></path> }.into_any(),
+        Icon::ChevronDown => view! { <path d="M6 9l6 6 6-6"></path> }.into_any(),
+        Icon::Calendar => view! { <rect x="4" y="5" width="16" height="15" rx="2"></rect><path d="M4 10h16M9 3v4M15 3v4"></path> }.into_any(),
+        Icon::Document => view! { <path d="M6 3h9l4 4v14H6z"></path><path d="M9 12h7M9 16h5"></path> }.into_any(),
+        Icon::Checklist => view! { <path d="M9 6h11"></path><path d="M9 12h11"></path><path d="M9 18h11"></path><path d="M4 6l1 1 2-2"></path><path d="M4 12l1 1 2-2"></path><path d="M4 18l1 1 2-2"></path> }.into_any(),
     };
     view! {
         <svg
