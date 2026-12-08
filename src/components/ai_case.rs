@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 
-use crate::components::case_overview::month_day;
+pub(crate) use crate::components::case_overview::month_day;
 use crate::components::design::{icon, Icon, Tone, VolunteersOnlyBadge};
 use crate::helpers::format::date_parts;
 use crate::server_fns::ai_case::{
@@ -16,8 +16,8 @@ use crate::server_fns::ai_case::{
 };
 use crate::server_fns::err_text;
 
-pub use plan::AiPlanCard;
-pub use summary::AiSummaryCard;
+pub use plan::{plan_history_href, title_key, AiPlanCard};
+pub use summary::{section_body, summary_history_href, AiSummaryCard, UNVERIFIED_NOTE};
 
 pub const AI_CARD: &str = "scroll-mt-4 overflow-hidden rounded-card border border-info-200 bg-white shadow-[0_6px_18px_rgba(26,102,168,.06)]";
 pub const AI_HEAD: &str = "bg-linear-to-b from-info-25 to-white px-[18px] pt-5 pb-4 sm:px-[26px]";

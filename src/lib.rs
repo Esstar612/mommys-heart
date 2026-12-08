@@ -52,6 +52,7 @@ pub mod components {
 
 pub mod pages {
     pub mod admin;
+    pub mod ai_case;
     pub mod bulk_properties;
     pub mod case_intake;
     pub mod case_notes;
