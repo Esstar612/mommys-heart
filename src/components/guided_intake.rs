@@ -14,7 +14,7 @@ use crate::components::design::{
 };
 use crate::components::questionnaire_draft::DraftSaver;
 use crate::helpers::case_questionnaires::{
-    american_separator, answers_for, open_markers, supervised_visitation_conflict,
+    american_separator, answers_for, open_markers, supervised_visitation_conflict, urgent_safety_concern,
     validate_answers, COURT_CASE_COUNTY, COURT_CASE_STATE, SUPPORT_NEEDED_KEY, QuestionnaireBlock, QuestionnaireInput,
     QuestionnaireQuestion, ANSWER_MARKERS, GENERAL_QUESTIONNAIRE, GUIDED_REVIEW_MINUTES,
     GUIDED_STEPS,
@@ -1071,6 +1071,12 @@ fn review_view(ctx: ReviewContext) -> AnyView {
                 <h2 id="summary-h" class="font-serif text-[20px] font-semibold text-slate-200">"Intake summary"</h2>
                 <span class=format!("{MUTED} text-[13.5px]")>"This is what the triage reviewer sees"</span>
             </div>
+            <Show when=move || answers.with(urgent_safety_concern)>
+                <p class="mt-4 flex items-start gap-2 rounded-xl border-2 border-danger-600 bg-danger-50 px-3.5 py-2.5 text-[14.5px] font-bold text-danger-700" role="note">
+                    {icon(Icon::Warning, "mt-0.5 h-5 w-5 flex-none")}
+                    "Safety concern: someone may be unsafe right now. Flag this to the triage reviewer immediately."
+                </p>
+            </Show>
             <Show when=move || answers.with(supervised_visitation_conflict)>
                 <p class="mt-4 flex items-start gap-2 rounded-xl border border-caution-300 bg-caution-50 px-3.5 py-2.5 text-[14px] font-semibold text-caution-700" role="note">
                     {icon(Icon::Warning, "mt-0.5 h-4 w-4 flex-none")}
