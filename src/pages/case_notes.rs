@@ -9,10 +9,10 @@ use crate::components::loading::Loading;
 use crate::helpers::format::encode_query;
 use crate::server_fns::case_notes::{
     add_case_note_addendum, admin_inspect_case_note_draft, case_note_access,
-    create_and_finalize_case_note, discard_case_note_draft, file_case_note_document,
+    create_case_note_draft, discard_case_note_draft, file_case_note_document,
     finalize_case_note_draft, list_case_notes, load_case_note, load_case_note_document,
     AddendumCategory, CaseNoteAddendumInput, CaseNoteDetail, CaseNoteDocument, CaseNoteDraftInput,
-    CaseNoteInteractionType, CaseNoteListFilters, CaseNoteListItem, CaseNoteState,
+    CaseNoteInteractionType, FinalizeOutcome, CaseNoteListFilters, CaseNoteListItem, CaseNoteState,
     CaseNoteValidationError, CompletionOutcome, ContactCategory, ContactDirection,
     InformationSource, ServiceArea, UrgencyFilter, UrgencyLevel, MAX_LONG_TEXT_CHARS, MAX_MEDIUM_TEXT_CHARS,
     MAX_MULTISELECT_CHOICES, MAX_NARRATIVE_CHARS, MAX_SHORT_TEXT_CHARS, SAFETY_WARNING,
@@ -1318,11 +1318,10 @@ pub fn NewCaseNotePage() -> impl IntoView {
             message.set(None);
             let navigate = navigate.clone();
             spawn_local(async move {
-                match create_and_finalize_case_note(case_id.clone(), input, signature_value, true)
-                    .await
-                {
-                    Ok(finalized) => navigate(
-                        &format!("/cases/{case_id}/notes/{}", finalized.id),
+                let _ = signature_value;
+                match create_case_note_draft(case_id.clone(), input).await {
+                    Ok(note_id) => navigate(
+                        &format!("/cases/{case_id}/notes/{note_id}"),
                         Default::default(),
                     ),
                     Err(err) => message.set(Some(err_text(err))),
@@ -1528,10 +1527,11 @@ pub fn CaseNoteDetailPage() -> impl IntoView {
         message.set(None);
         spawn_local(async move {
             match finalize_case_note_draft(detail.id, input, signature_value, true).await {
-                Ok(updated) => {
+                Ok(FinalizeOutcome::Finalized(updated)) => {
                     note.set(Some(updated));
                     message.set(Some("Note finalized.".to_string()));
                 }
+                Ok(FinalizeOutcome::Invalid(found)) => errors.set(found),
                 Err(err) => message.set(Some(err_text(err))),
             }
             busy.set(false);

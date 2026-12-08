@@ -5,15 +5,18 @@
 
 use serde_json::json;
 
+use crate::server::db::case_plan::{self, NewPlanAction, NewPlanTask};
 use crate::server::db::{ids, now_stamp, pool};
 use crate::server_fns::case_notes::{
     AddendumCategory, CaseNoteAddendum, CaseNoteAddendumInput, CaseNoteAudience,
-    CaseNoteAuditAction, CaseNoteAuditEntry, CaseNoteDetail, CaseNoteDraftInput, CaseNoteFollowUp,
+    CaseNoteAuditAction, CaseNoteAuditEntry, CaseNoteContext, CaseNoteDetail, CaseNoteDraftInput,
+    CaseNoteFollowUp,
     CaseNoteInteractionType, CaseNoteListFilters, CaseNoteListItem, CaseNoteState,
     CompletionOutcome, ContactCategory, ContactDirection, ContactStatus, InformationSource,
     NoteParticipant, ServiceArea,
-    UrgencyLevel, ValidatedCaseNoteFinalization,
+    UrgencyLevel, ValidatedCaseNoteFinalization, NARRATIVE_PROMPTS,
 };
+use crate::server_fns::case_plan::{PlanAssignee, PlanSource};
 use crate::server_fns::cases::{CaseNote as LegacyCaseNote, LegacyCaseNoteAddendum};
 use crate::server_fns::pagination::Page;
 use crate::server_fns::users::{AccountRole, User};
@@ -36,6 +39,7 @@ struct CaseNoteListRow {
     primary_interaction: String,
     urgency: String,
     addendum_count: i64,
+    excerpt: String,
 }
 
 impl CaseNoteListRow {
@@ -58,7 +62,7 @@ impl CaseNoteListRow {
             primary_interaction: CaseNoteInteractionType::from_slug(&self.primary_interaction),
             urgency: UrgencyLevel::from_slug(&self.urgency),
             addendum_count: self.addendum_count,
-            excerpt: String::new(),
+            excerpt: excerpt(&self.excerpt),
         }
     }
 }
@@ -353,6 +357,7 @@ pub async fn page(
     let urgency = filters.urgency.map(|v| v.slug()).unwrap_or_default();
 
     const WHERE: &str = "n.case_id = $1
+        AND n.state <> 'discarded'
         AND (n.state IN ('finalized', 'legacy')
              OR n.author_user_id = $2
              OR ($3 AND n.state IN ('draft', 'discarded')))
@@ -390,7 +395,10 @@ pub async fn page(
                 n.discarded_at,
                 COALESCE(n.activity_date::text, left(n.created_at, 10), '') AS activity_date,
                 n.total_minutes, n.primary_interaction, n.urgency,
-                (SELECT count(*) FROM case_note_addenda a WHERE a.note_id = n.id) AS addendum_count
+                (SELECT count(*) FROM case_note_addenda a WHERE a.note_id = n.id) AS addendum_count,
+                CASE WHEN n.state IN ('finalized', 'legacy') OR n.author_user_id = $2
+                     THEN left(CASE WHEN n.body <> '' THEN n.body ELSE n.narrative END, 1000)
+                     ELSE '' END AS excerpt
          FROM case_notes n
          WHERE {WHERE}
          ORDER BY COALESCE(n.activity_date, NULLIF(left(n.created_at, 10), '')::date) DESC NULLS LAST,
@@ -453,30 +461,29 @@ pub async fn get_visible(
     Ok(Some(detail))
 }
 
-// REQ-CN-001..011: direct finalization is one official, audited transaction.
-pub async fn create_finalized(
+pub async fn create_draft(
     case_id: &str,
     author: &User,
-    finalization: &ValidatedCaseNoteFinalization,
-) -> Result<CaseNoteDetail, sqlx::Error> {
+    draft: &CaseNoteDraftInput,
+) -> Result<String, sqlx::Error> {
     let mut tx = pool().begin().await?;
     lock_writable_case(&mut tx, case_id).await?;
     let note_id = ids::next(&mut *tx, "n").await?;
     let now = now_stamp();
-    write_insert(
+    write_insert(&mut tx, &note_id, case_id, author, draft, &now).await?;
+    replace_follow_ups(&mut tx, &note_id, &draft.follow_ups).await?;
+    record_audit(
         &mut tx,
         &note_id,
         case_id,
+        "",
         author,
-        &finalization.input,
-        &now,
+        CaseNoteAuditAction::CreateDraft,
+        json!({ "state": CaseNoteState::Draft.slug() }).to_string(),
     )
     .await?;
-    finalize_in(&mut tx, &note_id, case_id, author, finalization, &now).await?;
     tx.commit().await?;
-    detail(&note_id)
-        .await?
-        .ok_or_else(|| domain_error("Finalized note was not found."))
+    Ok(note_id)
 }
 
 pub async fn save_draft(
@@ -490,17 +497,31 @@ pub async fn save_draft(
     let locked = lock_note(&mut tx, note_id).await?;
     require_author_draft(&locked, author)?;
     let now = now_stamp();
-    write_update(&mut tx, note_id, draft, None, &now).await?;
-    record_audit(
-        &mut tx,
-        note_id,
-        &locked.case_id,
-        "",
-        author,
-        CaseNoteAuditAction::SaveDraft,
-        json!({ "state": CaseNoteState::Draft.slug() }).to_string(),
+    write_update(&mut tx, note_id, draft, &now).await?;
+    replace_follow_ups(&mut tx, note_id, &draft.follow_ups).await?;
+    let audited_recently: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM case_note_audit_log
+             WHERE note_id = $1 AND action = 'save_draft'
+               AND created_at > now() - make_interval(mins => $2)
+         )",
     )
+    .bind(note_id)
+    .bind(SAVE_AUDIT_INTERVAL_MINUTES)
+    .fetch_one(&mut *tx)
     .await?;
+    if !audited_recently {
+        record_audit(
+            &mut tx,
+            note_id,
+            &locked.case_id,
+            "",
+            author,
+            CaseNoteAuditAction::SaveDraft,
+            json!({ "state": CaseNoteState::Draft.slug() }).to_string(),
+        )
+        .await?;
+    }
     tx.commit().await?;
     detail(note_id)
         .await?
@@ -540,6 +561,10 @@ pub async fn discard_draft(note_id: &str, author: &User) -> Result<(), sqlx::Err
     let locked = lock_note(&mut tx, note_id).await?;
     require_author_draft(&locked, author)?;
     let now = now_stamp();
+    sqlx::query("DELETE FROM case_note_follow_ups WHERE note_id = $1")
+        .bind(note_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "UPDATE case_notes
          SET state = 'discarded', updated_at = $2, updated_at_utc = now(),
@@ -551,7 +576,8 @@ pub async fn discard_draft(note_id: &str, author: &User) -> Result<(), sqlx::Err
              purpose = '', client_reported_info = '', verified_observed_info = '',
              information_sources = '{}', actions_taken = '', outcome_response = '',
              progress_barriers = '', urgency = '', urgency_details = '', next_steps = '',
-             next_steps_not_applicable = false, narrative = ''
+             next_steps_not_applicable = false, narrative = '',
+             contact_status = '', participants = '{}'
          WHERE id = $1",
     )
     .bind(note_id)
@@ -902,14 +928,52 @@ async fn finalize_in(
     finalization: &ValidatedCaseNoteFinalization,
     now: &str,
 ) -> Result<(), sqlx::Error> {
-    write_update(
-        tx,
-        note_id,
-        &finalization.input,
-        finalization.total_minutes,
-        now,
-    )
-    .await?;
+    let mut input = finalization.input.clone();
+    input.total_minutes = finalization.total_minutes;
+    write_update(tx, note_id, &input, now).await?;
+    replace_follow_ups(tx, note_id, &input.follow_ups).await?;
+    let source_label = format!(
+        "From {}'s case note, {}",
+        author.full_name(),
+        month_day(&input.activity_date)
+    );
+    for (ord, follow_up) in input.follow_ups.iter().enumerate() {
+        let assignee = case_assignee_in(tx, case_id, &follow_up.assignee_id)
+            .await?
+            .ok_or_else(|| domain_error("A follow-up is assigned to someone who is no longer on this case."))?;
+        let action_id = case_plan::add_action_in(
+            tx,
+            NewPlanAction {
+                case_id,
+                title: &follow_up.title,
+                source: PlanSource::Note,
+                source_id: Some(note_id),
+                source_label: &source_label,
+                tasks: vec![NewPlanTask {
+                    assignee: assignee.clone(),
+                    follow_up_on: follow_up.due_on.clone(),
+                }],
+                audit_text: format!(
+                    "added a follow-up task from a case note, assigned to {}",
+                    assignee.name
+                ),
+                actor_user_id: &author.id,
+                actor: &author.full_name(),
+            },
+        )
+        .await?;
+        sqlx::query(
+            "UPDATE case_note_follow_ups
+             SET case_plan_action_id = $3, assignee_name = $4
+             WHERE note_id = $1 AND ord = $2",
+        )
+        .bind(note_id)
+        .bind(ord as i32)
+        .bind(&action_id)
+        .bind(&assignee.name)
+        .execute(&mut **tx)
+        .await?;
+    }
     sqlx::query(
         "UPDATE case_notes
          SET state = 'finalized', finalized_at = $2, finalized_at_utc = now(),
@@ -931,9 +995,114 @@ async fn finalize_in(
         "",
         author,
         CaseNoteAuditAction::FinalizeNote,
-        json!({ "state": CaseNoteState::Finalized.slug() }).to_string(),
+        json!({
+            "state": CaseNoteState::Finalized.slug(),
+            "follow_ups": input.follow_ups.len(),
+        })
+        .to_string(),
     )
     .await
+}
+
+async fn case_assignee_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
+    user_id: &str,
+) -> Result<Option<PlanAssignee>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT btrim(u.first_name || ' ' || u.last_name)
+         FROM users u
+         WHERE u.id = $2
+           AND u.role IN ('volunteer', 'operations_admin', 'site_admin')
+           AND EXISTS (SELECT 1 FROM case_assignments v
+                       WHERE v.case_id = $1 AND v.user_id = u.id AND v.capability = 'view_case')
+           AND EXISTS (SELECT 1 FROM case_assignments n
+                       WHERE n.case_id = $1 AND n.user_id = u.id AND n.capability = 'add_notes')
+         FOR SHARE OF u",
+    )
+    .bind(case_id)
+    .bind(user_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map(|name| {
+        name.map(|name| PlanAssignee {
+            id: user_id.to_string(),
+            name,
+        })
+    })
+}
+
+async fn replace_follow_ups(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    note_id: &str,
+    follow_ups: &[CaseNoteFollowUp],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM case_note_follow_ups WHERE note_id = $1")
+        .bind(note_id)
+        .execute(&mut **tx)
+        .await?;
+    for (ord, follow_up) in follow_ups.iter().enumerate() {
+        let id = ids::next(&mut **tx, "nf").await?;
+        sqlx::query(
+            "INSERT INTO case_note_follow_ups
+                 (id, note_id, ord, title, assignee_id, assignee_name, due_on)
+             VALUES ($1, $2, $3, $4, $5,
+                 COALESCE((SELECT btrim(first_name || ' ' || last_name) FROM users WHERE id = $5), ''),
+                 NULLIF($6, '')::date)",
+        )
+        .bind(&id)
+        .bind(note_id)
+        .bind(ord as i32)
+        .bind(&follow_up.title)
+        .bind(&follow_up.assignee_id)
+        .bind(&follow_up.due_on)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn context(case_id: &str) -> Result<Option<CaseNoteContext>, sqlx::Error> {
+    sqlx::query_as::<_, (String, String, String)>(
+        "SELECT c.name, COALESCE(u.first_name, ''), COALESCE(u.last_name, '')
+         FROM cases c LEFT JOIN users u ON u.id = c.owner_id
+         WHERE c.id = $1",
+    )
+    .bind(case_id)
+    .fetch_optional(pool())
+    .await
+    .map(|row| {
+        row.map(|(case_name, first, last)| CaseNoteContext {
+            case_name,
+            client_name: format!("{first} {last}").trim().to_string(),
+            client_first_name: first,
+        })
+    })
+}
+
+fn month_day(date: &str) -> String {
+    match crate::helpers::format::date_parts(date) {
+        Some((month, day, _)) => format!("{month} {day}"),
+        None => date.to_string(),
+    }
+}
+
+const SAVE_AUDIT_INTERVAL_MINUTES: i32 = 30;
+const EXCERPT_CHARS: usize = 280;
+
+fn excerpt(text: &str) -> String {
+    let joined = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !NARRATIVE_PROMPTS.contains(line))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if joined.chars().count() <= EXCERPT_CHARS {
+        return joined;
+    }
+    let cut: String = joined.chars().take(EXCERPT_CHARS).collect();
+    let cut = cut.rsplit_once(' ').map(|(head, _)| head).unwrap_or(&cut);
+    format!("{cut}\u{2026}")
 }
 
 async fn write_insert(
@@ -944,7 +1113,7 @@ async fn write_insert(
     draft: &CaseNoteDraftInput,
     now: &str,
 ) -> Result<(), sqlx::Error> {
-    let total_minutes = draft.calculated_total_minutes();
+    let total_minutes = draft.total_minutes.or_else(|| draft.calculated_total_minutes());
     let service_areas = service_area_slugs(&draft.service_areas);
     let information_sources = information_source_slugs(&draft.information_sources);
     sqlx::query(
@@ -955,11 +1124,12 @@ async fn write_insert(
              contact_category, contact_direction, completion_outcome, participant_summary,
              service_areas, purpose, client_reported_info, verified_observed_info,
              information_sources, actions_taken, outcome_response, progress_barriers, urgency,
-             urgency_details, next_steps, next_steps_not_applicable, narrative)
+             urgency_details, next_steps, next_steps_not_applicable, narrative,
+             contact_status, participants, form_version)
          VALUES ($1, $2, $3, '', $4, 'draft', 'volunteer_only', $5, $6, $4,
              NULLIF($7, '')::date, NULLIF($8, '')::time, NULLIF($9, '')::time,
              $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-             $22, $23, $24, $25, $26, $27, $28, $29, $30)",
+             $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, 2)",
     )
     .bind(note_id)
     .bind(case_id)
@@ -1006,6 +1176,8 @@ async fn write_insert(
     .bind(&draft.next_steps)
     .bind(draft.next_steps_not_applicable)
     .bind(&draft.narrative)
+    .bind(draft.contact_status.map(|v| v.slug()).unwrap_or_default())
+    .bind(participant_slugs(&draft.participants))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -1015,10 +1187,9 @@ async fn write_update(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     note_id: &str,
     draft: &CaseNoteDraftInput,
-    forced_total_minutes: Option<i32>,
     now: &str,
 ) -> Result<(), sqlx::Error> {
-    let total_minutes = forced_total_minutes.or_else(|| draft.calculated_total_minutes());
+    let total_minutes = draft.total_minutes.or_else(|| draft.calculated_total_minutes());
     let service_areas = service_area_slugs(&draft.service_areas);
     let information_sources = information_source_slugs(&draft.information_sources);
     sqlx::query(
@@ -1047,7 +1218,10 @@ async fn write_update(
              urgency_details = $23,
              next_steps = $24,
              next_steps_not_applicable = $25,
-             narrative = $26
+             narrative = $26,
+             contact_status = $27,
+             participants = $28,
+             form_version = 2
          WHERE id = $1",
     )
     .bind(note_id)
@@ -1091,6 +1265,8 @@ async fn write_update(
     .bind(&draft.next_steps)
     .bind(draft.next_steps_not_applicable)
     .bind(&draft.narrative)
+    .bind(draft.contact_status.map(|v| v.slug()).unwrap_or_default())
+    .bind(participant_slugs(&draft.participants))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -1128,6 +1304,10 @@ async fn record_audit(
 }
 
 fn service_area_slugs(values: &[ServiceArea]) -> Vec<String> {
+    values.iter().map(|v| v.slug().to_string()).collect()
+}
+
+fn participant_slugs(values: &[NoteParticipant]) -> Vec<String> {
     values.iter().map(|v| v.slug().to_string()).collect()
 }
 

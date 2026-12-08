@@ -984,12 +984,25 @@ pub async fn load_case_note(note_id: String) -> Result<Option<CaseNoteDetail>, S
 }
 
 #[server(prefix = "/api")]
-pub async fn create_and_finalize_case_note(
+pub async fn load_case_note_context(case_id: String) -> Result<CaseNoteContext, ServerFnError> {
+    use crate::server::db::case_notes;
+    use crate::server::permissions::{require_cap, require_user};
+    use crate::server_fns::capabilities::CaseCapability;
+
+    let user = require_user().await?;
+    require_staff(&user)?;
+    require_cap(&user, &case_id, CaseCapability::ViewCase).await?;
+    case_notes::context(&case_id)
+        .await
+        .map_err(ServerFnError::new)?
+        .ok_or_else(|| ServerFnError::new("Case not found."))
+}
+
+#[server(prefix = "/api")]
+pub async fn create_case_note_draft(
     case_id: String,
     draft: CaseNoteDraftInput,
-    signature_name: String,
-    accuracy_confirmed: bool,
-) -> Result<CaseNoteDetail, ServerFnError> {
+) -> Result<String, ServerFnError> {
     use crate::server::db::case_notes;
     use crate::server::permissions::{require_cap, require_user};
     use crate::server_fns::capabilities::CaseCapability;
@@ -997,18 +1010,10 @@ pub async fn create_and_finalize_case_note(
     let user = require_user().await?;
     require_staff(&user)?;
     require_cap(&user, &case_id, CaseCapability::AddNotes).await?;
-    let finalization = draft
-        .validate_for_finalization(
-            &now_local(),
-            &signature_name,
-            &user.full_name(),
-            accuracy_confirmed,
-            None,
-        )
-        .map_err(validation_text)?;
-    case_notes::create_finalized(&case_id, &user, &finalization)
+    let draft = draft.normalized();
+    draft.validate_draft().map_err(validation_text)?;
+    case_notes::create_draft(&case_id, &user, &draft)
         .await
-        .map(file_after_finalizing)
         .map_err(ServerFnError::new)
 }
 
@@ -1037,27 +1042,42 @@ pub async fn finalize_case_note_draft(
     draft: CaseNoteDraftInput,
     signature_name: String,
     accuracy_confirmed: bool,
-) -> Result<CaseNoteDetail, ServerFnError> {
-    use crate::server::db::case_notes;
+) -> Result<FinalizeOutcome, ServerFnError> {
+    use crate::server::db::{case_notes, case_plan};
     use crate::server::permissions::require_user;
     use crate::server_fns::capabilities::CaseCapability;
 
     let user = require_user().await?;
     require_staff(&user)?;
-    let _case_id = authorized_note_case(&user, &note_id, CaseCapability::AddNotes).await?;
-    let finalization = draft
-        .validate_for_finalization(
-            &now_local(),
-            &signature_name,
-            &user.full_name(),
-            accuracy_confirmed,
-            None,
-        )
-        .map_err(validation_text)?;
+    let case_id = authorized_note_case(&user, &note_id, CaseCapability::AddNotes).await?;
+    let saved = draft.normalized();
+    if let Err(errors) = saved.validate_draft() {
+        return Ok(FinalizeOutcome::Invalid(errors));
+    }
+    case_notes::save_draft(&note_id, &user, &saved)
+        .await
+        .map_err(ServerFnError::new)?;
+    let assignee_ids = case_plan::assignees(&case_id)
+        .await
+        .map_err(ServerFnError::new)?
+        .into_iter()
+        .map(|assignee| assignee.id)
+        .collect::<Vec<_>>();
+    let finalization = match saved.validate_for_finalization(
+        &now_local(),
+        &signature_name,
+        &user.full_name(),
+        accuracy_confirmed,
+        Some(&assignee_ids),
+    ) {
+        Ok(finalization) => finalization,
+        Err(errors) => return Ok(FinalizeOutcome::Invalid(errors)),
+    };
     case_notes::finalize_draft(&note_id, &user, &finalization)
         .await
         .map(file_after_finalizing)
-        .map_err(ServerFnError::new)
+        .map(FinalizeOutcome::Finalized)
+        .map_err(note_error)
 }
 
 #[server(prefix = "/api")]
@@ -1237,6 +1257,14 @@ fn require_staff(user: &crate::server_fns::users::User) -> Result<(), ServerFnEr
         Err(ServerFnError::new(
             "Structured Case Notes are visible only to staff assigned to the case.",
         ))
+    }
+}
+
+#[cfg(feature = "ssr")]
+fn note_error(error: sqlx::Error) -> ServerFnError {
+    match error {
+        sqlx::Error::Protocol(message) => ServerFnError::new(message),
+        other => ServerFnError::new(other),
     }
 }
 
