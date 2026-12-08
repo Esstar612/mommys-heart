@@ -1114,6 +1114,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                     field=Field::Details(DetailsField::MinorName)
                                     max_chars=MAX_NAME_CHARS
                                     label="Minor's full legal name"
+                                    required=minor_filled
                                     value=minor_name
                                     on_input=set_minor_name
                                     error=error_for(Field::Details(DetailsField::MinorName))
@@ -1122,6 +1123,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                     field=Field::Details(DetailsField::GuardianName)
                                     max_chars=MAX_NAME_CHARS
                                     label="Parent or guardian's full legal name"
+                                    required=minor_filled
                                     value=guardian_name
                                     on_input=set_guardian_name
                                     error=error_for(Field::Details(DetailsField::GuardianName))
@@ -1141,6 +1143,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                     field=Field::Details(DetailsField::GuardianRelationship)
                                     max_chars=MAX_NAME_CHARS
                                     label="Relationship to the minor"
+                                    required=minor_filled
                                     value=guardian_relationship
                                     on_input=set_guardian_relationship
                                     error=error_for(Field::Details(DetailsField::GuardianRelationship))
@@ -1149,6 +1152,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                     field=Field::Details(DetailsField::GuardianEmail)
                                     max_chars=MAX_EMAIL_CHARS
                                     label="Parent or guardian's email"
+                                    required=minor_filled
                                     input_type="email"
                                     value=guardian_email
                                     on_input=set_guardian_email
