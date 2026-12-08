@@ -437,24 +437,25 @@ pub async fn get_visible(
         return Ok(None);
     };
     let own = detail.author_user_id == viewer.id;
-    let admin_shell = include_admin_drafts
-        && viewer.role.has_operations_admin_permissions()
-        && !own
-        && detail.state == CaseNoteState::Draft;
+    let admin_view =
+        include_admin_drafts && viewer.role.has_operations_admin_permissions() && !own;
+    let admin_shell = admin_view && detail.state == CaseNoteState::Draft;
+    let admin_tombstone = admin_view && detail.state == CaseNoteState::Discarded;
     let visible = matches!(
         detail.state,
         CaseNoteState::Finalized | CaseNoteState::Legacy
     ) || own
-        || admin_shell;
+        || admin_shell
+        || admin_tombstone;
     if !visible {
         return Ok(None);
     }
-    if admin_shell {
+    if admin_shell || admin_tombstone {
         return Ok(Some(CaseNoteDetail {
             draft: CaseNoteDraftInput::default(),
             legacy_body: String::new(),
             addenda: Vec::new(),
-            content_revealed: false,
+            content_revealed: admin_tombstone,
             ..detail
         }));
     }
