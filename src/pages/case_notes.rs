@@ -1654,8 +1654,19 @@ fn CaseNoteEditor(
     };
 
     let open_attestation = move |_| {
-        attest_open.set(true);
-        scroll_to("n-attest");
+        let known_ids = assignees_loaded
+            .get_untracked()
+            .then(|| assignees.with_untracked(|all| all.iter().map(|a| a.id.clone()).collect::<Vec<_>>()));
+        let (_, found) = draft.with_untracked(|d| d.finalization_errors(&now_stamp(), known_ids.as_deref()));
+        if found.is_empty() {
+            errors.set(Vec::new());
+            attest_open.set(true);
+            scroll_to("n-attest");
+        } else {
+            attest_open.set(false);
+            errors.set(found);
+            focus_after_render("n-errors");
+        }
     };
 
     let finalize = move |_| {
