@@ -14,7 +14,7 @@ use crate::server_fns::case_notes::{
     AddendumCategory, CaseNoteAddendumInput, CaseNoteDetail, CaseNoteDocument, CaseNoteDraftInput,
     CaseNoteInteractionType, CaseNoteListFilters, CaseNoteListItem, CaseNoteState,
     CaseNoteValidationError, CompletionOutcome, ContactCategory, ContactDirection,
-    InformationSource, ServiceArea, UrgencyLevel, MAX_LONG_TEXT_CHARS, MAX_MEDIUM_TEXT_CHARS,
+    InformationSource, ServiceArea, UrgencyFilter, UrgencyLevel, MAX_LONG_TEXT_CHARS, MAX_MEDIUM_TEXT_CHARS,
     MAX_MULTISELECT_CHOICES, MAX_NARRATIVE_CHARS, MAX_SHORT_TEXT_CHARS, SAFETY_WARNING,
 };
 use crate::server_fns::err_text;
@@ -75,11 +75,6 @@ fn duration_label(minutes: Option<i32>) -> String {
 
 fn char_count(value: &str, max: usize) -> String {
     format!("{} / {max} characters", value.chars().count())
-}
-
-fn local_date() -> String {
-    let stamp = now_stamp();
-    stamp.get(0..10).unwrap_or_default().to_string()
 }
 
 fn empty_addendum(signature_name: String) -> CaseNoteAddendumInput {
@@ -465,10 +460,10 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
                         <label class=LABEL_CLASS>"Urgency"</label>
                         <select class=INPUT_CLASS on:change=move |ev| {
                             let value = event_target_value(&ev);
-                            filters.update(|f| f.urgency = UrgencyLevel::from_slug(&value));
+                            filters.update(|f| f.urgency = UrgencyFilter::from_slug(&value));
                         }>
                             <option value="" selected=move || filters.get().urgency.is_none()>"All urgency levels"</option>
-                            {UrgencyLevel::ALL.iter().copied().map(|choice| view! {
+                            {UrgencyFilter::ALL.iter().copied().map(|choice| view! {
                                 <option value=choice.slug() selected=move || filters.get().urgency == Some(choice)>{choice.label()}</option>
                             }).collect_view()}
                         </select>
@@ -1292,7 +1287,7 @@ pub fn NewCaseNotePage() -> impl IntoView {
             let input = draft.get_untracked();
             let signature_value = signature.get_untracked();
             let mut client_errors = Vec::new();
-            let today = local_date();
+            let today = now_stamp();
             let current_name = state
                 .current_user_summary
                 .get_untracked()
@@ -1303,6 +1298,7 @@ pub fn NewCaseNotePage() -> impl IntoView {
                 &signature_value,
                 &current_name,
                 accuracy_confirmed.get_untracked(),
+                None,
             ) {
                 client_errors.extend(errs);
             }
@@ -1501,7 +1497,7 @@ pub fn CaseNoteDetailPage() -> impl IntoView {
         let input = draft.get_untracked();
         let signature_value = signature.get_untracked();
         let mut client_errors = Vec::new();
-        let today = local_date();
+        let today = now_stamp();
         let current_name = state
             .current_user_summary
             .get_untracked()
@@ -1512,6 +1508,7 @@ pub fn CaseNoteDetailPage() -> impl IntoView {
             &signature_value,
             &current_name,
             accuracy_confirmed.get_untracked(),
+            None,
         ) {
             client_errors.extend(errs);
         }
