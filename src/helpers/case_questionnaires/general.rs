@@ -28,8 +28,10 @@ const SAFETY_TRIGGER: ShowWhen = ShowWhen::Any(&[
 // ── Section 1: identity, address, safe contact ───────────────────────────────
 
 const SECTION_1: &[Q] = &[
-    Q::new("First name", "First name", Text),
-    Q::new("Last name", "Last name", Text),
+    Q::new("First name", "First name", Text)
+    .say("What is your first name?"),
+    Q::new("Last name", "Last name", Text)
+    .say("And your last name?"),
     Q::new("Middle name", "Middle name", Text).optional(),
     Q::new(
         "Prior, maiden, or other legal names",
@@ -38,8 +40,10 @@ const SECTION_1: &[Q] = &[
     )
     .optional()
     .help("One per line."),
-    Q::new("Preferred name", "Preferred name", Text),
-    Q::new("Date of birth", "Date of birth", Date),
+    Q::new("Preferred name", "Preferred name", Text)
+    .say("What would you like us to call you?"),
+    Q::new("Date of birth", "Date of birth", Date)
+    .say("What is your date of birth?"),
     Q::new(
         "Date of birth status",
         "If the date of birth is not known",
@@ -88,36 +92,43 @@ const SECTION_1: &[Q] = &[
         "Interpreter needed",
         "Interpreter needed",
         Select(YES_NO_UNSURE),
-    ),
+    )
+    .say("Would you like an interpreter for our calls?"),
     Q::new(
         "Residential street address",
         "Residential street address",
         TextArea,
     )
-    .help("Street, unit, city, state, ZIP — or note shelter / no fixed address."),
+    .help("Street, unit, city, state, ZIP — or note shelter / no fixed address.")
+    .say("What is your current address?"),
     Q::new(
         "Address is confidential",
         "Address is confidential",
         Select(&["Yes", "No", "Unsure"]),
-    ),
+    )
+    .say("Do you need us to keep your address private?"),
     Q::new("Safe mailing address", "Safe mailing address", TextArea).when(ShowWhen::AnswerIs {
         key: "Address is confidential",
         values: &["Yes", "Unsure"],
     }),
-    Q::new("Phone", "Phone", Phone),
-    Q::new("Email", "Email", Email),
+    Q::new("Phone", "Phone", Phone)
+    .say("What is the best phone number to reach you?"),
+    Q::new("Email", "Email", Email)
+    .say("What is your email address?"),
     Q::new(
         "Safe contact methods",
         "Safe contact methods",
         MultiSelect(&["Call", "Text", "Email", "Voicemail", "Mail", "Other"]),
-    ),
+    )
+    .say("What are safe ways for us to contact you?"),
     Q::new(
         "Unsafe contact methods",
         "Unsafe contact methods",
         MultiSelect(&[
             "Call", "Text", "Email", "Voicemail", "Mail", "None", "Other",
         ]),
-    ),
+    )
+    .say("Are there any ways we should never contact you?"),
     Q::new(
         "Best time to contact",
         "Best time to contact",
@@ -139,8 +150,10 @@ const SECTION_2: &[Q] = &[
         "Is the client located in New York State",
         "Is the client located in New York State?",
         Select(YES_NO),
-    ),
-    Q::new("Out-of-state county", "Out-of-state county", Text).when(ShowWhen::AnswerIs {
+    )
+    .say("Do you live in New York State?"),
+    Q::new("Out-of-state county", "Out-of-state county", Text)
+    .say("What state and county do you live in?").when(ShowWhen::AnswerIs {
         key: "Is the client located in New York State",
         values: &["No"],
     }),
@@ -162,6 +175,96 @@ const SECTION_2: &[Q] = &[
         key: "Is the client located in New York State",
         values: &["No"],
     }),
+];
+
+const LEGAL_MATTER_ADDED: &str = "Added because this involves a legal matter";
+
+const LEGAL_MATTER: ShowWhen = ShowWhen::AnswerIs {
+    key: "Involves a legal matter",
+    values: &["Yes"],
+};
+
+const COURT_CASE_FILED: ShowWhen = ShowWhen::All(&[
+    LEGAL_MATTER,
+    ShowWhen::AnswerIs {
+        key: "Court case filed",
+        values: &["Yes"],
+    },
+]);
+
+const INQUIRY: &[Q] = &[
+    Q::new(
+        "Inquiry topic",
+        "What is the inquiry about?",
+        Select(&[
+            "Custody or visitation",
+            "Child support",
+            "Divorce or separation",
+            "Protective order",
+            "Housing",
+            "Benefits",
+            "Employment",
+            "Immigration",
+            "Something else",
+        ]),
+    )
+    .optional()
+    .say("What made you reach out to us today?")
+    .deeper(&[
+        "When did this start?",
+        "Is there anything you need help with this week?",
+    ]),
+    Q::new(
+        "Inquiry in the client's own words",
+        "Inquiry in the client's own words",
+        TextArea,
+    )
+    .optional(),
+    Q::new(
+        "Involves a legal matter",
+        "Does it involve a legal matter?",
+        Select(&["Yes", "No", "Not sure"]),
+    )
+    .optional()
+    .say("Is there a court case, court order or legal paperwork involved?")
+    .help("For example a court case, an order, or papers the client was served."),
+];
+
+const COURT_CASE: &[Q] = &[
+    Q::new(
+        "Court case filed",
+        "Has a court case been filed?",
+        Select(&["Yes", "No", "Not sure"]),
+    )
+    .optional()
+    .when(LEGAL_MATTER)
+    .say("Has anyone filed a case in court about this?")
+    .added_because(LEGAL_MATTER_ADDED),
+    Q::new(
+        "Court case filed where the client lives",
+        "Court case filed in the same place the client lives?",
+        Select(YES_NO),
+    )
+    .optional()
+    .when(COURT_CASE_FILED)
+    .say("Is the court case in the same state and county where you live?")
+    .help("This can be different from where the client lives. It decides which court and rules apply.")
+    .added_because(LEGAL_MATTER_ADDED),
+    Q::new(
+        "Court case state and county",
+        "Court case state and county",
+        Text,
+    )
+    .optional()
+    .when(ShowWhen::All(&[
+        COURT_CASE_FILED,
+        ShowWhen::AnswerIs {
+            key: "Court case filed where the client lives",
+            values: &["No"],
+        },
+    ]))
+    .say("Which state and county is the court case in?")
+    .added_because(LEGAL_MATTER_ADDED),
 ];
 
 // ── Section 3: referral source ───────────────────────────────────────────────
@@ -203,7 +306,8 @@ const SECTION_3: &[Q] = &[
             "Prior client",
             "Other",
         ]),
-    ),
+    )
+    .say("How did you hear about us?"),
     Q::new(
         "Referring organization",
         "Referring organization",
@@ -309,7 +413,8 @@ const CHILD_REPEAT: &[RepeatGroup] = &[RepeatGroup {
 }];
 
 const SECTION_4: &[Q] = &[
-    Q::new("Household size", "Household size", Number),
+    Q::new("Household size", "Household size", Number)
+    .say("How many people live in your home, including you?"),
     Q::new(
         "Who lives with client",
         "Who lives with client",
@@ -327,7 +432,8 @@ const SECTION_4: &[Q] = &[
         "Number of dependent children",
         "Number of dependent children",
         Number,
-    ),
+    )
+    .say("How many children depend on you?"),
 ];
 
 // ── Section 5: demographics, accessibility, identity ─────────────────────────
@@ -381,7 +487,8 @@ const SECTION_5: &[Q] = &[
         key: "Disability or access condition",
         values: &["Yes"],
     }),
-    Q::new("Country of origin", "Country of origin", Text),
+    Q::new("Country of origin", "Country of origin", Text)
+    .say("What country were you born in?"),
     Q::new(
         "Immigrant identity",
         "Immigrant identity",
@@ -412,7 +519,8 @@ const SECTION_5: &[Q] = &[
         "Veteran status",
         "Veteran status",
         Select(&["Yes", "No", "Declined"]),
-    ),
+    )
+    .say("Have you served in the military?"),
 ];
 
 // ── Section 6: income, employment, benefits ──────────────────────────────────
@@ -547,7 +655,8 @@ const SECTION_6: &[Q] = &[
             "Unable to work",
             "Other",
         ]),
-    ),
+    )
+    .say("Are you working right now?"),
     Q::new("Income sources", "Income source(s)", MultiSelect(INCOME_SOURCES)),
     Q::new(
         "Number of income sources to detail",
@@ -571,7 +680,8 @@ const SECTION_6: &[Q] = &[
         "Benefits currently received",
         "Benefits currently received",
         MultiSelect(BENEFITS),
-    ),
+    )
+    .say("Are you getting any benefits right now, like SNAP or Medicaid?"),
     Q::new(
         "Number of benefits to detail",
         "How many benefits need a status recorded?",
@@ -612,12 +722,14 @@ const SECTION_7: &[Q] = &[
             "Other",
             "Declined",
         ]),
-    ),
+    )
+    .say("Where are you living right now?"),
     Q::new(
         "Can safely remain for 30 days",
         "Can the client safely remain there for the next 30 days?",
         Select(YES_NO_UNSURE),
-    ),
+    )
+    .say("Can you safely stay there for the next 30 days?"),
     Q::new(
         "Eviction or utility papers",
         "Eviction / housing court / utility papers",
@@ -627,7 +739,8 @@ const SECTION_7: &[Q] = &[
         "Enough food for several days",
         "Enough food for the household for the next several days",
         Select(YES_NO_UNSURE),
-    ),
+    )
+    .say("Do you have enough food for the next few days?"),
     Q::new(
         "Enough income for monthly expenses",
         "Enough income for basic monthly expenses",
@@ -742,7 +855,8 @@ const SECTION_8: &[Q] = &[
     )
     .optional(),
     Q::new("Top client priority", "Top client priority", TextArea)
-        .help("In the client's own words."),
+        .help("In the client's own words.")
+        .say("What matters most to you right now?"),
     Q::new("Priority 2", "Priority 2", Text).optional(),
     Q::new("Priority 3", "Priority 3", Text).optional(),
 ];
@@ -754,12 +868,14 @@ const SECTION_9: &[Q] = &[
         "Feels safe where staying today",
         "Feels safe where staying today",
         Select(SAFETY_STATUS),
-    ),
+    )
+    .say("Do you feel safe where you are staying today?"),
     Q::new(
         "Fear of current or former partner, family, or household member",
         "Fear of current / former partner, family, or household member",
         Select(SAFETY_STATUS),
-    ),
+    )
+    .say("Are you afraid of a current or former partner, a family member, or someone you live with?"),
     Q::new("Physical abuse", "Physical abuse", Select(SAFETY_STATUS)).when(SAFETY_TRIGGER),
     Q::new(
         "Strangulation or suffocation",
@@ -902,27 +1018,32 @@ const SECTION_10: &[Q] = &[
         "Family or matrimonial legal help needed",
         "Family / matrimonial legal help needed",
         Select(YES_NO_UNSURE),
-    ),
+    )
+    .say("Do you need help with a family, custody or divorce legal matter?"),
     Q::new(
         "Immigration help needed",
         "Immigration help needed",
         Select(YES_NO_UNSURE_DECLINED),
-    ),
+    )
+    .say("Do you need help with an immigration matter?"),
     Q::new(
         "Mental health support wanted",
         "Mental health / counseling support wanted, or functioning affected",
         Select(&["Yes", "No", "Unsure", "Maybe later", "Declined"]),
-    ),
+    )
+    .say("Would it help to talk with a counselor about how you are doing?"),
     Q::new(
         "Employment help wanted",
         "Employment / career / training help wanted",
         Select(YES_NO_UNSURE),
-    ),
+    )
+    .say("Would you like help finding work or training?"),
     Q::new(
         "Supervised visitation needed",
         "Supervised visitation / monitored or safe exchange ordered, requested, or being considered",
         Select(YES_NO_UNSURE),
-    ),
+    )
+    .say("Is supervised visitation or a safe exchange of the children part of this?"),
     Q::new(
         "Resource or stabilization help needed",
         "Resource / stabilization help needed",
@@ -938,8 +1059,20 @@ const SECTION_10: &[Q] = &[
             "Other",
             "None",
         ]),
-    ),
+    )
+    .say("Do you need help with housing, food, benefits or anything else right now?"),
 ];
+
+pub const GUIDED_STEPS: &[&str] = &[
+    "About you",
+    "Inquiry and location",
+    "Support needs",
+    "Household and safety",
+    "Income and benefits",
+    "Review and send",
+];
+
+pub const GUIDED_REVIEW_MINUTES: u8 = 5;
 
 pub const GENERAL_QUESTIONNAIRE: CaseQuestionnaire = CaseQuestionnaire {
     slug: "general-intake",
@@ -948,52 +1081,74 @@ pub const GENERAL_QUESTIONNAIRE: CaseQuestionnaire = CaseQuestionnaire {
     section: "Questionnaire: General intake",
     blocks: &[
         QuestionnaireBlock::new(
-            "1. Client identity, address, and safe contact",
+            "Client identity, address, and safe contact",
             "Every new client.",
             SECTION_1,
-        ),
+        )
+        .step(1, 4),
         QuestionnaireBlock::new(
-            "2. Geography and service area",
+            "Demographics, accessibility, and identity",
+            "Used for accommodation and for funder reporting.",
+            SECTION_5,
+        )
+        .step(1, 1),
+        QuestionnaireBlock::new(
+            "Inquiry and legal matter",
+            "What the client is reaching out about.",
+            INQUIRY,
+        )
+        .step(2, 4),
+        QuestionnaireBlock::new(
+            "Geography and service area",
             "Determines whether the client is inside the service area.",
             SECTION_2,
-        ),
-        QuestionnaireBlock::new("3. Referral source", "How the client reached us.", SECTION_3),
+        )
+        .step(2, 2),
         QuestionnaireBlock::new(
-            "4. Household and children",
+            "Court case",
+            "Where a filed court case is, when there is one.",
+            COURT_CASE,
+        )
+        .step(2, 2),
+        QuestionnaireBlock::new("Referral source", "How the client reached us.", SECTION_3)
+            .step(2, 2),
+        QuestionnaireBlock::new(
+            "Specialized intake routing",
+            "These answers decide which specialized intakes are required.",
+            SECTION_10,
+        )
+        .step(3, 2),
+        QuestionnaireBlock::new(
+            "Systems, barriers, and biopsychosocial screen",
+            "What the client is already navigating, and what makes it harder.",
+            SECTION_8,
+        )
+        .step(3, 3),
+        QuestionnaireBlock::new(
+            "Household and children",
             "Child details appear once dependent children are reported.",
             SECTION_4,
         )
-        .repeating(CHILD_REPEAT),
+        .repeating(CHILD_REPEAT)
+        .step(4, 3),
         QuestionnaireBlock::new(
-            "5. Demographics, accessibility, and identity",
-            "Used for accommodation and for funder reporting.",
-            SECTION_5,
-        ),
+            "Housing and basic stability",
+            "Immediate stability screen.",
+            SECTION_7,
+        )
+        .step(4, 2),
         QuestionnaireBlock::new(
-            "6. Income, employment, and benefits",
+            "Domestic violence and safety screen",
+            "The first two questions are asked of everyone; the rest appear if either indicates a concern.",
+            SECTION_9,
+        )
+        .step(4, 5),
+        QuestionnaireBlock::new(
+            "Income, employment, and benefits",
             "Amounts and statuses are recorded per source below.",
             SECTION_6,
         )
-        .repeating(INCOME_REPEAT),
-        QuestionnaireBlock::new(
-            "7. Housing and basic stability",
-            "Immediate stability screen.",
-            SECTION_7,
-        ),
-        QuestionnaireBlock::new(
-            "8. Systems, barriers, and biopsychosocial screen",
-            "What the client is already navigating, and what makes it harder.",
-            SECTION_8,
-        ),
-        QuestionnaireBlock::new(
-            "9. Domestic violence and safety screen",
-            "The first two questions are asked of everyone; the rest appear if either indicates a concern.",
-            SECTION_9,
-        ),
-        QuestionnaireBlock::new(
-            "10. Specialized intake routing",
-            "These answers decide which specialized intakes are required.",
-            SECTION_10,
-        ),
+        .repeating(INCOME_REPEAT)
+        .step(5, 10),
     ],
 };

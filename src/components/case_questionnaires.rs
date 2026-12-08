@@ -7,7 +7,7 @@ use leptos_router::components::A;
 use crate::components::questionnaire_draft::DraftSaver;
 use crate::helpers::case_questionnaires::{
     american_separator, answered_but_not_required, answers_for, followups_for_answers, is_complete,
-    required_followups, validate_answers, CaseQuestionnaire, QuestionnaireBlock,
+    required_followups, first_answer_error, CaseQuestionnaire, QuestionnaireBlock,
     QuestionnaireInput, QuestionnaireQuestion, GENERAL_QUESTIONNAIRE,
 };
 use crate::server_fns::case_properties::{self, CaseProperty};
@@ -318,7 +318,7 @@ fn questionnaire_card(
             return;
         }
         let submitted = answers.get_untracked();
-        if let Err(message) = validate_answers(questionnaire, &submitted) {
+        if let Err(message) = first_answer_error(questionnaire, &submitted, &BTreeMap::new()) {
             error.set(message);
             return;
         }

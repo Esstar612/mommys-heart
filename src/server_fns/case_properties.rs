@@ -88,7 +88,7 @@ pub async fn save_case_questionnaire(
     answers: BTreeMap<String, String>,
 ) -> Result<(), ServerFnError> {
     use crate::helpers::case_questionnaires::{
-        answer_properties, questionnaire, required_followups, validate_answers,
+        answer_properties, first_answer_error, questionnaire, required_followups,
         GENERAL_QUESTIONNAIRE,
     };
     use crate::server::db::case_properties;
@@ -103,7 +103,7 @@ pub async fn save_case_questionnaire(
 
     let questionnaire = questionnaire(&questionnaire_slug)
         .ok_or_else(|| ServerFnError::new("Questionnaire not found."))?;
-    validate_answers(questionnaire, &answers).map_err(ServerFnError::new)?;
+    first_answer_error(questionnaire, &answers, &BTreeMap::new()).map_err(ServerFnError::new)?;
 
     if questionnaire.slug != GENERAL_QUESTIONNAIRE.slug {
         let properties = case_properties::get_case_properties(&case_id, true)
