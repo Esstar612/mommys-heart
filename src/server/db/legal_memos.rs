@@ -662,10 +662,14 @@ pub async fn approved_for_ai(
     case_id: &str,
 ) -> Result<Vec<ApprovedMemo>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (String, String, i32, String, String, chrono::DateTime<chrono::Utc>)>(
-        "SELECT v.id, v.title, v.version, v.content::text, v.actor_name, v.created_at
-         FROM legal_memo_versions v JOIN legal_memos m ON m.id = v.memo_id
-         WHERE m.case_id = $1 AND v.event = 'approved'
-         ORDER BY v.seq",
+        "SELECT id, title, version, content, actor_name, created_at
+         FROM (SELECT DISTINCT ON (v.memo_id)
+                      v.id, v.title, v.version, v.content::text AS content, v.actor_name,
+                      v.created_at, v.seq
+               FROM legal_memo_versions v JOIN legal_memos m ON m.id = v.memo_id
+               WHERE m.case_id = $1 AND v.event = 'approved'
+               ORDER BY v.memo_id, v.seq DESC) latest
+         ORDER BY seq",
     )
     .bind(case_id)
     .fetch_all(&mut *conn)
