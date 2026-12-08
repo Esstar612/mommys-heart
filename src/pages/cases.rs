@@ -2216,7 +2216,7 @@ pub fn CaseDetail(
                     }
                 >
                     <div class="flex min-w-0 items-center gap-3.5">
-                        <span class="inline-flex h-[42px] w-[42px] flex-none items-center justify-center rounded-xl bg-peach-50 text-caution-700">
+                        <span class="inline-flex h-[42px] w-[42px] flex-none items-center justify-center rounded-xl bg-peach-100 text-[#b45309]">
                             {icon(Icon::Folder, "h-5 w-5 flex-none")}
                         </span>
                         <div>

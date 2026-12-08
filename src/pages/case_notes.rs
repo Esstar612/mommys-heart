@@ -331,6 +331,9 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
                     Some(UrgencyLevel::Urgent) => {
                         view! { <StatusPill label="Urgent" tone=Tone::Red icon_kind=Icon::Warning /> }.into_any()
                     }
+                    Some(UrgencyLevel::Routine) => {
+                        view! { <StatusPill label=UrgencyLevel::Routine.label() tone=Tone::Yellow icon_kind=Icon::Bars /> }.into_any()
+                    }
                     Some(level) => view! { <StatusPill label=level.label() tone=Tone::Yellow /> }.into_any(),
                 };
                 let audience_pill = match note.audience {
