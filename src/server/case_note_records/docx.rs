@@ -126,6 +126,13 @@ fn blocks_for(detail: &CaseNoteDetail, case_name: &str) -> Vec<Block> {
         return out;
     }
 
+    if detail.form_version >= 2 {
+        push_contact_note(&mut out, detail);
+        push_addenda(&mut out, detail);
+        push_footer(&mut out, detail);
+        return out;
+    }
+
     out.push(Block::Spacer);
     out.push(Block::Heading("Activity".to_string()));
     out.push(Block::Field(
@@ -296,6 +303,61 @@ fn push_footer(out: &mut Vec<Block>, detail: &CaseNoteDetail) {
         detail.addenda.len(),
         if detail.addenda.len() == 1 { "um" } else { "a" }
     )));
+}
+
+fn push_contact_note(out: &mut Vec<Block>, detail: &CaseNoteDetail) {
+    let draft = &detail.draft;
+    out.push(Block::Spacer);
+    out.push(Block::Heading("The contact".to_string()));
+    out.push(Block::Field(
+        "Date and time".into(),
+        placeholder(format!("{} {}", draft.activity_date, draft.start_time).trim()),
+    ));
+    out.push(Block::Field(
+        "Duration".into(),
+        duration_label(detail.total_minutes),
+    ));
+    if !draft.delayed_entry_reason.is_empty() {
+        out.push(Block::Field(
+            "Reason for delayed entry".into(),
+            draft.delayed_entry_reason.clone(),
+        ));
+    }
+    out.push(Block::Field(
+        "Contact method".into(),
+        optional_label(draft.primary_interaction.map(|v| v.label())),
+    ));
+    out.push(Block::Field(
+        "Contact status".into(),
+        optional_label(draft.contact_status.map(|v| v.label())),
+    ));
+    out.push(Block::Field(
+        "Who took part".into(),
+        join_labels(draft.participants.iter().map(|v| v.label())),
+    ));
+    out.push(Block::Field(
+        "Purpose".into(),
+        join_labels(draft.service_areas.iter().map(|v| v.label())),
+    ));
+
+    out.push(Block::Spacer);
+    out.push(Block::Heading("What happened".to_string()));
+    out.push(Block::Body(placeholder(&draft.narrative)));
+
+    if !draft.follow_ups.is_empty() {
+        out.push(Block::Spacer);
+        out.push(Block::Heading("Follow-up".to_string()));
+        for follow_up in &draft.follow_ups {
+            out.push(Block::Field(
+                follow_up.title.clone(),
+                format!(
+                    "Assigned to {}, due {}. Added to the Approved case plan.",
+                    placeholder(&follow_up.assignee_name),
+                    placeholder(&follow_up.due_on)
+                ),
+            ));
+        }
+    }
 }
 
 fn role_line(detail: &CaseNoteDetail) -> String {

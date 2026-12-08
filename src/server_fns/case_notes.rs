@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::server_fns::pagination::Page;
 use crate::server_fns::users::AccountRole;
 
-pub const SAFETY_WARNING: &str = "Recording an urgent or emergency concern here does not contact emergency services or replace Mommy's Heart escalation procedures.";
+pub const SAFETY_WARNING: &str = "Recording an urgent concern here does not contact emergency services and does not replace Mommy's Heart escalation procedures. If someone is in immediate danger, follow the escalation steps first.";
 pub const MAX_SHORT_TEXT_CHARS: usize = 200;
 pub const MAX_MEDIUM_TEXT_CHARS: usize = 1_000;
 pub const MAX_LONG_TEXT_CHARS: usize = 5_000;

@@ -1855,7 +1855,18 @@ pub fn CaseDetail(
                                 </p>
                             })}
                         </div>
-                        {edit_controls}
+                        <div class="flex flex-wrap gap-2">
+                            {can_note.then(|| view! {
+                                <A
+                                    href=format!("/cases/{}/notes/new", c.id)
+                                    attr:class="inline-flex shrink-0 items-center gap-2 rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-950"
+                                >
+                                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"></path></svg>
+                                    "Add case note"
+                                </A>
+                            })}
+                            {edit_controls}
+                        </div>
                     </div>
                     {client_banner}
                     {withdraw_panel}
