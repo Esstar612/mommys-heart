@@ -127,7 +127,6 @@ pub async fn send_intake_to_triage(
     use crate::server::db::{case_intakes, case_properties, pool};
     use crate::server::notifications;
     use crate::server_fns::case_properties::{record_submission, submit_questionnaire_in};
-    use crate::server_fns::settings::NotificationKind;
 
     let user = require_intake_access(&case_id).await?;
     let actor = user.full_name();
@@ -184,25 +183,27 @@ pub async fn send_intake_to_triage(
     .await
     .map_err(ServerFnError::new)?;
     tx.commit().await.map_err(ServerFnError::new)?;
-    record_submission(&case_id, &GENERAL_QUESTIONNAIRE, &actor, outcome).await?;
-    case_properties::record_filled(&case_id, Visibility::VolunteerOnly, &actor, &filled)
-        .await
-        .map_err(ServerFnError::new)?;
+    if let Err(error) = record_submission(&case_id, &GENERAL_QUESTIONNAIRE, &actor, outcome).await {
+        tracing::error!("intake submission audit failed for {case_id}: {error}");
+    }
+    if let Err(error) =
+        case_properties::record_filled(&case_id, Visibility::VolunteerOnly, &actor, &filled).await
+    {
+        tracing::error!("intake field fill audit failed for {case_id}: {error}");
+    }
 
     let flagged = supervised_visitation_conflict(&answers);
-    notifications::notify_case(
-        case_id.clone(),
+    notifications::notify_intake_sent(
+        case_id,
         user.id.clone(),
         actor,
-        NotificationKind::CaseData,
         if flagged {
             "sent the general intake summary to triage. It has a flag for the triage reviewer"
         } else {
             "sent the general intake summary to triage"
         }
         .to_string(),
-        notifications::audience_for(Visibility::VolunteerOnly),
+        flagged,
     );
-    notifications::notify_intake_ready_for_triage(case_id, user.id.clone(), flagged);
     Ok(())
 }
