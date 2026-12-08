@@ -53,19 +53,22 @@ const COLUMNS: &str = "mode, started_by_name, started_at, sent_to_triage_at, sen
 
 pub async fn last_saved_at(
     case_id: &str,
-    section: &str,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT GREATEST(
-             (SELECT started_at FROM case_intakes WHERE case_id = $1),
-             (SELECT MAX(created_at) FROM audit_log
-              WHERE entity_type = 'case' AND entity_id = $1 AND field = $2)
-         )",
+    sqlx::query_scalar("SELECT updated_at FROM case_intakes WHERE case_id = $1")
+        .bind(case_id)
+        .fetch_optional(pool())
+        .await
+}
+
+pub async fn touch_unsent(case_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE case_intakes SET updated_at = now()
+         WHERE case_id = $1 AND sent_to_triage_at IS NULL",
     )
     .bind(case_id)
-    .bind(section)
-    .fetch_one(pool())
-    .await
+    .execute(pool())
+    .await?;
+    Ok(())
 }
 
 pub async fn get(case_id: &str) -> Result<Option<IntakeRow>, sqlx::Error> {

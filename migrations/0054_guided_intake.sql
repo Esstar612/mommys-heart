@@ -4,6 +4,7 @@ CREATE TABLE case_intakes (
     started_by_id         TEXT REFERENCES users(id) ON DELETE SET NULL,
     started_by_name       TEXT NOT NULL,
     started_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
     sent_to_triage_at     TIMESTAMPTZ,
     sent_to_triage_by_id  TEXT REFERENCES users(id) ON DELETE SET NULL,
     sent_to_triage_by_name TEXT NOT NULL DEFAULT '',

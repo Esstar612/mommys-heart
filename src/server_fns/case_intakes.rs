@@ -82,14 +82,13 @@ async fn lock_case(
 
 #[server(prefix = "/api")]
 pub async fn load_case_intake(case_id: String) -> Result<Option<CaseIntake>, ServerFnError> {
-    use crate::helpers::case_questionnaires::GENERAL_QUESTIONNAIRE;
     use crate::server::db::case_intakes;
 
     require_intake_access(&case_id).await?;
     let Some(row) = case_intakes::get(&case_id).await.map_err(ServerFnError::new)? else {
         return Ok(None);
     };
-    let saved_at = case_intakes::last_saved_at(&case_id, GENERAL_QUESTIONNAIRE.section)
+    let saved_at = case_intakes::last_saved_at(&case_id)
         .await
         .map_err(ServerFnError::new)?;
     Ok(Some(CaseIntake {
