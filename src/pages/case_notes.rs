@@ -1250,7 +1250,7 @@ impl NoteSaver {
         ) else {
             return;
         };
-        if !current.live_errors().is_empty() {
+        if current.normalized().validate_draft().is_err() {
             self.status.set(SaveStatus::Failed(UNSAVABLE_DRAFT.to_string()));
             return;
         }

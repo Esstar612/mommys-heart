@@ -11,7 +11,7 @@ use crate::server_fns::case_notes::{
     AddendumCategory, CaseNoteAddendum, CaseNoteAddendumInput, CaseNoteAudience,
     CaseNoteAuditAction, CaseNoteAuditEntry, CaseNoteContext, CaseNoteDetail, CaseNoteDraftInput,
     CaseNoteFollowUp, CaseNoteValidationError, SavedDraft, DRAFT_CHANGED_ELSEWHERE,
-    MAX_DURATION_MINUTES, follow_up_field,
+    follow_up_field,
     CaseNoteInteractionType, CaseNoteListFilters, CaseNoteListItem, CaseNoteState,
     CompletionOutcome, ContactCategory, ContactDirection, ContactStatus, InformationSource,
     NoteParticipant, ServiceArea,
@@ -1197,8 +1197,7 @@ async fn write_insert(
 ) -> Result<(), sqlx::Error> {
     let total_minutes = draft
         .total_minutes
-        .or_else(|| draft.calculated_total_minutes())
-        .filter(|minutes| (1..=MAX_DURATION_MINUTES).contains(minutes));
+        .or_else(|| draft.calculated_total_minutes());
     let service_areas = service_area_slugs(&draft.service_areas);
     let information_sources = information_source_slugs(&draft.information_sources);
     sqlx::query(
@@ -1276,8 +1275,7 @@ async fn write_update(
 ) -> Result<String, sqlx::Error> {
     let total_minutes = draft
         .total_minutes
-        .or_else(|| draft.calculated_total_minutes())
-        .filter(|minutes| (1..=MAX_DURATION_MINUTES).contains(minutes));
+        .or_else(|| draft.calculated_total_minutes());
     let service_areas = service_area_slugs(&draft.service_areas);
     let information_sources = information_source_slugs(&draft.information_sources);
     sqlx::query_scalar(
