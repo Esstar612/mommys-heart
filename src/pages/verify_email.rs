@@ -146,7 +146,7 @@ pub fn CaseSignupVerifyPage() -> impl IntoView {
                     </p>
                 </Show>
                 <p class="text-[13.5px]">
-                    "Didn\u{2019}t get it? Check your spam folder, or "
+                    "Didn't get it? Check your spam folder, or "
                     <button type="button" class=format!("{LINK} cursor-pointer") on:click=resend>
                         "resend the code"
                     </button>

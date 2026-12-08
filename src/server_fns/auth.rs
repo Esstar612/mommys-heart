@@ -355,7 +355,7 @@ pub const SIGNUP_SERVICES_KEY: &str = "Services requested at signup";
 pub const SIGNUP_SUMMARY_MAX_CHARS: usize = crate::helpers::client_details::MAX_MESSAGE_CHARS;
 
 #[cfg(feature = "ssr")]
-const SIGNUP_FAILED: &str = "We couldn\u{2019}t finish your application. Please try again or contact us.";
+const SIGNUP_FAILED: &str = "We couldn't finish your application. Please try again or contact us.";
 
 #[cfg(feature = "ssr")]
 fn signup_failed(error: impl std::fmt::Display) -> ServerFnError {

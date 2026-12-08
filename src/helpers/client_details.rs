@@ -53,7 +53,7 @@ pub const SERVICES_REQUESTED: &[ServiceOption] = &[
 
 pub const SUPERVISED_VISITATION: &str = "Supervised visitation";
 
-pub const SUPERVISED_VISITATION_NOTE: &str = "Supervised visitation can\u{2019}t be combined with other services. If you need it along with something else, choose it anyway and we\u{2019}ll talk with you about which fits best.";
+pub const SUPERVISED_VISITATION_NOTE: &str = "Supervised visitation can't be combined with other services. If you need it along with something else, choose it anyway and we'll talk with you about which fits best.";
 
 const LEGACY_SERVICE_LABELS: &[(&str, &str)] = &[
     ("Legal Services", "Legal help"),
@@ -246,22 +246,22 @@ impl ClientAgreementDetails {
             if self.minor_name.trim().is_empty() {
                 push(
                     MinorName,
-                    "Minor\u{2019}s full legal name: enter it or clear the minor section",
-                    "Enter the minor\u{2019}s full legal name.",
+                    "Minor's full legal name: enter it or clear the minor section",
+                    "Enter the minor's full legal name.",
                 );
             }
             if self.guardian_name.trim().is_empty() {
                 push(
                     GuardianName,
-                    "Parent or guardian\u{2019}s full legal name: enter it or clear the minor section",
-                    "Enter the parent or guardian\u{2019}s full legal name.",
+                    "Parent or guardian's full legal name: enter it or clear the minor section",
+                    "Enter the parent or guardian's full legal name.",
                 );
             }
             if self.guardian_signature.trim().is_empty() {
                 push(
                     GuardianSignature,
-                    "Parent or guardian\u{2019}s electronic signature: type their name to sign",
-                    "Type the parent or guardian\u{2019}s full legal name to sign.",
+                    "Parent or guardian's electronic signature: type their name to sign",
+                    "Type the parent or guardian's full legal name to sign.",
                 );
             }
             if self.guardian_relationship.trim().is_empty() {
@@ -274,13 +274,13 @@ impl ClientAgreementDetails {
             if self.guardian_email.trim().is_empty() {
                 push(
                     GuardianEmail,
-                    "Parent or guardian\u{2019}s email: enter it or clear the minor section",
-                    "Enter the parent or guardian\u{2019}s email address.",
+                    "Parent or guardian's email: enter it or clear the minor section",
+                    "Enter the parent or guardian's email address.",
                 );
             } else if !is_email(&self.guardian_email) {
                 push(
                     GuardianEmail,
-                    "Parent or guardian\u{2019}s email: check it",
+                    "Parent or guardian's email: check it",
                     "Enter a valid email address for the parent or guardian.",
                 );
             }
@@ -301,14 +301,14 @@ impl ClientAgreementDetails {
             push(
                 EmergencyName,
                 "Emergency contact name: enter a name",
-                "Enter your emergency contact\u{2019}s name.",
+                "Enter your emergency contact's name.",
             );
         }
         if self.emergency_relationship.trim().is_empty() {
             push(
                 EmergencyRelationship,
                 "Emergency contact relationship: say how you know them",
-                "Enter your emergency contact\u{2019}s relationship to you.",
+                "Enter your emergency contact's relationship to you.",
             );
         }
         if self.emergency_phone.trim().is_empty() {
@@ -321,7 +321,7 @@ impl ClientAgreementDetails {
             push(
                 EmergencyPhone,
                 "Emergency contact phone: use 10 digits",
-                "Enter your emergency contact\u{2019}s phone number as 10 digits, for example (555) 123-4567.",
+                "Enter your emergency contact's phone number as 10 digits, for example (555) 123-4567.",
             );
         }
         if self.services.is_empty() {
@@ -335,11 +335,11 @@ impl ClientAgreementDetails {
             (LegalName, "Full legal name", &self.legal_name, MAX_NAME_CHARS),
             (Signature, "Electronic signature", &self.signature_name, MAX_NAME_CHARS),
             (Email, "Email address", &self.email, MAX_EMAIL_CHARS),
-            (MinorName, "Minor\u{2019}s full legal name", &self.minor_name, MAX_NAME_CHARS),
-            (GuardianName, "Parent or guardian\u{2019}s full legal name", &self.guardian_name, MAX_NAME_CHARS),
-            (GuardianSignature, "Parent or guardian\u{2019}s electronic signature", &self.guardian_signature, MAX_NAME_CHARS),
+            (MinorName, "Minor's full legal name", &self.minor_name, MAX_NAME_CHARS),
+            (GuardianName, "Parent or guardian's full legal name", &self.guardian_name, MAX_NAME_CHARS),
+            (GuardianSignature, "Parent or guardian's electronic signature", &self.guardian_signature, MAX_NAME_CHARS),
             (GuardianRelationship, "Relationship to the minor", &self.guardian_relationship, MAX_NAME_CHARS),
-            (GuardianEmail, "Parent or guardian\u{2019}s email", &self.guardian_email, MAX_EMAIL_CHARS),
+            (GuardianEmail, "Parent or guardian's email", &self.guardian_email, MAX_EMAIL_CHARS),
             (Phone, "Phone", &self.phone, MAX_PHONE_CHARS),
             (EmergencyName, "Emergency contact name", &self.emergency_name, MAX_NAME_CHARS),
             (EmergencyRelationship, "Emergency contact relationship", &self.emergency_relationship, MAX_NAME_CHARS),

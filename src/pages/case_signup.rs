@@ -614,7 +614,7 @@ fn password_errors(password: &str, confirmation: &str) -> Vec<FieldError<Field>>
         errors.push(FieldError::new(
             Field::ConfirmPassword,
             "Confirm password: doesn't match",
-            "Doesn\u{2019}t match the password above. Type it again.",
+            "Doesn't match the password above. Type it again.",
         ));
     }
     errors
@@ -853,7 +853,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
         if message.with(|text| text.trim().chars().count() > MAX_MESSAGE_CHARS) {
             errors.push(FieldError::new(
                 Field::Message,
-                &format!("Anything you\u{2019}d like us to know: use {MAX_MESSAGE_CHARS} characters or fewer"),
+                &format!("Anything you'd like us to know: use {MAX_MESSAGE_CHARS} characters or fewer"),
                 &format!("Use {MAX_MESSAGE_CHARS} characters or fewer."),
             ));
         }
@@ -1104,7 +1104,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                 <TextField
                                     field=Field::Details(DetailsField::MinorName)
                                     max_chars=MAX_NAME_CHARS
-                                    label="Minor\u{2019}s full legal name"
+                                    label="Minor's full legal name"
                                     value=minor_name
                                     on_input=set_minor_name
                                     error=error_for(Field::Details(DetailsField::MinorName))
@@ -1112,7 +1112,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                 <TextField
                                     field=Field::Details(DetailsField::GuardianName)
                                     max_chars=MAX_NAME_CHARS
-                                    label="Parent or guardian\u{2019}s full legal name"
+                                    label="Parent or guardian's full legal name"
                                     value=guardian_name
                                     on_input=set_guardian_name
                                     error=error_for(Field::Details(DetailsField::GuardianName))
@@ -1120,10 +1120,10 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                 <TextField
                                     field=Field::Details(DetailsField::GuardianSignature)
                                     max_chars=MAX_NAME_CHARS
-                                    label="Parent or guardian\u{2019}s electronic signature"
+                                    label="Parent or guardian's electronic signature"
                                     required=minor_filled
                                     signature=true
-                                    hint="Type the parent or guardian\u{2019}s full legal name to sign."
+                                    hint="Type the parent or guardian's full legal name to sign."
                                     value=guardian_signature
                                     on_input=set_guardian_signature
                                     error=error_for(Field::Details(DetailsField::GuardianSignature))
@@ -1139,7 +1139,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                 <TextField
                                     field=Field::Details(DetailsField::GuardianEmail)
                                     max_chars=MAX_EMAIL_CHARS
-                                    label="Parent or guardian\u{2019}s email"
+                                    label="Parent or guardian's email"
                                     input_type="email"
                                     value=guardian_email
                                     on_input=set_guardian_email
@@ -1150,7 +1150,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                     </details>
                 </Section>
 
-                <Section id="apply-s-acceptance" title="Mommy\u{2019}s Heart acceptance">
+                <Section id="apply-s-acceptance" title="Mommy's Heart acceptance">
                     <p class="flex flex-wrap items-center gap-2">
                         <StatusPill label="Read only" tone=Tone::Sand icon_kind=Icon::Lock />
                         <StatusPill
@@ -1160,13 +1160,13 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                         />
                     </p>
                     <dl class=GRID>
-                        <CountersignSlot label="Authorized representative\u{2019}s name" />
+                        <CountersignSlot label="Authorized representative's name" />
                         <CountersignSlot label="Title" />
                         <CountersignSlot label="Signature" />
                         <CountersignSlot label="Date" />
                     </dl>
                     <p class=HINT>
-                        "You don\u{2019}t fill this in. A Mommy\u{2019}s Heart representative signs after your agreement is filed."
+                        "You don't fill this in. A Mommy's Heart representative signs after your agreement is filed."
                     </p>
                 </Section>
 
@@ -1314,7 +1314,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                     />
                 </Section>
 
-                <Section id="apply-s-message" title="Anything you\u{2019}d like us to know?">
+                <Section id="apply-s-message" title="Anything you'd like us to know?">
                     <div class=FIELD>
                         <label class=HINT for="apply-message">"Optional"</label>
                         <textarea
@@ -1452,7 +1452,7 @@ pub fn CaseSignupSentPage() -> impl IntoView {
                     "Your application was sent"
                 </h1>
                 <p class="text-[17px]">
-                    "We\u{2019}ll reach out within 2 business days to start your intake."
+                    "We'll reach out within 2 business days to start your intake."
                 </p>
                 <div class="w-full rounded-2xl border border-slate-800 bg-sand-50 px-[18px] py-4">
                     <p class="font-bold">"Your account is ready"</p>
@@ -1466,15 +1466,15 @@ pub fn CaseSignupSentPage() -> impl IntoView {
                             None => view! { "Sign in any time with your email and the password you chose." }
                                 .into_any(),
                         }}
-                        " You\u{2019}ll see your case and messages there."
+                        " You'll see your case and messages there."
                     </p>
                 </div>
                 {move || sent_at().map(|sent_at| view! { <p class="text-[13.5px] text-slate-500">{format!("Sent {sent_at}.")}</p> })}
                 <div class="flex flex-wrap gap-2">
                     <A href="/cases" attr:class=format!("{BTN_PRIMARY} no-underline")>"Go to my account"</A>
-                    <a href=ORG_SITE_URL class=format!("{BTN} no-underline")>"Back to Mommy\u{2019}s Heart"</a>
+                    <a href=ORG_SITE_URL class=format!("{BTN} no-underline")>"Back to Mommy's Heart"</a>
                 </div>
-                <p class="text-[13.5px]">"If you\u{2019}re in danger right now, call 911."</p>
+                <p class="text-[13.5px]">"If you're in danger right now, call 911."</p>
             </div>
         </ApplyChrome>
     }
