@@ -57,18 +57,17 @@ fn reviewed_statements(summary: &SummaryView, section: SummarySection) -> Vec<Sh
         let mut added = lines(&edit.added).into_iter();
         let editor = Some(edit.edited_by_name.clone());
         let mut next = Vec::new();
+        let reviewer_line = |text: String| {
+            (AiStatement { date: String::new(), text, sources: Vec::new() }, editor.clone())
+        };
         for (statement, by) in shown {
             if by.is_none() && removed.iter().any(|r| r == statement.text.trim()) {
-                if let Some(text) = added.next() {
-                    next.push((AiStatement { text, ..statement }, editor.clone()));
-                }
+                next.extend(added.next().map(reviewer_line));
             } else {
                 next.push((statement, by));
             }
         }
-        next.extend(added.map(|text| {
-            (AiStatement { date: String::new(), text, sources: Vec::new() }, editor.clone())
-        }));
+        next.extend(added.map(reviewer_line));
         shown = next;
     }
     shown
