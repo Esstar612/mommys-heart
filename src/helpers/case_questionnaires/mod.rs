@@ -391,6 +391,55 @@ impl CaseQuestionnaire {
     }
 }
 
+const URGENT_SAFETY_ANSWERS: &[(&str, &[&str])] = &[
+    ("Feels safe where staying today", &["No"]),
+    ("Most recent incident", &["Within 24 hours", "Ongoing"]),
+];
+
+pub fn urgent_safety_concern(answers: &BTreeMap<String, String>) -> bool {
+    let visible = GENERAL_QUESTIONNAIRE.visible_fields(answers);
+    URGENT_SAFETY_ANSWERS.iter().any(|(key, values)| {
+        visible.iter().any(|field| field.key == *key)
+            && answers
+                .get(*key)
+                .is_some_and(|answer| values.contains(&answer.trim()))
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IntakeFlags {
+    pub urgent_safety: bool,
+    pub other: bool,
+}
+
+impl IntakeFlags {
+    pub fn of(answers: &BTreeMap<String, String>) -> Self {
+        Self {
+            urgent_safety: urgent_safety_concern(answers),
+            other: supervised_visitation_conflict(answers),
+        }
+    }
+
+    pub fn sent_detail(self) -> String {
+        let flag = match (self.urgent_safety, self.other) {
+            (true, true) => " with an urgent safety flag and another flag",
+            (true, false) => " with an urgent safety flag",
+            (false, true) => " with a flag for the reviewer",
+            (false, false) => "",
+        };
+        format!("sent the general intake summary{flag} to triage")
+    }
+
+    pub fn note(self) -> Option<&'static str> {
+        match (self.urgent_safety, self.other) {
+            (true, true) => Some("It has an urgent safety flag and another flag for the reviewer."),
+            (true, false) => Some("It has an urgent safety flag for the reviewer."),
+            (false, true) => Some("It has a flag for the reviewer."),
+            (false, false) => None,
+        }
+    }
+}
+
 pub fn supervised_visitation_conflict(answers: &BTreeMap<String, String>) -> bool {
     let chosen = answers
         .get(SUPPORT_NEEDED_KEY)

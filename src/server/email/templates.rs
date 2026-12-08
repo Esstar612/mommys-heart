@@ -779,14 +779,18 @@ pub fn case_signup(
     }
 }
 
-pub fn intake_ready_for_triage(brand: &Brand, case_id: &str, flagged: bool) -> RenderedEmail {
+pub fn intake_ready_for_triage(
+    brand: &Brand,
+    case_id: &str,
+    flags: crate::helpers::case_questionnaires::IntakeFlags,
+) -> RenderedEmail {
     let theme = theme(NotificationKind::CaseData);
     let subject = format!("[{}] An intake summary is ready for review", brand.name);
-    let callout = if flagged {
-        "An intake summary for a case is ready for review. It has a flag for the reviewer."
-    } else {
-        "An intake summary for a case is ready for review."
+    let callout = match flags.note() {
+        Some(note) => format!("An intake summary for a case is ready for review. {note}"),
+        None => "An intake summary for a case is ready for review.".to_string(),
     };
+    let callout = callout.as_str();
     let path = format!("/cases/{case_id}/intake");
     let cta_href = cta_url(brand, &path);
     let footer = notification_footer(brand);
@@ -1401,6 +1405,7 @@ pub struct Sample {
 /// the whole set can be eyeballed offline without touching the email service.
 /// Backs the `preview-emails` CLI command.
 pub fn samples(brand: &Brand) -> Vec<Sample> {
+    use crate::helpers::case_questionnaires::IntakeFlags;
     let case = "Rivera Family — Custody Support";
     let actor = "Jordan Alvarez";
 
@@ -1473,12 +1478,31 @@ pub fn samples(brand: &Brand) -> Vec<Sample> {
     samples.push(Sample {
         key: "intake_ready_for_triage".to_string(),
         label: "Intake summary ready for triage".to_string(),
-        email: intake_ready_for_triage(brand, "case-sample", false),
+        email: intake_ready_for_triage(brand, "case-sample", IntakeFlags::default()),
     });
     samples.push(Sample {
         key: "intake_ready_for_triage_flagged".to_string(),
         label: "Intake summary ready for triage \u{2014} flagged".to_string(),
-        email: intake_ready_for_triage(brand, "case-sample", true),
+        email: intake_ready_for_triage(
+            brand,
+            "case-sample",
+            IntakeFlags {
+                urgent_safety: false,
+                other: true,
+            },
+        ),
+    });
+    samples.push(Sample {
+        key: "intake_ready_for_triage_urgent".to_string(),
+        label: "Intake summary ready for triage \u{2014} urgent safety flag".to_string(),
+        email: intake_ready_for_triage(
+            brand,
+            "case-sample",
+            IntakeFlags {
+                urgent_safety: true,
+                other: false,
+            },
+        ),
     });
 
     samples.push(Sample {

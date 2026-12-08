@@ -462,7 +462,7 @@ pub fn notify_intake_sent(
     actor_id: String,
     actor_name: String,
     detail: String,
-    flagged: bool,
+    flags: crate::helpers::case_questionnaires::IntakeFlags,
 ) {
     let Some(cfg) = configured_email() else {
         return;
@@ -489,7 +489,7 @@ pub fn notify_intake_sent(
         });
         let brand = Brand::from_env();
         if !triage.is_empty() {
-            let email = templates::intake_ready_for_triage(&brand, &case_id, flagged);
+            let email = templates::intake_ready_for_triage(&brand, &case_id, flags);
             dispatch(&cfg, triage, &email, "Intake triage notification").await;
         }
         if !staff.is_empty() {

@@ -173,7 +173,7 @@ pub async fn send_intake_to_triage(
     answers: BTreeMap<String, String>,
 ) -> Result<(), ServerFnError> {
     use crate::helpers::case_questionnaires::{
-        is_complete, open_markers, supervised_visitation_conflict, GENERAL_QUESTIONNAIRE,
+        is_complete, open_markers, IntakeFlags, GENERAL_QUESTIONNAIRE,
         REFERRAL_SOURCE_KEY,
     };
     use crate::helpers::sections;
@@ -248,18 +248,7 @@ pub async fn send_intake_to_triage(
         tracing::error!("intake field fill audit failed for {case_id}: {error}");
     }
 
-    let flagged = supervised_visitation_conflict(&answers);
-    notifications::notify_intake_sent(
-        case_id,
-        user.id.clone(),
-        actor,
-        if flagged {
-            "sent the general intake summary to triage. It has a flag for the triage reviewer"
-        } else {
-            "sent the general intake summary to triage"
-        }
-        .to_string(),
-        flagged,
-    );
+    let flags = IntakeFlags::of(&answers);
+    notifications::notify_intake_sent(case_id, user.id.clone(), actor, flags.sent_detail(), flags);
     Ok(())
 }
