@@ -682,17 +682,36 @@ pub fn has_prompts(text: &str) -> bool {
 }
 
 pub fn fold_v1_fields(draft: &mut CaseNoteDraftInput) {
+    let choice = |label: &'static str, value: Option<&'static str>| {
+        (label, value.map(str::to_string).unwrap_or_default())
+    };
+    let sources = draft
+        .information_sources
+        .iter()
+        .map(|source| source.label())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let next_steps = if draft.next_steps.trim().is_empty() && draft.next_steps_not_applicable {
+        "Not applicable".to_string()
+    } else {
+        std::mem::take(&mut draft.next_steps)
+    };
     let sections = [
         ("Location", std::mem::take(&mut draft.location)),
         ("Participants", std::mem::take(&mut draft.participant_summary)),
+        choice("Contact category", draft.contact_category.take().map(|v| v.label())),
+        choice("Contact direction", draft.contact_direction.take().map(|v| v.label())),
+        choice("Completion outcome", draft.completion_outcome.take().map(|v| v.label())),
         ("Purpose", std::mem::take(&mut draft.purpose)),
         ("Client reported", std::mem::take(&mut draft.client_reported_info)),
         ("Verified or observed", std::mem::take(&mut draft.verified_observed_info)),
+        ("Information sources", sources),
         ("Actions taken", std::mem::take(&mut draft.actions_taken)),
         ("Outcome or response", std::mem::take(&mut draft.outcome_response)),
         ("Progress and barriers", std::mem::take(&mut draft.progress_barriers)),
+        choice("Urgency", draft.urgency.take().map(|v| v.label())),
         ("Urgency details", std::mem::take(&mut draft.urgency_details)),
-        ("Next steps", std::mem::take(&mut draft.next_steps)),
+        ("Next steps", next_steps),
     ];
     let mut narrative = draft.narrative.trim().to_string();
     for (label, text) in sections {
@@ -709,9 +728,6 @@ pub fn fold_v1_fields(draft: &mut CaseNoteDraftInput) {
         draft.total_minutes = draft.calculated_total_minutes();
     }
     draft.end_time.clear();
-    draft.contact_category = None;
-    draft.contact_direction = None;
-    draft.completion_outcome = None;
     draft.information_sources.clear();
     draft.next_steps_not_applicable = false;
 }
