@@ -7,7 +7,7 @@ use super::{added, card, removed, H1, SECTION};
 use crate::components::ai_case::{
     action_href, eligibility_label, has_deadline, month_day, pill, priority_tone,
     plan_history_href, previous_decision_note, quoted, restricted_notice, source_chips, source_label, sources_href,
-    status_pill, AiBadge, ActionStatus,
+    status_pill, with_role, AiBadge, ActionStatus,
     BTN_BLUE, REF_CHIP, UNVERIFIED_NOTE,
 };
 use crate::components::case_tabs::CaseTab;
@@ -60,7 +60,7 @@ fn badge_label(detail: &ActionDetail) -> String {
         Some(d) => format!(
             "AI-generated. {} by {}, {}",
             d.decision.label(),
-            d.decided_by_name,
+            with_role(&d.decided_by_name, &d.decided_by_role),
             month_day(&d.decided_at)
         ),
     }
@@ -193,7 +193,7 @@ fn action_page(detail: ActionDetail, case_name: String, on_decided: Callback<()>
             <p role="note" class="rounded-2xl border border-slate-800 bg-sand-50 px-5 py-3">
                 <strong>"Earlier decision: "</strong>
                 {previous_decision_note(d, version)}
-                {(!d.decided_by_name.is_empty()).then(|| format!(" ({}, {})", d.decided_by_name, month_day(&d.decided_at)))}
+                {(!d.decided_by_name.is_empty()).then(|| format!(" ({}, {})", with_role(&d.decided_by_name, &d.decided_by_role), month_day(&d.decided_at)))}
             </p>
         }
     });
@@ -569,7 +569,7 @@ fn review_panel(
             <div role="status" class="mt-4 flex flex-col gap-2 rounded-[14px] bg-[#f8fbfe] p-4">
                 <p class="flex flex-wrap items-center gap-2">
                     {pill(d.decision.label(), tone, None)}
-                    <span class="text-[13.5px] text-slate-500">{format!("{}, {}", d.decided_by_name, month_day(&d.decided_at))}</span>
+                    <span class="text-[13.5px] text-slate-500">{format!("{}, {}", with_role(&d.decided_by_name, &d.decided_by_role), month_day(&d.decided_at))}</span>
                 </p>
                 {d.carried_forward.then(|| view! { <p class="text-[13.5px] text-slate-500">"Decided on an earlier plan version and carried over."</p> })}
                 {(!d.reason.is_empty()).then(|| view! { <p class="text-[13.5px]"><strong>"Reason: "</strong>{d.reason.clone()}</p> })}
