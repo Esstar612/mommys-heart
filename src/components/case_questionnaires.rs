@@ -310,12 +310,13 @@ fn questionnaire_card(
                             card_markers
                                 .with_value(|marked| marked.get(&field.key).cloned())
                                 .map(|marker| view! {
-                                    <li>
-                                        <StatusPill
-                                            label=format!("{}: {marker}", field.label)
-                                            tone=Tone::Sand
-                                            small=true
-                                        />
+                                    <li class="max-w-full">
+                                        <span class=format!(
+                                            "inline-block max-w-full rounded-xl px-2 text-[12px] font-semibold leading-5 {}",
+                                            Tone::Sand.classes(),
+                                        )>
+                                            {format!("{}: {marker}", field.label)}
+                                        </span>
                                     </li>
                                 })
                         })
@@ -459,7 +460,7 @@ fn questionnaire_card(
     view! {
         <article class="rounded-lg border border-slate-800 bg-slate-950 p-4">
             <div class="flex items-start justify-between gap-3">
-                <div>
+                <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <h3 class="text-sm font-semibold text-slate-100">{questionnaire.title}</h3>
                         <span class=if complete {
