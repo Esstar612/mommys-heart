@@ -779,6 +779,34 @@ pub fn case_signup(
     }
 }
 
+pub fn intake_ready_for_triage(brand: &Brand, case_id: &str) -> RenderedEmail {
+    let theme = theme(NotificationKind::CaseData);
+    let subject = format!("[{}] An intake summary is ready for review", brand.name);
+    let callout = "An intake summary for a case is ready for review.";
+    let path = format!("/cases/{case_id}/intake");
+    let cta_href = cta_url(brand, &path);
+    let footer = notification_footer(brand);
+    let html = layout(
+        brand,
+        &theme,
+        &LayoutParts {
+            preheader: callout,
+            eyebrow: "Intake triage",
+            heading: "Intake ready for review",
+            callout_html: callout,
+            cta: cta_href.as_deref().map(|url| (url, "Review the intake")),
+            body_note: &format!("Sign in to {} to read the summary.", brand.name),
+            footer_html: &footer,
+        },
+    );
+    let plain_text = plain(brand, callout, &path);
+    RenderedEmail {
+        subject,
+        html,
+        plain_text,
+    }
+}
+
 /// Build one administrator-authored contact message. The body is always treated
 /// as text; escaping happens before line breaks are added for HTML display.
 pub fn contact_mail(brand: &Brand, subject: &str, body: &str) -> RenderedEmail {
@@ -1436,6 +1464,12 @@ pub fn samples(brand: &Brand) -> Vec<Sample> {
         key: "case_signup".to_string(),
         label: "New case signup".to_string(),
         email: case_signup(brand, "Elena Rivera", "elena@example.org", case),
+    });
+
+    samples.push(Sample {
+        key: "intake_ready_for_triage".to_string(),
+        label: "Intake summary ready for triage".to_string(),
+        email: intake_ready_for_triage(brand, "case-sample"),
     });
 
     samples.push(Sample {

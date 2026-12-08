@@ -362,6 +362,20 @@ impl CaseQuestionnaire {
     }
 }
 
+pub fn is_field_key(questionnaire: &CaseQuestionnaire, key: &str) -> bool {
+    questionnaire.blocks.iter().any(|block| {
+        block.questions.iter().any(|question| question.key == key)
+            || block.repeats.iter().any(|repeat| {
+                (0..repeat.max).any(|index| {
+                    repeat
+                        .fields
+                        .iter()
+                        .any(|field| repeat.field_key(index, field) == key)
+                })
+            })
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RequiredQuestionnaire {
     pub questionnaire: &'static CaseQuestionnaire,

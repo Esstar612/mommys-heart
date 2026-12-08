@@ -457,6 +457,27 @@ pub fn notify_case_signup(client_name: String, client_email: String, case_name: 
     });
 }
 
+pub fn notify_intake_ready_for_triage(case_id: String) {
+    let Some(cfg) = configured_email() else {
+        return;
+    };
+    tokio::spawn(async move {
+        let mut recipients = match settings::recipients_for_operations_admins().await {
+            Ok(recipients) => recipients,
+            Err(error) => {
+                tracing::warn!("intake triage recipient lookup failed for {case_id}: {error}");
+                return;
+            }
+        };
+        recipients.retain(|recipient| recipient.settings.wants(NotificationKind::AdminRequests));
+        if recipients.is_empty() {
+            return;
+        }
+        let email = templates::intake_ready_for_triage(&Brand::from_env(), &case_id);
+        dispatch(&cfg, recipients, &email, "Intake triage notification").await;
+    });
+}
+
 /// Spawn the background task that mails the admin activity digest, once a day
 /// ([`ADMIN_ACTIVITY_DIGEST_INTERVAL`]).
 ///

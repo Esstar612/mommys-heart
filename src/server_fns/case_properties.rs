@@ -87,11 +87,8 @@ pub async fn save_case_questionnaire(
     questionnaire_slug: String,
     answers: BTreeMap<String, String>,
 ) -> Result<(), ServerFnError> {
-    use crate::helpers::case_questionnaires::{
-        answer_properties, first_answer_error, questionnaire, required_followups,
-        GENERAL_QUESTIONNAIRE,
-    };
-    use crate::server::db::case_properties;
+    use crate::helpers::case_questionnaires::{questionnaire, GENERAL_QUESTIONNAIRE};
+    use crate::server::db::case_intakes;
     use crate::server::permissions::{require_cap, require_user, require_visibility};
     use crate::server_fns::capabilities::CaseCapability;
 
@@ -103,10 +100,44 @@ pub async fn save_case_questionnaire(
 
     let questionnaire = questionnaire(&questionnaire_slug)
         .ok_or_else(|| ServerFnError::new("Questionnaire not found."))?;
-    first_answer_error(questionnaire, &answers, &BTreeMap::new()).map_err(ServerFnError::new)?;
+    let markers = if questionnaire.slug == GENERAL_QUESTIONNAIRE.slug {
+        case_intakes::get(&case_id)
+            .await
+            .map_err(ServerFnError::new)?
+            .map(|intake| intake.markers)
+            .unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
+    submit_questionnaire(&user.full_name(), &case_id, questionnaire, &answers, &markers).await?;
+    crate::server::notifications::notify_case(
+        case_id,
+        user.id.clone(),
+        user.full_name(),
+        crate::server_fns::settings::NotificationKind::CaseData,
+        format!("completed the {}", questionnaire.title.to_lowercase()),
+        crate::server::notifications::audience_for(Visibility::VolunteerOnly),
+    );
+    Ok(())
+}
+
+#[cfg(feature = "ssr")]
+pub(crate) async fn submit_questionnaire(
+    actor: &str,
+    case_id: &str,
+    questionnaire: &'static crate::helpers::case_questionnaires::CaseQuestionnaire,
+    answers: &BTreeMap<String, String>,
+    markers: &BTreeMap<String, String>,
+) -> Result<(), ServerFnError> {
+    use crate::helpers::case_questionnaires::{
+        answer_properties, first_answer_error, required_followups, GENERAL_QUESTIONNAIRE,
+    };
+    use crate::server::db::case_properties;
+
+    first_answer_error(questionnaire, answers, markers).map_err(ServerFnError::new)?;
 
     if questionnaire.slug != GENERAL_QUESTIONNAIRE.slug {
-        let properties = case_properties::get_case_properties(&case_id, true)
+        let properties = case_properties::get_case_properties(case_id, true)
             .await
             .map_err(ServerFnError::new)?;
         let is_required = required_followups(&properties)
@@ -120,25 +151,17 @@ pub async fn save_case_questionnaire(
     }
 
     case_properties::replace_section(
-        &case_id,
+        case_id,
         Visibility::VolunteerOnly,
         questionnaire.section,
-        answer_properties(questionnaire, &answers),
-        &user.full_name(),
+        answer_properties(questionnaire, answers),
+        actor,
         case_properties::SectionWrite::Submit {
             audit_event: "questionnaire completed",
         },
     )
     .await
     .map_err(ServerFnError::new)?;
-    crate::server::notifications::notify_case(
-        case_id,
-        user.id.clone(),
-        user.full_name(),
-        crate::server_fns::settings::NotificationKind::CaseData,
-        format!("completed the {}", questionnaire.title.to_lowercase()),
-        crate::server::notifications::audience_for(Visibility::VolunteerOnly),
-    );
     Ok(())
 }
 

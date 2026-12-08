@@ -207,6 +207,14 @@ pub async fn recipient_for_user(user_id: &str) -> Result<Option<Recipient>, sqlx
 /// Every site administrator with an email address and their notification
 /// preferences, so callers can honor the admin-request category.
 pub async fn recipients_for_site_admins() -> Result<Vec<Recipient>, sqlx::Error> {
+    recipients_with_role(AccountRole::SiteAdmin).await
+}
+
+pub async fn recipients_for_operations_admins() -> Result<Vec<Recipient>, sqlx::Error> {
+    recipients_with_role(AccountRole::OperationsAdmin).await
+}
+
+async fn recipients_with_role(role: AccountRole) -> Result<Vec<Recipient>, sqlx::Error> {
     let rows = sqlx::query_as::<_, RecipientRow>(
         "SELECT u.email, u.first_name, u.last_name,
                 COALESCE(s.notification_emails_enabled,   true),
@@ -222,7 +230,7 @@ pub async fn recipients_for_site_admins() -> Result<Vec<Recipient>, sqlx::Error>
          WHERE u.role = $1 AND u.email <> ''
          ORDER BY u.id",
     )
-    .bind(AccountRole::SiteAdmin.slug())
+    .bind(role.slug())
     .fetch_all(pool())
     .await?;
     Ok(rows.into_iter().map(recipient_from_row).collect())
