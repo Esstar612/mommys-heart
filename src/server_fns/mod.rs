@@ -17,6 +17,7 @@
 
 pub mod admin_activity;
 pub mod admin_requests;
+pub mod ai_case;
 pub mod audit;
 pub mod auth;
 pub mod bulk_properties;
