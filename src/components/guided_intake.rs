@@ -52,7 +52,9 @@ fn minutes_from(step: u8) -> u32 {
 }
 
 pub(crate) fn minutes_label(minutes: i64) -> String {
-    if minutes == 1 {
+    if minutes < 1 {
+        "under a minute".to_string()
+    } else if minutes == 1 {
         "1 minute".to_string()
     } else {
         format!("{minutes} minutes")
