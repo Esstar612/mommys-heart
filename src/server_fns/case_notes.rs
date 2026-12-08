@@ -416,7 +416,22 @@ impl CaseNoteDraftInput {
     /// Draft saves may be incomplete, but supplied dates/times and bounded text are
     /// still validated server-side.
     pub fn live_errors(&self) -> Vec<CaseNoteValidationError> {
-        self.normalized().validate_draft().err().unwrap_or_default()
+        let input = self.normalized();
+        let mut errors = input.validate_draft().err().unwrap_or_default();
+        input.check_duration(&mut errors);
+        errors
+    }
+
+    fn check_duration(&self, errors: &mut Vec<CaseNoteValidationError>) {
+        if let Some(minutes) = self.total_minutes {
+            if !(1..=MAX_DURATION_MINUTES).contains(&minutes) {
+                push_error(
+                    errors,
+                    "total_minutes",
+                    &format!("Enter a duration between 1 and {MAX_DURATION_MINUTES} minutes."),
+                );
+            }
+        }
     }
 
     pub fn validate_draft(&self) -> Result<(), Vec<CaseNoteValidationError>> {
@@ -567,15 +582,7 @@ impl CaseNoteDraftInput {
                 "Say why this note is being written after the day of the contact.",
             );
         }
-        if let Some(minutes) = input.total_minutes {
-            if !(1..=MAX_DURATION_MINUTES).contains(&minutes) {
-                push_error(
-                    &mut errors,
-                    "total_minutes",
-                    &format!("Enter a duration between 1 and {MAX_DURATION_MINUTES} minutes."),
-                );
-            }
-        }
+        input.check_duration(&mut errors);
         if input.primary_interaction.is_none() {
             push_error(
                 &mut errors,

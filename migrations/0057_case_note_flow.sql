@@ -6,6 +6,9 @@ ALTER TABLE case_notes
 ALTER TABLE case_notes ALTER COLUMN form_version SET DEFAULT 2;
 
 ALTER TABLE case_notes
+    DROP CONSTRAINT case_notes_total_minutes_check,
+    ADD CONSTRAINT case_notes_total_minutes_check
+        CHECK (state = 'draft' OR total_minutes IS NULL OR total_minutes > 0),
     ADD CONSTRAINT case_notes_contact_status_check
         CHECK (contact_status = '' OR contact_status IN (
             'completed', 'attempted', 'voicemail', 'no_response'
