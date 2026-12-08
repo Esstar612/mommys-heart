@@ -2,7 +2,7 @@
 //! routing questions that decide which specialized intakes are required.
 
 use super::{
-    CaseQuestionnaire, QuestionnaireBlock, QuestionnaireInput::*, QuestionnaireQuestion as Q,
+    CaseQuestionnaire, OptionHelp, QuestionnaireBlock, QuestionnaireInput::*, QuestionnaireQuestion as Q,
     RepeatGroup, ShowWhen,
 };
 
@@ -1015,37 +1015,124 @@ const SECTION_9: &[Q] = &[
 
 // ── Section 10: specialized intake routing ───────────────────────────────────
 
+pub const SUPPORT_NEEDED_KEY: &str = "Support needed";
+pub const SUPERVISED_VISITATION: &str = "Supervised visitation";
+pub const NOT_SURE_YET: &str = "I'm not sure yet. I'd like to talk it through.";
+
+const SUPPORT_OPTIONS: &[OptionHelp] = &[
+    OptionHelp {
+        option: "Legal",
+        description: "Help with a court case, order or legal paperwork",
+        note: None,
+    },
+    OptionHelp {
+        option: "Social services",
+        description: "Help with benefits, housing or other basic needs",
+        note: None,
+    },
+    OptionHelp {
+        option: "Community referrals",
+        description: "Connecting you with other local programs",
+        note: None,
+    },
+    OptionHelp {
+        option: "Mental health support",
+        description: "Counseling or someone to talk to",
+        note: None,
+    },
+    OptionHelp {
+        option: "Post-judgment enforcement",
+        description: "Getting an existing court order followed",
+        note: None,
+    },
+    OptionHelp {
+        option: "Victim assistance",
+        description: "Support after harm or a crime",
+        note: None,
+    },
+    OptionHelp {
+        option: "Recovery services",
+        description: "Support with substance use recovery",
+        note: None,
+    },
+    OptionHelp {
+        option: "Career development",
+        description: "Job search, training or resume help",
+        note: None,
+    },
+    OptionHelp {
+        option: "Immigration",
+        description: "Questions about immigration status or papers",
+        note: None,
+    },
+    OptionHelp {
+        option: SUPERVISED_VISITATION,
+        description: "Safe, supervised visits between a parent and child",
+        note: Some(
+            "Supervised visitation can't be combined with other services. If you choose it, our team will talk with you about which fits best.",
+        ),
+    },
+];
+
+const LEGACY_ROUTING: ShowWhen = ShowWhen::Unanswered(SUPPORT_NEEDED_KEY);
+
 const SECTION_10: &[Q] = &[
+    Q::new(
+        SUPPORT_NEEDED_KEY,
+        "What support does the client need?",
+        MultiSelect(&[
+            "Legal",
+            "Social services",
+            "Community referrals",
+            "Mental health support",
+            "Post-judgment enforcement",
+            "Victim assistance",
+            "Recovery services",
+            "Career development",
+            "Immigration",
+            SUPERVISED_VISITATION,
+            NOT_SURE_YET,
+        ]),
+    )
+    .optional()
+    .say("What kind of support are you looking for? You can pick more than one.")
+    .help("Check all that apply. You can pick more than one, and our team will talk with you about what fits.")
+    .option_help(SUPPORT_OPTIONS),
     Q::new(
         "Family or matrimonial legal help needed",
         "Family / matrimonial legal help needed",
         Select(YES_NO_UNSURE),
     )
-    .say("Do you need help with a family, custody or divorce legal matter?"),
+    .say("Do you need help with a family, custody or divorce legal matter?")
+    .when(LEGACY_ROUTING),
     Q::new(
         "Immigration help needed",
         "Immigration help needed",
         Select(YES_NO_UNSURE_DECLINED),
     )
-    .say("Do you need help with an immigration matter?"),
+    .say("Do you need help with an immigration matter?")
+    .when(LEGACY_ROUTING),
     Q::new(
         "Mental health support wanted",
         "Mental health / counseling support wanted, or functioning affected",
         Select(&["Yes", "No", "Unsure", "Maybe later", "Declined"]),
     )
-    .say("Would it help to talk with a counselor about how you are doing?"),
+    .say("Would it help to talk with a counselor about how you are doing?")
+    .when(LEGACY_ROUTING),
     Q::new(
         "Employment help wanted",
         "Employment / career / training help wanted",
         Select(YES_NO_UNSURE),
     )
-    .say("Would you like help finding work or training?"),
+    .say("Would you like help finding work or training?")
+    .when(LEGACY_ROUTING),
     Q::new(
         "Supervised visitation needed",
         "Supervised visitation / monitored or safe exchange ordered, requested, or being considered",
         Select(YES_NO_UNSURE),
     )
-    .say("Is supervised visitation or a safe exchange of the children part of this?"),
+    .say("Is supervised visitation or a safe exchange of the children part of this?")
+    .when(LEGACY_ROUTING),
     Q::new(
         "Resource or stabilization help needed",
         "Resource / stabilization help needed",
@@ -1062,7 +1149,8 @@ const SECTION_10: &[Q] = &[
             "None",
         ]),
     )
-    .say("Do you need help with housing, food, benefits or anything else right now?"),
+    .say("Do you need help with housing, food, benefits or anything else right now?")
+    .when(LEGACY_ROUTING),
 ];
 
 pub const GUIDED_STEPS: &[&str] = &[
