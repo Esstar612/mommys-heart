@@ -335,9 +335,21 @@ impl CaseNoteFollowUp {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FinalizeOutcome {
-    Finalized(CaseNoteDetail),
-    Invalid(Vec<CaseNoteValidationError>),
+    Finalized(Box<CaseNoteDetail>),
+    Invalid {
+        errors: Vec<CaseNoteValidationError>,
+        version: String,
+    },
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedDraft {
+    pub id: String,
+    pub version: String,
+}
+
+pub const DRAFT_CHANGED_ELSEWHERE: &str =
+    "This draft changed in another tab. Reload to see the latest version.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseNoteContext {
@@ -492,15 +504,6 @@ impl CaseNoteDraftInput {
             self.information_sources.len(),
             &mut errors,
         );
-        if let Some(minutes) = self.total_minutes {
-            if !(1..=MAX_DURATION_MINUTES).contains(&minutes) {
-                push_error(
-                    &mut errors,
-                    "total_minutes",
-                    &format!("Enter a duration between 1 and {MAX_DURATION_MINUTES} minutes."),
-                );
-            }
-        }
         if self.follow_ups.len() > MAX_FOLLOW_UPS {
             push_error(
                 &mut errors,
@@ -562,6 +565,15 @@ impl CaseNoteDraftInput {
                 "Say why this note is being written after the day of the contact.",
             );
         }
+        if let Some(minutes) = input.total_minutes {
+            if !(1..=MAX_DURATION_MINUTES).contains(&minutes) {
+                push_error(
+                    &mut errors,
+                    "total_minutes",
+                    &format!("Enter a duration between 1 and {MAX_DURATION_MINUTES} minutes."),
+                );
+            }
+        }
         if input.primary_interaction.is_none() {
             push_error(
                 &mut errors,
@@ -594,7 +606,7 @@ impl CaseNoteDraftInput {
                 );
             }
             let known_assignee = assignee_ids
-                .map(|ids| ids.iter().any(|id| *id == follow_up.assignee_id))
+                .map(|ids| ids.contains(&follow_up.assignee_id))
                 .unwrap_or(true);
             if follow_up.assignee_id.is_empty() || !known_assignee {
                 push_error(
@@ -642,7 +654,6 @@ impl CaseNoteDraftInput {
         }
 
         if errors.is_empty() {
-            input.follow_ups.retain(|follow_up| !follow_up.is_blank());
             let total_minutes = input.total_minutes.or_else(|| input.calculated_total_minutes());
             Ok(ValidatedCaseNoteFinalization {
                 input,
@@ -923,6 +934,8 @@ pub struct CaseNoteDetail {
     pub total_minutes: Option<i32>,
     #[serde(default)]
     pub form_version: i16,
+    #[serde(default)]
+    pub version: String,
     pub draft: CaseNoteDraftInput,
     /// Free-text body for migrated legacy notes only. Structured notes keep their
     /// content in `draft` and clients never receive this detail type.
@@ -1074,7 +1087,7 @@ pub async fn load_case_note_context(case_id: String) -> Result<CaseNoteContext, 
 pub async fn create_case_note_draft(
     case_id: String,
     draft: CaseNoteDraftInput,
-) -> Result<String, ServerFnError> {
+) -> Result<SavedDraft, ServerFnError> {
     use crate::server::db::case_notes;
     use crate::server::permissions::{require_cap, require_user};
     use crate::server_fns::capabilities::CaseCapability;
@@ -1093,6 +1106,7 @@ pub async fn create_case_note_draft(
 pub async fn save_case_note_draft(
     note_id: String,
     draft: CaseNoteDraftInput,
+    version: String,
 ) -> Result<CaseNoteDetail, ServerFnError> {
     use crate::server::db::case_notes;
     use crate::server::permissions::require_user;
@@ -1103,7 +1117,7 @@ pub async fn save_case_note_draft(
     let _case_id = authorized_note_case(&user, &note_id, CaseCapability::AddNotes).await?;
     let draft = draft.normalized();
     draft.validate_draft().map_err(validation_text)?;
-    case_notes::save_draft(&note_id, &user, &draft)
+    case_notes::save_draft(&note_id, &user, &draft, &version)
         .await
         .map_err(note_error)
 }
@@ -1116,6 +1130,7 @@ pub async fn finalize_case_note_draft(
     accuracy_confirmed: bool,
     client_now: String,
     utc_offset_minutes: i32,
+    version: String,
 ) -> Result<FinalizeOutcome, ServerFnError> {
     use crate::server::db::{case_notes, case_plan};
     use crate::server::permissions::require_user;
@@ -1124,20 +1139,21 @@ pub async fn finalize_case_note_draft(
     let user = require_user().await?;
     require_staff(&user)?;
     let case_id = authorized_note_case(&user, &note_id, CaseCapability::AddNotes).await?;
+    let now = client_local_now(&client_now, utc_offset_minutes)?;
     let saved = draft.normalized();
     if let Err(errors) = saved.validate_draft() {
-        return Ok(FinalizeOutcome::Invalid(errors));
+        return Ok(FinalizeOutcome::Invalid { errors, version });
     }
-    case_notes::save_draft(&note_id, &user, &saved)
+    let version = case_notes::save_draft(&note_id, &user, &saved, &version)
         .await
-        .map_err(note_error)?;
+        .map_err(note_error)?
+        .version;
     let assignee_ids = case_plan::assignees(&case_id)
         .await
         .map_err(note_error)?
         .into_iter()
         .map(|assignee| assignee.id)
         .collect::<Vec<_>>();
-    let now = client_local_now(&client_now, utc_offset_minutes)?;
     let finalization = match saved.validate_for_finalization(
         &now,
         &signature_name,
@@ -1146,13 +1162,15 @@ pub async fn finalize_case_note_draft(
         Some(&assignee_ids),
     ) {
         Ok(finalization) => finalization,
-        Err(errors) => return Ok(FinalizeOutcome::Invalid(errors)),
+        Err(errors) => return Ok(FinalizeOutcome::Invalid { errors, version }),
     };
-    case_notes::finalize_draft(&note_id, &user, &finalization)
+    match case_notes::finalize_draft(&note_id, &user, &finalization)
         .await
-        .map(file_after_finalizing)
-        .map(FinalizeOutcome::Finalized)
-        .map_err(note_error)
+        .map_err(note_error)?
+    {
+        Ok(detail) => Ok(FinalizeOutcome::Finalized(Box::new(file_after_finalizing(detail)))),
+        Err(errors) => Ok(FinalizeOutcome::Invalid { errors, version }),
+    }
 }
 
 #[server(prefix = "/api")]

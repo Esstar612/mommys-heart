@@ -25,7 +25,7 @@ use crate::server_fns::case_notes::{
     ContactStatus, FinalizeOutcome, InformationSource, NoteParticipant, ServiceArea, UrgencyFilter,
     UrgencyLevel, CONTACT_METHODS, LISTED_INTERACTIONS, MAX_DURATION_MINUTES, MAX_FOLLOW_UPS, MAX_LONG_TEXT_CHARS,
     MAX_MEDIUM_TEXT_CHARS, MAX_MULTISELECT_CHOICES, MAX_NARRATIVE_CHARS, MAX_SHORT_TEXT_CHARS,
-    NARRATIVE_PROMPTS, NOTE_PURPOSES,
+    NARRATIVE_PROMPTS, NOTE_PURPOSES, DRAFT_CHANGED_ELSEWHERE, SavedDraft,
 };
 use crate::server_fns::case_plan::{list_note_follow_up_assignees, PlanAssignee};
 use crate::server_fns::err_text;
@@ -1104,46 +1104,67 @@ fn field_summary(error: &CaseNoteValidationError) -> String {
     format!("{label}: {detail}")
 }
 
-async fn persist(
-    case_id: String,
-    note_id: Option<String>,
-    draft: CaseNoteDraftInput,
-) -> Result<String, ServerFnError> {
-    match note_id {
-        Some(id) => save_case_note_draft(id.clone(), draft).await.map(|_| id),
-        None => create_case_note_draft(case_id, draft).await,
-    }
-}
-
 #[derive(Default)]
 struct SaveChain {
     note_id: Option<String>,
+    version: String,
     in_flight: bool,
     queued_flush: Option<CaseNoteDraftInput>,
+    stale: bool,
 }
 
-fn finish_in_flight(chain: &Arc<Mutex<SaveChain>>, saved_id: Option<&str>) {
-    let queued = {
-        let mut state = chain.lock().unwrap_or_else(|e| e.into_inner());
-        state.in_flight = false;
-        if let Some(id) = saved_id {
-            state.note_id = Some(id.to_string());
-        }
-        match (state.queued_flush.take(), state.note_id.clone()) {
-            (Some(draft), Some(id)) => Some((draft, id)),
-            _ => None,
-        }
+type Chain = Arc<Mutex<SaveChain>>;
+
+fn lock_chain(chain: &Chain) -> std::sync::MutexGuard<'_, SaveChain> {
+    chain.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+async fn persist(
+    chain: &Chain,
+    case_id: String,
+    draft: CaseNoteDraftInput,
+) -> Result<SavedDraft, ServerFnError> {
+    let (note_id, version) = {
+        let state = lock_chain(chain);
+        (state.note_id.clone(), state.version.clone())
     };
-    if let Some((draft, id)) = queued {
+    let result = match note_id {
+        Some(id) => save_case_note_draft(id.clone(), draft, version)
+            .await
+            .map(|detail| SavedDraft { id, version: detail.version }),
+        None => create_case_note_draft(case_id, draft).await,
+    };
+    let mut state = lock_chain(chain);
+    match &result {
+        Ok(saved) => {
+            state.note_id = Some(saved.id.clone());
+            state.version = saved.version.clone();
+        }
+        Err(e) if err_text(e.clone()).contains(DRAFT_CHANGED_ELSEWHERE) => state.stale = true,
+        Err(_) => {}
+    }
+    result
+}
+
+fn finish_in_flight(chain: Chain, case_id: String) {
+    let queued = {
+        let mut state = lock_chain(&chain);
+        state.in_flight = false;
+        let queued = state.queued_flush.take().filter(|_| !state.stale);
+        state.in_flight = queued.is_some();
+        queued
+    };
+    if let Some(draft) = queued {
         spawn_local(async move {
-            let _ = save_case_note_draft(id, draft).await;
+            let _ = persist(&chain, case_id.clone(), draft).await;
+            finish_in_flight(chain, case_id);
         });
     }
 }
 
 #[derive(Clone, Copy)]
 struct NoteSaver {
-    chain: StoredValue<Arc<Mutex<SaveChain>>>,
+    chain: StoredValue<Chain>,
     case_id: StoredValue<String>,
     note_id: RwSignal<Option<String>>,
     draft: RwSignal<CaseNoteDraftInput>,
@@ -1156,9 +1177,6 @@ struct NoteSaver {
 
 impl NoteSaver {
     fn adopt_id(self, id: &str) {
-        if let Some(chain) = self.chain.try_get_value() {
-            chain.lock().unwrap_or_else(|e| e.into_inner()).note_id = Some(id.to_string());
-        }
         if self.note_id.try_get_untracked().flatten().as_deref() == Some(id) {
             return;
         }
@@ -1181,33 +1199,58 @@ impl NoteSaver {
         set_timeout(move || self.save(generation, false), AUTOSAVE_DELAY);
     }
 
+    fn is_stale(self) -> bool {
+        self.chain
+            .try_get_value()
+            .is_none_or(|chain| lock_chain(&chain).stale)
+    }
+
+    fn version(self) -> String {
+        self.chain
+            .try_get_value()
+            .map(|chain| lock_chain(&chain).version.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_version(self, version: String) {
+        if let Some(chain) = self.chain.try_get_value() {
+            lock_chain(&chain).version = version;
+        }
+    }
+
     fn save(self, generation: u32, is_retry: bool) {
         if self.generation.try_get_untracked() != Some(generation)
             || self.saving.try_get_untracked() != Some(false)
             || self.busy.try_get_untracked() != Some(false)
+            || self.is_stale()
         {
             return;
         }
-        let Some(current) = self.draft.try_get_untracked() else {
+        let (Some(current), Some(chain), Some(case_id)) = (
+            self.draft.try_get_untracked(),
+            self.chain.try_get_value(),
+            self.case_id.try_get_value(),
+        ) else {
             return;
         };
+        {
+            let mut state = lock_chain(&chain);
+            if state.in_flight {
+                return;
+            }
+            state.in_flight = true;
+        }
         self.saving.set(true);
         self.status.set(SaveStatus::Saving);
-        let chain = self.chain.get_value();
-        chain.lock().unwrap_or_else(|e| e.into_inner()).in_flight = true;
         spawn_local(async move {
-            let result = persist(
-                self.case_id.get_value(),
-                self.note_id.get_untracked(),
-                current,
-            )
-            .await;
-            finish_in_flight(&chain, result.as_ref().ok().map(String::as_str));
+            let result = persist(&chain, case_id.clone(), current).await;
+            let stale = lock_chain(&chain).stale;
+            finish_in_flight(chain, case_id);
             let _ = self.saving.try_set(false);
             let latest = self.generation.try_get_untracked();
             match result {
-                Ok(id) => {
-                    self.adopt_id(&id);
+                Ok(saved) => {
+                    self.adopt_id(&saved.id);
                     if latest == Some(generation) {
                         let _ = self.dirty.try_set(false);
                     }
@@ -1215,7 +1258,7 @@ impl NoteSaver {
                 }
                 Err(e) => {
                     let _ = self.status.try_set(SaveStatus::Failed(err_text(e)));
-                    if !is_retry && latest == Some(generation) {
+                    if !is_retry && !stale && latest == Some(generation) {
                         set_timeout(move || self.save(generation, true), RETRY_DELAY);
                     }
                 }
@@ -1251,21 +1294,27 @@ impl NoteSaver {
         {
             return;
         }
-        let (Some(chain), Some(draft)) = (self.chain.try_get_value(), self.draft.try_get_untracked())
-        else {
+        let (Some(chain), Some(draft), Some(case_id)) = (
+            self.chain.try_get_value(),
+            self.draft.try_get_untracked(),
+            self.case_id.try_get_value(),
+        ) else {
             return;
         };
-        let mut state = chain.lock().unwrap_or_else(|e| e.into_inner());
-        if state.in_flight {
-            state.queued_flush = Some(draft);
-            return;
+        {
+            let mut state = lock_chain(&chain);
+            if state.stale {
+                return;
+            }
+            if state.in_flight {
+                state.queued_flush = Some(draft);
+                return;
+            }
+            state.in_flight = true;
         }
-        let Some(id) = state.note_id.clone() else {
-            return;
-        };
-        drop(state);
         spawn_local(async move {
-            let _ = save_case_note_draft(id, draft).await;
+            let _ = persist(&chain, case_id.clone(), draft).await;
+            finish_in_flight(chain, case_id);
         });
     }
 }
@@ -1404,6 +1453,7 @@ fn CaseNoteEditor(
     let saver = NoteSaver {
         chain: StoredValue::new(Arc::new(Mutex::new(SaveChain {
             note_id: initial.as_ref().map(|detail| detail.id.clone()),
+            version: initial.as_ref().map(|detail| detail.version.clone()).unwrap_or_default(),
             ..SaveChain::default()
         }))),
         case_id: case_sv,
@@ -1426,9 +1476,11 @@ fn CaseNoteEditor(
     let back_href = StoredValue::new(format!("/cases?case={}", case_sv.get_value()));
     let navigate = use_navigate();
 
+    let assignees_loaded = RwSignal::new(false);
     spawn_local(async move {
         if let Ok(found) = list_note_follow_up_assignees(case_sv.get_value()).await {
             let _ = assignees.try_set(found);
+            let _ = assignees_loaded.try_set(true);
         }
     });
 
@@ -1518,7 +1570,7 @@ fn CaseNoteEditor(
 
     let close_nav = navigate.clone();
     let save_and_close = move |_| {
-        if saver.busy.get_untracked() {
+        if saver.busy.try_get_untracked() != Some(false) {
             return;
         }
         saver.busy.set(true);
@@ -1530,11 +1582,21 @@ fn CaseNoteEditor(
                 navigate(&back_href.get_value(), Default::default());
                 return;
             }
-            let current = draft.get_untracked();
+            let (Some(current), Some(chain), Some(case_id)) = (
+                draft.try_get_untracked(),
+                saver.chain.try_get_value(),
+                case_sv.try_get_value(),
+            ) else {
+                return;
+            };
             spawn_local(async move {
-                match persist(case_sv.get_value(), saver.note_id.get_untracked(), current).await {
-                    Ok(id) => {
-                        saver.adopt_id(&id);
+                let result = persist(&chain, case_id, current).await;
+                if saver.busy.try_get_untracked().is_none() {
+                    return;
+                }
+                match result {
+                    Ok(saved) => {
+                        saver.adopt_id(&saved.id);
                         saver.dirty.set(false);
                         navigate(&back_href.get_value(), Default::default());
                     }
@@ -1549,7 +1611,9 @@ fn CaseNoteEditor(
 
     let discard_nav = navigate;
     let discard = move |_| {
-        if saver.busy.get_untracked() || !confirm("Discard this draft? Everything in it will be removed.") {
+        if saver.busy.try_get_untracked() != Some(false)
+            || !confirm("Discard this draft? Everything in it will be removed.")
+        {
             return;
         }
         saver.busy.set(true);
@@ -1557,13 +1621,20 @@ fn CaseNoteEditor(
         let started_at = saver.generation.get_untracked();
         let navigate = discard_nav.clone();
         saver.when_idle(move || {
-            let Some(id) = saver.note_id.get_untracked() else {
+            let Some(note_id) = saver.note_id.try_get_untracked() else {
+                return;
+            };
+            let Some(id) = note_id else {
                 saver.dirty.set(false);
                 navigate(&back_href.get_value(), Default::default());
                 return;
             };
             spawn_local(async move {
-                match discard_case_note_draft(id).await {
+                let result = discard_case_note_draft(id).await;
+                if saver.busy.try_get_untracked().is_none() {
+                    return;
+                }
+                match result {
                     Ok(()) => {
                         saver.dirty.set(false);
                         navigate(&back_href.get_value(), Default::default());
@@ -1583,38 +1654,65 @@ fn CaseNoteEditor(
     };
 
     let finalize = move |_| {
-        if saver.busy.get_untracked() {
+        if saver.busy.try_get_untracked() != Some(false) {
             return;
         }
         saver.busy.set(true);
         message.set(None);
         let started_at = saver.generation.get_untracked();
         saver.when_idle(move || {
-            let current = draft.get_untracked();
-            let typed = signature.get_untracked();
-            let confirmed = accuracy.get_untracked();
+            let (Some(current), Some(typed), Some(confirmed), Some(chain), Some(case_id)) = (
+                draft.try_get_untracked(),
+                signature.try_get_untracked(),
+                accuracy.try_get_untracked(),
+                saver.chain.try_get_value(),
+                case_sv.try_get_value(),
+            ) else {
+                return;
+            };
             spawn_local(async move {
-                let id = match saver.note_id.get_untracked() {
+                let known_id = lock_chain(&chain).note_id.clone();
+                let id = match known_id {
                     Some(id) => id,
-                    None => match persist(case_sv.get_value(), None, current.clone()).await {
-                        Ok(id) => {
-                            saver.adopt_id(&id);
-                            id
+                    None => match persist(&chain, case_id, current.clone()).await {
+                        Ok(saved) => {
+                            if saver.busy.try_get_untracked().is_none() {
+                                return;
+                            }
+                            saver.adopt_id(&saved.id);
+                            saved.id
                         }
                         Err(e) => {
+                            if saver.busy.try_get_untracked().is_none() {
+                                return;
+                            }
                             message.set(Some(err_text(e)));
                             saver.resume_after_busy(started_at);
                             return;
                         }
                     },
                 };
-                let utc_offset = client_utc_offset_minutes();
-                match finalize_case_note_draft(id, current, typed, confirmed, now_stamp(), utc_offset).await {
+                let version = saver.version();
+                let result = finalize_case_note_draft(
+                    id,
+                    current,
+                    typed,
+                    confirmed,
+                    now_stamp(),
+                    client_utc_offset_minutes(),
+                    version,
+                )
+                .await;
+                if saver.busy.try_get_untracked().is_none() {
+                    return;
+                }
+                match result {
                     Ok(FinalizeOutcome::Finalized(detail)) => {
                         saver.dirty.set(false);
-                        on_finalized.run(detail);
+                        on_finalized.run(*detail);
                     }
-                    Ok(FinalizeOutcome::Invalid(found)) => {
+                    Ok(FinalizeOutcome::Invalid { errors: found, version }) => {
+                        saver.set_version(version);
                         if saver.generation.get_untracked() == started_at {
                             saver.dirty.set(false);
                         }
@@ -1624,7 +1722,11 @@ fn CaseNoteEditor(
                         focus_after_render("n-errors");
                     }
                     Err(e) => {
-                        message.set(Some(err_text(e)));
+                        let text = err_text(e);
+                        if text.contains(DRAFT_CHANGED_ELSEWHERE) {
+                            lock_chain(&chain).stale = true;
+                        }
+                        message.set(Some(text));
                         saver.resume_after_busy(started_at);
                     }
                 }
@@ -1836,6 +1938,20 @@ fn CaseNoteEditor(
                                 <option value=a.id.clone() selected=move || read(|f| f.assignee_id.clone()) == id>{label}</option>
                             }
                         }).collect_view()}
+                        {move || {
+                            let stored = read(|f| f.assignee_id.clone());
+                            let listed = assignees.with(|all| all.iter().any(|a| a.id == stored));
+                            (!stored.is_empty() && !listed).then(|| {
+                                let name = read(|f| f.assignee_name.clone());
+                                let name = if name.is_empty() { "Someone".to_string() } else { name };
+                                let label = if assignees_loaded.get() {
+                                    format!("{name} (no longer on this case)")
+                                } else {
+                                    name
+                                };
+                                view! { <option value=stored selected=true>{label}</option> }
+                            })
+                        }}
                     </select>
                     {move || view! { <FieldMessage errors=errors field=field("assignee_id") /> }}
                 </div>
