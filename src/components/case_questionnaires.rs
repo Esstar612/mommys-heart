@@ -4,7 +4,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 
-use crate::components::design::{StatusPill, Tone};
+use crate::components::design::{icon, Icon, StatusPill, Tone};
 use crate::components::questionnaire_draft::DraftSaver;
 use crate::helpers::case_questionnaires::{
     american_separator, answered_but_not_required, answers_for, followups_for_answers, is_complete,
@@ -830,7 +830,8 @@ fn MultiSelectControl(
                                             <span class="block text-[13.5px] text-slate-500">{help.description}</span>
                                             {help.note.map(|note| view! {
                                                 <span class="mt-1.5 flex items-start gap-1.5 rounded-lg border border-caution-300 bg-caution-50 px-2.5 py-2 text-[13.5px] text-caution-700">
-                                                    {note}
+                                                    {icon(Icon::Info, "mt-0.5 h-4 w-4 flex-none")}
+                                                    <span>{note}</span>
                                                 </span>
                                             })}
                                         </span>
