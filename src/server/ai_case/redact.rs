@@ -58,7 +58,7 @@ impl Redactor {
         for (name, mask) in &masked {
             add(name, Some(mask), true);
         }
-        names.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        names.sort_by_key(|n| std::cmp::Reverse(n.0.len()));
         Self { names }
     }
 
