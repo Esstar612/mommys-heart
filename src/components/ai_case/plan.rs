@@ -4,8 +4,8 @@ use leptos_router::hooks::use_navigate;
 
 use super::{
     action_href, card_header, copy_with_status, eligibility_label, has_deadline, loading_card,
-    month_day, newer_breakdown, newer_fact, pill, plan_badge, priority_tone, quoted,
-    restricted_notice, source_label,
+    month_day, newer_breakdown, newer_fact, pill, plan_badge, previous_decision_note,
+    priority_tone, quoted, restricted_notice, source_label,
     status_pill, when, when_long, ActionStatus, AiOverview, CardHeader, MenuItem, MoreMenu,
     AI_BODY, AI_CARD, AI_FOOT, BTN_BLUE, BTN_SOFT, NOTICE, NOTICE_RED, NOTICE_YELLOW,
 };
@@ -63,7 +63,13 @@ pub fn plan_changes(current: &PlanView, previous: &PlanView) -> Vec<PlanChange> 
                 format!("Decision kept: {} {}", d.decision.label(), month_day(&d.decided_at))
             }
             (Some(d), _) => format!("Decided in this version: {} {}", d.decision.label(), month_day(&d.decided_at)),
-            (None, true) => "Proposed again. Still needs a decision.".to_string(),
+            (None, true) => match &action.previous_decision {
+                Some(d) => format!(
+                    "{}. Proposed again. Still needs a decision.",
+                    previous_decision_note(d, carried_version(action, previous))
+                ),
+                None => "Proposed again. Still needs a decision.".to_string(),
+            },
             (None, false) => format!("New in version {}. Still needs a decision.", current.version_no.unwrap_or_default()),
         };
         changes.push(PlanChange {
@@ -93,6 +99,16 @@ pub fn plan_changes(current: &PlanView, previous: &PlanView) -> Vec<PlanChange> 
         });
     }
     changes
+}
+
+fn carried_version(action: &ActionView, previous: &PlanView) -> Option<i32> {
+    let from = action.carried_from_action_id.as_ref()?;
+    previous
+        .actions
+        .iter()
+        .any(|a| &a.id == from)
+        .then_some(previous.version_no)
+        .flatten()
 }
 
 pub fn listed_changes(changes: &[PlanChange]) -> usize {
@@ -154,7 +170,12 @@ pub fn plan_text(plan: &PlanView) -> String {
     out
 }
 
-fn action_row(case_id: &str, plan: &PlanView, action: &ActionView) -> AnyView {
+fn action_row(
+    case_id: &str,
+    plan: &PlanView,
+    previous: Option<&PlanView>,
+    action: &ActionView,
+) -> AnyView {
     let need = source_label(&plan.sources, &action.need_source);
     let responds = (!action.client_need_quote.is_empty()).then(|| {
         let source = need.map(|label| format!(" \u{b7} {label}")).unwrap_or_default();
@@ -177,6 +198,9 @@ fn action_row(case_id: &str, plan: &PlanView, action: &ActionView) -> AnyView {
             format!("{notes}Completed {}", month_day(&p.last_outcome_on))
         }),
         _ => None,
+    });
+    let earlier = action.previous_decision.as_ref().map(|d| {
+        previous_decision_note(d, previous.and_then(|p| carried_version(action, p)))
     });
     let eligibility = eligibility_label(action);
     let muted = matches!(status, ActionStatus::Declined | ActionStatus::Deferred);
@@ -206,6 +230,7 @@ fn action_row(case_id: &str, plan: &PlanView, action: &ActionView) -> AnyView {
                     </span>
                     {responds.map(|text| view! { <span class="mt-0.5 block text-[13.5px] text-slate-500">{text}</span> })}
                     <span class="mt-2 flex flex-wrap gap-1.5">{pills}</span>
+                    {earlier.map(|note| view! { <span class="mt-1.5 block text-[13.5px] text-slate-400">{note}</span> })}
                     {decision_note.map(|note| view! { <span class="mt-1.5 block text-[13.5px] text-slate-400">{note}</span> })}
                 </span>
                 <span class="hidden whitespace-nowrap text-[13.5px] font-semibold text-primary-300 group-hover:underline sm:inline">"Open details"</span>
@@ -534,10 +559,11 @@ fn plan_card(
         if p.restricted {
             return view! { {possibly_outdated} {restricted_notice(&p.restricted_message)} }.into_any();
         }
+        let previous = ai.previous_plan.get_untracked();
         let rows = p
             .actions
             .iter()
-            .map(|action| action_row(&case_id, &p, action))
+            .map(|action| action_row(&case_id, &p, previous.as_ref(), action))
             .collect_view();
         let empty = p.actions.is_empty().then(|| view! { <p class="text-slate-500">"This version proposes no actions."</p> });
         view! {

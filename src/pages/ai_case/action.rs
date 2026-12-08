@@ -6,7 +6,7 @@ use leptos_router::hooks::use_params_map;
 use super::{added, card, removed, H1, SECTION};
 use crate::components::ai_case::{
     action_href, eligibility_label, has_deadline, month_day, pill, priority_tone,
-    plan_history_href, quoted, restricted_notice, source_chips, source_label, sources_href,
+    plan_history_href, previous_decision_note, quoted, restricted_notice, source_chips, source_label, sources_href,
     status_pill, AiBadge, ActionStatus,
     BTN_BLUE, REF_CHIP, UNVERIFIED_NOTE,
 };
@@ -181,6 +181,19 @@ fn action_page(detail: ActionDetail, case_name: String, on_decided: Callback<()>
                     "This action is from plan version {}, which a newer version has replaced. Decisions are made on the current version.",
                     detail.plan_version
                 )}
+            </p>
+        }
+    });
+
+    let earlier = a.previous_decision.as_ref().map(|d| {
+        let version = a.carried_from_action_id.as_ref().and_then(|from| {
+            detail.past_actions.iter().find(|p| &p.action_id == from).map(|p| p.plan_version)
+        });
+        view! {
+            <p role="note" class="rounded-2xl border border-slate-800 bg-sand-50 px-5 py-3">
+                <strong>"Earlier decision: "</strong>
+                {previous_decision_note(d, version)}
+                {(!d.decided_by_name.is_empty()).then(|| format!(" ({}, {})", d.decided_by_name, month_day(&d.decided_at)))}
             </p>
         }
     });
@@ -463,6 +476,7 @@ fn action_page(detail: ActionDetail, case_name: String, on_decided: Callback<()>
             <p class="mt-3 flex flex-wrap gap-1.5">{pills}</p>
         </section>
         {older}
+        {earlier}
         <div class="flex flex-col gap-6 lg:flex-row lg:items-start">
             <div class="flex min-w-0 flex-col gap-5 lg:flex-[999_1_640px]">
                 {need}
