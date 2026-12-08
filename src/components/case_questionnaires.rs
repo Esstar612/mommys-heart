@@ -4,10 +4,11 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 
+use crate::components::design::{StatusPill, Tone};
 use crate::components::questionnaire_draft::DraftSaver;
 use crate::helpers::case_questionnaires::{
     american_separator, answered_but_not_required, answers_for, followups_for_answers, is_complete,
-    required_followups, first_answer_error, CaseQuestionnaire, QuestionnaireBlock,
+    required_followups, first_answer_error, open_markers, CaseQuestionnaire, QuestionnaireBlock,
     QuestionnaireInput, QuestionnaireQuestion, GENERAL_QUESTIONNAIRE,
 };
 use crate::server_fns::case_properties::{self, CaseProperty};
@@ -290,6 +291,39 @@ fn questionnaire_card(
 ) -> AnyView {
     let complete = is_complete(properties, questionnaire);
     let answers = RwSignal::new(answers_for(properties, questionnaire));
+    let card_markers = StoredValue::new(if questionnaire.slug == GENERAL_QUESTIONNAIRE.slug {
+        answers.with_untracked(|values| {
+            markers.with_value(|marked| open_markers(questionnaire, values, marked))
+        })
+    } else {
+        BTreeMap::new()
+    });
+    let marked_summary = (complete && card_markers.with_value(|marked| !marked.is_empty())).then(|| {
+        let labels = answers.with_untracked(|values| questionnaire.visible_fields(values));
+        view! {
+            <div class="mt-2">
+                <p class="text-xs font-semibold text-slate-400">"Marked answers"</p>
+                <ul class="mt-1 flex flex-wrap gap-1.5">
+                    {labels
+                        .into_iter()
+                        .filter_map(|field| {
+                            card_markers
+                                .with_value(|marked| marked.get(&field.key).cloned())
+                                .map(|marker| view! {
+                                    <li>
+                                        <StatusPill
+                                            label=format!("{}: {marker}", field.label)
+                                            tone=Tone::Sand
+                                            small=true
+                                        />
+                                    </li>
+                                })
+                        })
+                        .collect_view()}
+                </ul>
+            </div>
+        }
+    });
     let expanded = RwSignal::new(!complete);
     let pending = RwSignal::new(false);
     let error = RwSignal::new(String::new());
@@ -377,7 +411,7 @@ fn questionnaire_card(
         .iter()
         .map(|block| {
             let block = *block;
-            let rendered = block_view(block, answers);
+            let rendered = block_view(block, answers, card_markers);
             let hidden = move || {
                 if answers.with(|values| block.show_when.holds(values)) {
                     ""
@@ -437,6 +471,7 @@ fn questionnaire_card(
                         </span>
                     </div>
                     <p class="mt-1 text-xs text-slate-400">{questionnaire.description}</p>
+                    {marked_summary}
                     {reason.map(|text| view! {
                         <p class="mt-2 text-xs font-medium text-amber-300">{text}</p>
                     })}
@@ -513,6 +548,7 @@ fn questionnaire_card(
 fn block_view(
     block: QuestionnaireBlock,
     answers: RwSignal<BTreeMap<String, String>>,
+    markers: StoredValue<BTreeMap<String, String>>,
 ) -> AnyView {
     let questions = block
         .questions
@@ -520,7 +556,7 @@ fn block_view(
         .map(|question| {
             let question = *question;
             let control =
-                question_control(question.key.to_string(), question.label.to_string(), question, answers);
+                question_control(question.key.to_string(), question.label.to_string(), question, answers, markers);
             let hidden = move || {
                 if answers.with(|values| question.show_when.holds(values)) {
                     ""
@@ -562,6 +598,7 @@ fn block_view(
                                             repeat.field_label(index, &field),
                                             field,
                                             answers,
+                                            markers,
                                         );
                                         let hidden = move || {
                                             if answers
@@ -721,8 +758,13 @@ fn MultiSelectControl(
     storage_key: String,
     options: &'static [&'static str],
     answers: RwSignal<BTreeMap<String, String>>,
+    #[prop(default = None)] labelled_by: Option<String>,
+    #[prop(default = None)] error_id: Option<String>,
+    #[prop(optional, into)] invalid: MaybeProp<bool>,
 ) -> impl IntoView {
     let key = StoredValue::new(storage_key);
+    let error_id = StoredValue::new(error_id);
+    let is_invalid = move || invalid.get().unwrap_or(false);
     let selected = move || {
         answers.with(|values| {
             values
@@ -749,7 +791,7 @@ fn MultiSelectControl(
     };
 
     view! {
-        <div class="mt-1 grid gap-1.5 sm:grid-cols-2">
+        <div class="mt-1 grid gap-1.5 sm:grid-cols-2" role="group" aria-labelledby=labelled_by>
             {options
                 .iter()
                 .map(|option| {
@@ -759,6 +801,8 @@ fn MultiSelectControl(
                             <input
                                 type="checkbox"
                                 class="h-4 w-4 rounded border-slate-700 bg-slate-950 text-primary-500"
+                                aria-invalid=move || is_invalid().then_some("true")
+                                aria-describedby=move || is_invalid().then(|| error_id.get_value()).flatten()
                                 prop:checked=move || selected().iter().any(|value| value == option)
                                 on:change=move |event| toggle(option, event_target_checked(&event))
                             />
@@ -866,7 +910,19 @@ fn question_control(
     label: String,
     question: QuestionnaireQuestion,
     answers: RwSignal<BTreeMap<String, String>>,
+    markers: StoredValue<BTreeMap<String, String>>,
 ) -> AnyView {
+    let key = StoredValue::new(storage_key.clone());
+    let marker = move || {
+        let blank = answers.with(|values| {
+            values
+                .get(&key.get_value())
+                .is_none_or(|value| value.trim().is_empty())
+        });
+        markers
+            .with_value(|marked| marked.get(&key.get_value()).cloned())
+            .filter(|_| blank)
+    };
     let control = answer_control(storage_key, question, answers, ControlAttrs::plain());
     view! {
         <div>
@@ -877,6 +933,10 @@ fn question_control(
                 } else {
                     view! { <span class="font-normal text-slate-500">" (optional)"</span> }.into_any()
                 }}
+                {move || marker().map(|marker| view! {
+                    " "
+                    <StatusPill label=marker tone=Tone::Sand small=true />
+                })}
             </label>
             {question.help.map(|text| view! {
                 <p class="mt-0.5 text-xs text-slate-500">{text}</p>
@@ -1009,7 +1069,14 @@ pub(crate) fn answer_control(
         }
         .into_any(),
         QuestionnaireInput::MultiSelect(options) => view! {
-            <MultiSelectControl storage_key=storage_key.clone() options=options answers=answers />
+            <MultiSelectControl
+                storage_key=storage_key.clone()
+                options=options
+                answers=answers
+                labelled_by=labelled_by.clone()
+                error_id=described_by.get_value()
+                invalid=invalid
+            />
         }
         .into_any(),
         QuestionnaireInput::Text => text_input("text"),

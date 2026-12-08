@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::helpers::case_questionnaires::ANSWER_MARKERS;
 use crate::server::db::pool;
 
 pub struct IntakeRow {
@@ -34,7 +35,18 @@ fn from_raw(row: RawRow) -> IntakeRow {
 }
 
 fn parse_markers(value: serde_json::Value) -> BTreeMap<String, String> {
-    serde_json::from_value(value).unwrap_or_default()
+    let serde_json::Value::Object(entries) = value else {
+        return BTreeMap::new();
+    };
+    entries
+        .into_iter()
+        .filter_map(|(key, value)| match value {
+            serde_json::Value::String(marker) if ANSWER_MARKERS.contains(&marker.as_str()) => {
+                Some((key, marker))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 const COLUMNS: &str = "mode, started_by_name, started_at, sent_to_triage_at, sent_to_triage_by_name, markers";
