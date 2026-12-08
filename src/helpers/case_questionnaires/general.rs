@@ -1075,7 +1075,15 @@ const SUPPORT_OPTIONS: &[OptionHelp] = &[
     },
 ];
 
-const LEGACY_ROUTING: ShowWhen = ShowWhen::Unanswered(SUPPORT_NEEDED_KEY);
+const LEGACY_ROUTING_KEYS: &[&str] = &[
+    "Family or matrimonial legal help needed",
+    "Immigration help needed",
+    "Mental health support wanted",
+    "Employment help wanted",
+    "Supervised visitation needed",
+    "Resource or stabilization help needed",
+];
+const LEGACY_ROUTING: ShowWhen = ShowWhen::AnyAnswered(LEGACY_ROUTING_KEYS);
 
 const SECTION_10: &[Q] = &[
     Q::new(
@@ -1095,7 +1103,7 @@ const SECTION_10: &[Q] = &[
             NOT_SURE_YET,
         ]),
     )
-    .optional()
+    .when(ShowWhen::NoneAnswered(LEGACY_ROUTING_KEYS))
     .say("What kind of support are you looking for? You can pick more than one.")
     .help("Check all that apply. You can pick more than one, and our team will talk with you about what fits.")
     .option_help(SUPPORT_OPTIONS),

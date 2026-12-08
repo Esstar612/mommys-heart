@@ -79,7 +79,8 @@ pub enum ShowWhen {
     /// Shown when any of the nested conditions hold.
     Any(&'static [ShowWhen]),
     All(&'static [ShowWhen]),
-    Unanswered(&'static str),
+    AnyAnswered(&'static [&'static str]),
+    NoneAnswered(&'static [&'static str]),
 }
 
 impl ShowWhen {
@@ -114,7 +115,8 @@ impl ShowWhen {
             ShowWhen::All(conditions) => {
                 conditions.iter().all(|condition| condition.holds(answers))
             }
-            ShowWhen::Unanswered(key) => answer(key).is_empty(),
+            ShowWhen::AnyAnswered(keys) => keys.iter().any(|key| !answer(key).is_empty()),
+            ShowWhen::NoneAnswered(keys) => keys.iter().all(|key| answer(key).is_empty()),
         }
     }
 }
