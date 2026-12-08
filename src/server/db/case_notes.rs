@@ -10,7 +10,8 @@ use crate::server::db::{ids, now_stamp, pool};
 use crate::server_fns::case_notes::{
     AddendumCategory, CaseNoteAddendum, CaseNoteAddendumInput, CaseNoteAudience,
     CaseNoteAuditAction, CaseNoteAuditEntry, CaseNoteContext, CaseNoteDetail, CaseNoteDraftInput,
-    CaseNoteFollowUp,
+    CaseNoteFollowUp, CaseNoteValidationError, SavedDraft, DRAFT_CHANGED_ELSEWHERE,
+    MAX_DURATION_MINUTES, follow_up_field,
     CaseNoteInteractionType, CaseNoteListFilters, CaseNoteListItem, CaseNoteState,
     CompletionOutcome, ContactCategory, ContactDirection, ContactStatus, InformationSource,
     NoteParticipant, ServiceArea,
@@ -70,6 +71,7 @@ impl CaseNoteListRow {
 #[derive(sqlx::FromRow)]
 struct CaseNoteDetailRow {
     id: String,
+    version: String,
     case_id: String,
     state: String,
     audience: String,
@@ -135,6 +137,7 @@ impl CaseNoteDetailRow {
             signature_signed_at: self.signature_signed_at,
             total_minutes: self.total_minutes,
             form_version: self.form_version,
+            version: self.version,
             draft: CaseNoteDraftInput {
                 activity_date: self.activity_date,
                 start_time: self.start_time,
@@ -261,13 +264,14 @@ impl AuditRow {
 
 #[derive(sqlx::FromRow)]
 struct LockedNoteRow {
+    version: String,
     case_id: String,
     state: String,
     author_user_id: String,
     audience: String,
 }
 
-const DETAIL_SELECT: &str = "SELECT id, case_id, state, audience, author_user_id, author,
+const DETAIL_SELECT: &str = "SELECT id, updated_at_utc::text AS version, case_id, state, audience, author_user_id, author,
     author_role_snapshot, created_at, updated_at, finalized_at, discarded_at,
     signature_name, signature_signed_at, body,
     COALESCE(activity_date::text, '') AS activity_date,
@@ -466,13 +470,13 @@ pub async fn create_draft(
     case_id: &str,
     author: &User,
     draft: &CaseNoteDraftInput,
-) -> Result<String, sqlx::Error> {
+) -> Result<SavedDraft, sqlx::Error> {
     let mut tx = pool().begin().await?;
     lock_writable_case(&mut tx, case_id).await?;
     let note_id = ids::next(&mut *tx, "n").await?;
     let now = now_stamp();
     write_insert(&mut tx, &note_id, case_id, author, draft, &now).await?;
-    replace_follow_ups(&mut tx, case_id, &note_id, &draft.follow_ups).await?;
+    replace_follow_ups(&mut tx, &note_id, &draft.follow_ups).await?;
     record_audit(
         &mut tx,
         &note_id,
@@ -483,23 +487,32 @@ pub async fn create_draft(
         json!({ "state": CaseNoteState::Draft.slug() }).to_string(),
     )
     .await?;
+    let version: String =
+        sqlx::query_scalar("SELECT updated_at_utc::text FROM case_notes WHERE id = $1")
+            .bind(&note_id)
+            .fetch_one(&mut *tx)
+            .await?;
     tx.commit().await?;
-    Ok(note_id)
+    Ok(SavedDraft { id: note_id, version })
 }
 
 pub async fn save_draft(
     note_id: &str,
     author: &User,
     draft: &CaseNoteDraftInput,
+    expected_version: &str,
 ) -> Result<CaseNoteDetail, sqlx::Error> {
     let mut tx = pool().begin().await?;
     let case_id = note_case_id_unlocked(&mut tx, note_id).await?;
     lock_writable_case(&mut tx, &case_id).await?;
     let locked = lock_note(&mut tx, note_id).await?;
     require_author_draft(&locked, author)?;
+    if locked.version != expected_version {
+        return Err(domain_error(DRAFT_CHANGED_ELSEWHERE));
+    }
     let now = now_stamp();
     write_update(&mut tx, note_id, draft, &now).await?;
-    replace_follow_ups(&mut tx, &locked.case_id, note_id, &draft.follow_ups).await?;
+    replace_follow_ups(&mut tx, note_id, &draft.follow_ups).await?;
     let audited_recently: bool = sqlx::query_scalar(
         "SELECT EXISTS(
              SELECT 1 FROM case_note_audit_log
@@ -533,12 +546,29 @@ pub async fn finalize_draft(
     note_id: &str,
     author: &User,
     finalization: &ValidatedCaseNoteFinalization,
-) -> Result<CaseNoteDetail, sqlx::Error> {
+) -> Result<Result<CaseNoteDetail, Vec<CaseNoteValidationError>>, sqlx::Error> {
     let mut tx = pool().begin().await?;
     let case_id = note_case_id_unlocked(&mut tx, note_id).await?;
     lock_writable_case(&mut tx, &case_id).await?;
     let locked = lock_note(&mut tx, note_id).await?;
     require_author_draft(&locked, author)?;
+    let mut assigned = Vec::new();
+    let mut errors = Vec::new();
+    for (index, follow_up) in finalization.input.follow_ups.iter().enumerate() {
+        if follow_up.is_blank() {
+            continue;
+        }
+        match case_assignee_in(&mut tx, &locked.case_id, &follow_up.assignee_id).await? {
+            Some(assignee) => assigned.push((follow_up.clone(), assignee)),
+            None => errors.push(CaseNoteValidationError {
+                field: follow_up_field(index, "assignee_id"),
+                message: "Choose someone who is on this case.".to_string(),
+            }),
+        }
+    }
+    if !errors.is_empty() {
+        return Ok(Err(errors));
+    }
     let now = now_stamp();
     finalize_in(
         &mut tx,
@@ -546,12 +576,14 @@ pub async fn finalize_draft(
         &locked.case_id,
         author,
         finalization,
+        &assigned,
         &now,
     )
     .await?;
     tx.commit().await?;
     detail(note_id)
         .await?
+        .map(Ok)
         .ok_or_else(|| domain_error("Finalized note was not found."))
 }
 
@@ -900,7 +932,7 @@ async fn lock_note(
     note_id: &str,
 ) -> Result<LockedNoteRow, sqlx::Error> {
     sqlx::query_as::<_, LockedNoteRow>(
-        "SELECT case_id, state, author_user_id, audience
+        "SELECT updated_at_utc::text AS version, case_id, state, author_user_id, audience
          FROM case_notes
          WHERE id = $1
          FOR UPDATE",
@@ -936,21 +968,20 @@ async fn finalize_in(
     case_id: &str,
     author: &User,
     finalization: &ValidatedCaseNoteFinalization,
+    assigned: &[(CaseNoteFollowUp, PlanAssignee)],
     now: &str,
 ) -> Result<(), sqlx::Error> {
     let mut input = finalization.input.clone();
     input.total_minutes = finalization.total_minutes;
+    input.follow_ups = assigned.iter().map(|(follow_up, _)| follow_up.clone()).collect();
     write_update(tx, note_id, &input, now).await?;
-    replace_follow_ups(tx, case_id, note_id, &input.follow_ups).await?;
+    replace_follow_ups(tx, note_id, &input.follow_ups).await?;
     let source_label = format!(
         "From {}'s case note, {}",
         author.full_name(),
         month_day(&input.activity_date)
     );
-    for (ord, follow_up) in input.follow_ups.iter().enumerate() {
-        let assignee = case_assignee_in(tx, case_id, &follow_up.assignee_id)
-            .await?
-            .ok_or_else(|| domain_error("A follow-up is assigned to someone who is no longer on this case."))?;
+    for (ord, (follow_up, assignee)) in assigned.iter().enumerate() {
         let action_id = case_plan::add_action_in(
             tx,
             NewPlanAction {
@@ -1022,13 +1053,14 @@ async fn case_assignee_in(
     sqlx::query_scalar::<_, String>(
         "SELECT btrim(u.first_name || ' ' || u.last_name)
          FROM users u
+         JOIN case_assignments v
+           ON v.case_id = $1 AND v.user_id = u.id AND v.capability = 'view_case'
+         JOIN case_assignments n
+           ON n.case_id = $1 AND n.user_id = u.id AND n.capability = 'add_notes'
          WHERE u.id = $2
            AND u.role IN ('volunteer', 'operations_admin', 'site_admin')
-           AND EXISTS (SELECT 1 FROM case_assignments v
-                       WHERE v.case_id = $1 AND v.user_id = u.id AND v.capability = 'view_case')
-           AND EXISTS (SELECT 1 FROM case_assignments n
-                       WHERE n.case_id = $1 AND n.user_id = u.id AND n.capability = 'add_notes')
-         FOR SHARE OF u",
+         LIMIT 1
+         FOR SHARE OF u, v, n",
     )
     .bind(case_id)
     .bind(user_id)
@@ -1044,7 +1076,6 @@ async fn case_assignee_in(
 
 async fn replace_follow_ups(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    case_id: &str,
     note_id: &str,
     follow_ups: &[CaseNoteFollowUp],
 ) -> Result<(), sqlx::Error> {
@@ -1053,26 +1084,19 @@ async fn replace_follow_ups(
         .execute(&mut **tx)
         .await?;
     for (ord, follow_up) in follow_ups.iter().enumerate() {
-        let assignee_name = if follow_up.assignee_id.is_empty() {
-            String::new()
-        } else {
-            case_assignee_in(tx, case_id, &follow_up.assignee_id)
-                .await?
-                .map(|assignee| assignee.name)
-                .ok_or_else(|| domain_error("Choose someone who is on this case for each follow-up."))?
-        };
         let id = ids::next(&mut **tx, "nf").await?;
         sqlx::query(
             "INSERT INTO case_note_follow_ups
                  (id, note_id, ord, title, assignee_id, assignee_name, due_on)
-             VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, '')::date)",
+             VALUES ($1, $2, $3, $4, $5,
+                 COALESCE((SELECT btrim(first_name || ' ' || last_name) FROM users WHERE id = $5), ''),
+                 NULLIF($6, '')::date)",
         )
         .bind(&id)
         .bind(note_id)
         .bind(ord as i32)
         .bind(&follow_up.title)
         .bind(&follow_up.assignee_id)
-        .bind(&assignee_name)
         .bind(&follow_up.due_on)
         .execute(&mut **tx)
         .await?;
@@ -1141,7 +1165,10 @@ async fn write_insert(
     draft: &CaseNoteDraftInput,
     now: &str,
 ) -> Result<(), sqlx::Error> {
-    let total_minutes = draft.total_minutes.or_else(|| draft.calculated_total_minutes());
+    let total_minutes = draft
+        .total_minutes
+        .or_else(|| draft.calculated_total_minutes())
+        .filter(|minutes| (1..=MAX_DURATION_MINUTES).contains(minutes));
     let service_areas = service_area_slugs(&draft.service_areas);
     let information_sources = information_source_slugs(&draft.information_sources);
     sqlx::query(
@@ -1217,7 +1244,10 @@ async fn write_update(
     draft: &CaseNoteDraftInput,
     now: &str,
 ) -> Result<(), sqlx::Error> {
-    let total_minutes = draft.total_minutes.or_else(|| draft.calculated_total_minutes());
+    let total_minutes = draft
+        .total_minutes
+        .or_else(|| draft.calculated_total_minutes())
+        .filter(|minutes| (1..=MAX_DURATION_MINUTES).contains(minutes));
     let service_areas = service_area_slugs(&draft.service_areas);
     let information_sources = information_source_slugs(&draft.information_sources);
     sqlx::query(
