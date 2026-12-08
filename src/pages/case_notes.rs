@@ -865,6 +865,8 @@ fn FiledRecordPanel(note_id: String, case_id: String, can_file: bool) -> impl In
 }
 
 pub const CASE_PLAN_ANCHOR: &str = "case-plan-heading";
+const UNSAVABLE_DRAFT: &str = "fix the highlighted field to keep saving.";
+const NARRATIVE_COUNTER_FROM: usize = MAX_NARRATIVE_CHARS * 9 / 10;
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(1500);
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 const IDLE_POLL: Duration = Duration::from_millis(150);
@@ -1001,6 +1003,18 @@ fn focus_field(id: &str) {
 
 fn focus_after_render(id: &'static str) {
     set_timeout(move || focus_field(id), Duration::ZERO);
+}
+
+fn thousands(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 fn changed_fields(old: &CaseNoteDraftInput, new: &CaseNoteDraftInput) -> Vec<String> {
@@ -1236,6 +1250,10 @@ impl NoteSaver {
         ) else {
             return;
         };
+        if !current.live_errors().is_empty() {
+            self.status.set(SaveStatus::Failed(UNSAVABLE_DRAFT.to_string()));
+            return;
+        }
         {
             let mut state = lock_chain(&chain);
             if state.in_flight {
@@ -1500,14 +1518,19 @@ fn CaseNoteEditor(
     });
 
     let last_draft = StoredValue::new(draft.get_untracked());
+    errors.set(draft.with_untracked(|d| d.live_errors()));
     Effect::new(move |previous: Option<()>| {
         draft.track();
         if previous.is_some() {
             let current = draft.get_untracked();
             let changed = last_draft.with_value(|old| changed_fields(old, &current));
+            let live = current.live_errors();
             last_draft.set_value(current);
             if !changed.is_empty() {
-                errors.update(|all| all.retain(|err| !changed.contains(&err.field)));
+                errors.update(|all| {
+                    all.retain(|err| !changed.contains(&err.field));
+                    all.extend(live.into_iter().filter(|err| changed.contains(&err.field)));
+                });
             }
             saver.schedule();
         }
@@ -2180,6 +2203,17 @@ fn CaseNoteEditor(
                                 draft.update(|d| d.narrative = value);
                             }
                         ></textarea>
+                        {move || {
+                            let used = draft.with(|d| d.narrative.chars().count());
+                            (used >= NARRATIVE_COUNTER_FROM).then(|| {
+                                let tone = if used > MAX_NARRATIVE_CHARS { "text-danger-700" } else { MUTED };
+                                view! {
+                                    <p id="n-text-count" class=format!("mt-1.5 text-right text-[13px] font-semibold {tone}") aria-live="polite">
+                                        {format!("{} of {} characters", thousands(used), thousands(MAX_NARRATIVE_CHARS))}
+                                    </p>
+                                }
+                            })
+                        }}
                         <FieldMessage errors=errors field="narrative" />
                     </section>
 
