@@ -14,7 +14,9 @@ use crate::server_fns::case_notes::{
     list_case_notes, CaseNoteListFilters, CaseNoteListItem, CaseNoteState,
 };
 use crate::server_fns::case_properties::CaseProperty;
-use crate::server_fns::cases::{list_case_team, CaseTeamMember};
+use crate::server_fns::case_team::load_case_team;
+use crate::server_fns::cases::list_case_team;
+use crate::server_fns::users::AccountRole;
 use crate::server_fns::err_text;
 use crate::state::AppState;
 
@@ -25,6 +27,15 @@ const CARD_HEAD: &str =
 const SMALL_BUTTON: &str = "rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-semibold text-slate-200 hover:bg-slate-950";
 const LINK: &str = "text-sm font-semibold text-primary-300 underline-offset-2 hover:underline";
 const RECENT_LIMIT: usize = 4;
+
+/// One row of the Overview's team card; `role` is only known to admins.
+#[derive(Clone)]
+struct TeamRow {
+    user_id: String,
+    name: String,
+    capabilities: Vec<crate::server_fns::capabilities::CaseCapability>,
+    role: Option<AccountRole>,
+}
 
 #[component]
 pub fn CaseOverview(
@@ -106,11 +117,12 @@ pub fn CaseOverview(
         });
     }
 
-    let team = RwSignal::new(Vec::<CaseTeamMember>::new());
+    let team = RwSignal::new(Vec::<TeamRow>::new());
     let team_loading = RwSignal::new(show_team);
     let team_error = RwSignal::new(String::new());
     let team_reload = RwSignal::new(0u32);
-    let can_edit_team = show_team && untrack(|| state.has_operations_admin_permissions());
+    // Reactive so the Edit button appears if the role loads after mount.
+    let can_edit_team = move || show_team && state.has_operations_admin_permissions();
     let is_site_admin = untrack(|| state.is_site_admin());
     let editing_team = RwSignal::new(false);
     let team_notice = RwSignal::new(String::new());
@@ -118,8 +130,35 @@ pub fn CaseOverview(
     if show_team {
         Effect::new(move |_| {
             let generation = team_reload.get();
+            // Admins read the editor's source so both views list the same people.
+            let full = can_edit_team();
             spawn_local(async move {
-                let result = list_case_team(case_sv.get_value()).await;
+                let case_id = case_sv.get_value();
+                let result = if full {
+                    load_case_team(case_id).await.map(|members| {
+                        members
+                            .into_iter()
+                            .map(|m| TeamRow {
+                                name: m.full_name(),
+                                user_id: m.user_id,
+                                capabilities: m.capabilities,
+                                role: Some(m.role),
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                } else {
+                    list_case_team(case_id).await.map(|members| {
+                        members
+                            .into_iter()
+                            .map(|m| TeamRow {
+                                user_id: m.user_id,
+                                name: m.name,
+                                capabilities: m.capabilities,
+                                role: None,
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                };
                 if team_reload.try_get_untracked() != Some(generation) {
                     return;
                 }
@@ -151,7 +190,7 @@ pub fn CaseOverview(
             <section id="case-team" class=CARD aria-labelledby="team-heading">
                 <div class=CARD_HEAD>
                     <h2 id="team-heading" class="text-[19px] font-semibold">"Case team"</h2>
-                    {can_edit_team.then(|| view! {
+                    {move || can_edit_team().then(|| view! {
                         <button
                             type="button"
                             class=format!("{SMALL_BUTTON} inline-flex items-center gap-1.5")
@@ -179,7 +218,7 @@ pub fn CaseOverview(
                     }
                     let members = team.get();
                     if members.is_empty() {
-                        return view! { <p class="mt-3 text-sm text-slate-500">"No volunteers are assigned to this case yet."</p> }.into_any();
+                        return view! { <p class="mt-3 text-sm text-slate-500">"No one is assigned to this case yet."</p> }.into_any();
                     }
                     view! {
                         <ul class="mt-4 space-y-4">
@@ -187,6 +226,11 @@ pub fn CaseOverview(
                                 .into_iter()
                                 .map(|member| {
                                     let access = access_label(&member.capabilities);
+                                    let href = if member.role.is_some() {
+                                        format!("/admin/users/{}", member.user_id)
+                                    } else {
+                                        format!("/profile/{}", member.user_id)
+                                    };
                                     view! {
                                         <li class="flex items-center gap-3">
                                             <span
@@ -195,12 +239,17 @@ pub fn CaseOverview(
                                             >
                                                 {initials(&member.name)}
                                             </span>
-                                            <A
-                                                href=format!("/profile/{}", member.user_id)
-                                                attr:class="min-w-0 flex-1 truncate font-bold hover:text-primary-300"
-                                            >
-                                                {member.name}
-                                            </A>
+                                            <div class="min-w-0 flex-1">
+                                                <A
+                                                    href=href
+                                                    attr:class="block truncate font-bold hover:text-primary-300"
+                                                >
+                                                    {member.name}
+                                                </A>
+                                                {member.role.map(|role| view! {
+                                                    <span class="block text-xs text-slate-500">{role.label()}</span>
+                                                })}
+                                            </div>
                                             {access.map(|(label, colors)| view! {
                                                 <span class=badge_pill(colors)>{label}</span>
                                             })}

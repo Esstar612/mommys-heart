@@ -619,6 +619,18 @@ pub fn CaseTeam(
                 </button>
             }
             .into_any()
+        } else if let Some(close) = on_close {
+            // Embedded editors never leave edit mode, so this only shows after a load failure.
+            view! {
+                <button
+                    type="button"
+                    on:click=move |_| close.run(None)
+                    class="rounded-full border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-300 hover:bg-slate-800"
+                >
+                    "Close"
+                </button>
+            }
+            .into_any()
         } else {
             view! {
                 <button
