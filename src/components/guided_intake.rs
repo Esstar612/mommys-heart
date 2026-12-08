@@ -853,7 +853,13 @@ fn review_view(ctx: ReviewContext) -> AnyView {
         answers.with(|answers| {
             markers.with(|markers| {
                 let name = client_name(answers);
-                let phone = answer_or_marker(answers, markers, "Phone");
+                let phone = match answers.get("Phone").map(|value| value.trim()) {
+                    Some(value) if !value.is_empty() => value.to_string(),
+                    _ => markers
+                        .get("Phone")
+                        .map(|marker| format!("Phone: {}", marker.to_lowercase()))
+                        .unwrap_or_default(),
+                };
                 let contact = answers
                     .get("Safe contact methods")
                     .map(|value| {
