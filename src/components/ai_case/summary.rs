@@ -543,7 +543,8 @@ fn summary_card(
                     <button
                         type="button"
                         node_ref=opener
-                        class=move || format!("{BTN_BLUE} w-full sm:w-auto {}", if reviewing.get() { "hidden" } else { "" })
+                        class=format!("{BTN_BLUE} w-full sm:w-auto")
+                        style:display=move || if reviewing.get() { "none" } else { "" }
                         aria-expanded=move || reviewing.get().to_string()
                         aria-controls="ai-summary-review"
                         on:click=move |_| reviewing.set(true)
