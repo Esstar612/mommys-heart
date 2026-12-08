@@ -26,7 +26,7 @@ use crate::server_fns::case_notes::{
     ContactStatus, FinalizeOutcome, InformationSource, NoteParticipant, ServiceArea, UrgencyFilter,
     UrgencyLevel, CONTACT_METHODS, LISTED_INTERACTIONS, MAX_DURATION_MINUTES, MAX_FOLLOW_UPS, MAX_LONG_TEXT_CHARS,
     MAX_MEDIUM_TEXT_CHARS, MAX_MULTISELECT_CHOICES, MAX_NARRATIVE_CHARS, MAX_SHORT_TEXT_CHARS,
-    NARRATIVE_PROMPTS, NOTE_PURPOSES, DRAFT_CHANGED_ELSEWHERE, SavedDraft,
+    NARRATIVE_PROMPTS, NOTE_PURPOSES, DRAFT_CHANGED_ELSEWHERE, SavedDraft, normalize_multiline,
 };
 use crate::server_fns::case_plan::{list_note_follow_up_assignees, PlanAssignee};
 use crate::server_fns::err_text;
@@ -1003,6 +1003,10 @@ fn focus_field(id: &str) {
 
 fn focus_after_render(id: &'static str) {
     set_timeout(move || focus_field(id), Duration::ZERO);
+}
+
+fn narrative_chars(draft: RwSignal<CaseNoteDraftInput>) -> usize {
+    draft.with(|d| normalize_multiline(&d.narrative).chars().count())
 }
 
 fn thousands(value: usize) -> String {
@@ -2196,7 +2200,13 @@ fn CaseNoteEditor(
                             maxlength=MAX_NARRATIVE_CHARS
                             class=move || format!("min-h-[330px] w-full scroll-mt-4 rounded-[14px] px-4 py-3.5 text-[15px] leading-relaxed text-slate-200 focus:border-primary-600 focus:outline-none {}", if has_error(errors, "narrative") { INPUT_ERR } else { "border border-sand-500 bg-white" })
                             aria-invalid=move || has_error(errors, "narrative").then_some("true")
-                            aria-describedby=move || described(errors, "narrative", None)
+                            aria-describedby=move || {
+                                described(
+                                    errors,
+                                    "narrative",
+                                    (narrative_chars(draft) >= NARRATIVE_COUNTER_FROM).then_some("n-text-count"),
+                                )
+                            }
                             prop:value=move || draft.with(|d| d.narrative.clone())
                             on:input=move |ev| {
                                 let value = event_target_value(&ev);
@@ -2204,7 +2214,7 @@ fn CaseNoteEditor(
                             }
                         ></textarea>
                         {move || {
-                            let used = draft.with(|d| d.narrative.chars().count());
+                            let used = narrative_chars(draft);
                             (used >= NARRATIVE_COUNTER_FROM).then(|| {
                                 let tone = if used > MAX_NARRATIVE_CHARS { "text-danger-700" } else { MUTED };
                                 view! {
