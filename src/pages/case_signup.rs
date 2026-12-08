@@ -786,17 +786,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
         if !loaded.get_value() {
             loaded.set_value(true);
             if let Some(saved) = load_draft() {
-                let minor = &saved.details;
-                if [
-                    &minor.minor_name,
-                    &minor.guardian_name,
-                    &minor.guardian_relationship,
-                    &minor.guardian_signature,
-                    &minor.guardian_email,
-                ]
-                    .iter()
-                    .any(|value| !value.is_empty())
-                {
+                if saved.details.has_minor_section() {
                     minor_open.set(true);
                 }
                 details.set(saved.details);
@@ -948,6 +938,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
     let password_type = move || if show_passwords.get() { "text" } else { "password" };
     let services_error = error_for(Field::Details(DetailsField::Services));
     let message_error = error_for(Field::Message);
+    let minor_filled = Signal::derive(move || details.with(ClientAgreementDetails::has_minor_section));
 
     let toggle_service = move |service: &'static str, on: bool| {
         details.update(|d| {
@@ -1103,7 +1094,7 @@ pub fn CaseSignupDetailsPage() -> impl IntoView {
                                     field=Field::Details(DetailsField::GuardianSignature)
                                     max_chars=MAX_NAME_CHARS
                                     label="Parent or guardian\u{2019}s electronic signature"
-                                    required=true
+                                    required=minor_filled
                                     signature=true
                                     hint="Type the parent or guardian\u{2019}s full legal name to sign."
                                     value=guardian_signature

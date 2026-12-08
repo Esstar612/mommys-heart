@@ -244,14 +244,7 @@ impl ClientAgreementDetails {
                 "Enter a valid email address, for example name@example.com.",
             );
         }
-        let minor_fields = [
-            &self.minor_name,
-            &self.guardian_name,
-            &self.guardian_relationship,
-            &self.guardian_signature,
-            &self.guardian_email,
-        ];
-        if minor_fields.iter().any(|value| !value.trim().is_empty()) {
+        if self.has_minor_section() {
             if self.minor_name.trim().is_empty() {
                 push(
                     MinorName,
@@ -367,6 +360,18 @@ impl ClientAgreementDetails {
         }
         errors.sort_by_key(|error| error.field);
         errors
+    }
+
+    pub fn has_minor_section(&self) -> bool {
+        [
+            &self.minor_name,
+            &self.guardian_name,
+            &self.guardian_relationship,
+            &self.guardian_signature,
+            &self.guardian_email,
+        ]
+        .iter()
+        .any(|value| !value.trim().is_empty())
     }
 
     pub fn account_names(&self) -> (String, String) {
