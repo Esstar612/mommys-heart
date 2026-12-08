@@ -413,8 +413,6 @@ impl CaseNoteDraftInput {
         (end > start).then_some(end - start)
     }
 
-    /// Draft saves may be incomplete, but supplied dates/times and bounded text are
-    /// still validated server-side.
     pub fn live_errors(&self) -> Vec<CaseNoteValidationError> {
         let input = self.normalized();
         let mut errors = input.validate_draft().err().unwrap_or_default();
