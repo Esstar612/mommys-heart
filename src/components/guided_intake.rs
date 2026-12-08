@@ -557,15 +557,20 @@ fn guided_question(
                                 <button
                                     type="button"
                                     aria-pressed=move || if pressed() { "true" } else { "false" }
-                                    prop:disabled=move || marker_pending() || answered()
+                                    prop:disabled=answered
+                                    aria-disabled=move || marker_pending().then_some("true")
                                     class=move || {
                                         if pressed() {
-                                            "inline-flex min-h-[30px] items-center rounded-full border border-peach-300 bg-peach-100 px-3 text-[13px] font-semibold text-peach-900"
+                                            "inline-flex min-h-[30px] items-center rounded-full border border-peach-300 bg-peach-100 px-3 text-[13px] font-semibold text-peach-900 aria-disabled:opacity-55"
                                         } else {
-                                            "inline-flex min-h-[30px] items-center rounded-full border border-slate-700 bg-white px-3 text-[13px] font-semibold text-slate-400 hover:bg-sand-100 disabled:opacity-55"
+                                            "inline-flex min-h-[30px] items-center rounded-full border border-slate-700 bg-white px-3 text-[13px] font-semibold text-slate-400 hover:bg-sand-100 disabled:opacity-55 aria-disabled:opacity-55"
                                         }
                                     }
-                                    on:click=move |_| guided.toggle_marker(key.get_value(), marker)
+                                    on:click=move |_| {
+                                        if !marker_pending() {
+                                            guided.toggle_marker(key.get_value(), marker);
+                                        }
+                                    }
                                 >
                                     {marker}
                                 </button>
