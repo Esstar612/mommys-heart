@@ -713,7 +713,7 @@ pub async fn resend_registration_code() -> Result<(), ServerFnError> {
     })?;
     let account = match pending_registrations::account_for(&challenge)
         .await
-        .map_err(ServerFnError::new)?
+        .map_err(signup_failed)?
     {
         Some(account) => account,
         None => {
@@ -728,7 +728,7 @@ pub async fn resend_registration_code() -> Result<(), ServerFnError> {
     // without this it bypasses the `Register` throttle entirely.
     if let Some(seconds) = throttle::seconds_locked(throttle::Action::ResendCode, &account.email)
         .await
-        .map_err(ServerFnError::new)?
+        .map_err(signup_failed)?
     {
         let minutes = throttle::minutes_remaining(seconds);
         return Err(ServerFnError::new(format!(
@@ -741,7 +741,7 @@ pub async fn resend_registration_code() -> Result<(), ServerFnError> {
     let code = generate_code();
     pending_registrations::rotate_code(&challenge, &code)
         .await
-        .map_err(ServerFnError::new)?;
+        .map_err(signup_failed)?;
     auth_email::send_email_verification(&account.email, &account.full_name(), &code)
         .await
         .map_err(|e| {
