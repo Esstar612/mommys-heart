@@ -216,10 +216,11 @@ const INQUIRY: &[Q] = &[
     ]),
     Q::new(
         "Inquiry in the client's own words",
-        "Inquiry in the client's own words",
+        "In the client's own words",
         TextArea,
     )
-    .optional(),
+    .optional()
+    .inline(),
     Q::new(
         "Involves a legal matter",
         "Does it involve a legal matter?",

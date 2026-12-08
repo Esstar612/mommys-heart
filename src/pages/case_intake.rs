@@ -133,6 +133,7 @@ pub fn CaseIntakePage() -> impl IntoView {
                                         <GuidedIntakeStart
                                             case_id=case.id
                                             case_name=case.name
+                                            case_status=case.status.label()
                                             on_started=Callback::new(move |started: CaseIntake| {
                                                 intake.set(Some(started));
                                                 navigate.with_value(|navigate| {

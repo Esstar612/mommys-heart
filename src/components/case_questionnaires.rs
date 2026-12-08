@@ -952,6 +952,7 @@ pub(crate) struct ControlAttrs {
     pub error_id: Option<String>,
     pub invalid: Signal<bool>,
     pub chips: bool,
+    pub placeholder: &'static str,
 }
 
 impl ControlAttrs {
@@ -961,6 +962,7 @@ impl ControlAttrs {
             error_id: None,
             invalid: Signal::stored(false),
             chips: false,
+            placeholder: "Select an answer",
         }
     }
 }
@@ -1032,6 +1034,7 @@ pub(crate) fn answer_control(
         error_id,
         invalid,
         chips,
+        placeholder,
     } = attrs;
     let aria_invalid = move || invalid.get().then_some("true");
     let described_by = StoredValue::new(error_id);
@@ -1106,7 +1109,7 @@ pub(crate) fn answer_control(
                 aria-describedby=aria_described
                 on:change=move |event| set_answer(event_target_value(&event))
             >
-                <option value="">"Select an answer"</option>
+                <option value="">{placeholder}</option>
                 {options
                     .iter()
                     .map(|option| {
