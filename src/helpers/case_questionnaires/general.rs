@@ -941,6 +941,8 @@ const SECTION_10: &[Q] = &[
     ),
 ];
 
+pub const SAFETY_SCREEN_TITLE: &str = "9. Domestic violence and safety screen";
+
 pub const GENERAL_QUESTIONNAIRE: CaseQuestionnaire = CaseQuestionnaire {
     slug: "general-intake",
     title: "General intake",
@@ -986,7 +988,7 @@ pub const GENERAL_QUESTIONNAIRE: CaseQuestionnaire = CaseQuestionnaire {
             SECTION_8,
         ),
         QuestionnaireBlock::new(
-            "9. Domestic violence and safety screen",
+            SAFETY_SCREEN_TITLE,
             "The first two questions are asked of everyone; the rest appear if either indicates a concern.",
             SECTION_9,
         ),

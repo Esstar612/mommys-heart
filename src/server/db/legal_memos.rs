@@ -647,3 +647,36 @@ async fn record(
     )
     .await
 }
+
+pub struct ApprovedMemo {
+    pub version_id: String,
+    pub title: String,
+    pub version: i32,
+    pub content: LegalMemoContent,
+    pub approved_by: String,
+    pub approved_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn approved_for_ai(case_id: &str) -> Result<Vec<ApprovedMemo>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, String, i32, String, String, chrono::DateTime<chrono::Utc>)>(
+        "SELECT v.id, v.title, v.version, v.content::text, v.actor_name, v.created_at
+         FROM legal_memo_versions v JOIN legal_memos m ON m.id = v.memo_id
+         WHERE m.case_id = $1 AND v.event = 'approved'
+         ORDER BY v.seq",
+    )
+    .bind(case_id)
+    .fetch_all(pool())
+    .await?;
+    let mut memos = Vec::with_capacity(rows.len());
+    for (version_id, title, version, content, approved_by, approved_at) in rows {
+        memos.push(ApprovedMemo {
+            version_id,
+            title,
+            version,
+            content: parse_content(&content)?,
+            approved_by,
+            approved_at,
+        });
+    }
+    Ok(memos)
+}

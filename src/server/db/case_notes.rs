@@ -1094,3 +1094,77 @@ fn addendum_category_slugs(values: &[AddendumCategory]) -> Vec<String> {
 fn domain_error(message: &str) -> sqlx::Error {
     sqlx::Error::Protocol(message.to_string())
 }
+
+pub struct AiNoteAddendum {
+    pub author: String,
+    pub reason: String,
+    pub information: String,
+    pub follow_up: String,
+    pub signed_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct AiNoteRecord {
+    pub id: String,
+    pub state: String,
+    pub author: String,
+    pub body: String,
+    pub activity_date: String,
+    pub primary_interaction: String,
+    pub participant_summary: String,
+    pub purpose: String,
+    pub client_reported_info: String,
+    pub verified_observed_info: String,
+    pub information_sources: Vec<String>,
+    pub actions_taken: String,
+    pub outcome_response: String,
+    pub progress_barriers: String,
+    pub urgency: String,
+    pub urgency_details: String,
+    pub next_steps: String,
+    pub narrative: String,
+    pub recorded_at: chrono::DateTime<chrono::Utc>,
+    #[sqlx(skip)]
+    pub addenda: Vec<AiNoteAddendum>,
+}
+
+pub async fn finalized_for_ai(case_id: &str) -> Result<Vec<AiNoteRecord>, sqlx::Error> {
+    let mut notes = sqlx::query_as::<_, AiNoteRecord>(
+        "SELECT id, state, author, body,
+                COALESCE(activity_date::text, '') AS activity_date,
+                primary_interaction, participant_summary, purpose, client_reported_info,
+                verified_observed_info, information_sources, actions_taken, outcome_response,
+                progress_barriers, urgency, urgency_details, next_steps, narrative,
+                CASE
+                    WHEN state = 'finalized' THEN COALESCE(finalized_at_utc, created_at_utc)
+                    WHEN created_at ~ '^\\d{4}-\\d{2}-\\d{2}'
+                        THEN to_timestamp(left(created_at, 10), 'YYYY-MM-DD')
+                    ELSE created_at_utc
+                END AS recorded_at
+         FROM case_notes
+         WHERE case_id = $1 AND state IN ('finalized', 'legacy')
+         ORDER BY recorded_at, seq",
+    )
+    .bind(case_id)
+    .fetch_all(pool())
+    .await?;
+    let addenda = sqlx::query_as::<_, (String, String, String, String, String, chrono::DateTime<chrono::Utc>)>(
+        "SELECT note_id, author, reason, information, follow_up, signed_at_utc
+         FROM case_note_addenda WHERE case_id = $1 ORDER BY seq",
+    )
+    .bind(case_id)
+    .fetch_all(pool())
+    .await?;
+    for (note_id, author, reason, information, follow_up, signed_at) in addenda {
+        if let Some(note) = notes.iter_mut().find(|n| n.id == note_id) {
+            note.addenda.push(AiNoteAddendum {
+                author,
+                reason,
+                information,
+                follow_up,
+                signed_at,
+            });
+        }
+    }
+    Ok(notes)
+}
