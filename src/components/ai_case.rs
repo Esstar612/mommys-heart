@@ -139,6 +139,14 @@ pub fn previous_decision_note(decision: &DecisionView, version: Option<i32>) -> 
     }
 }
 
+pub fn with_role(name: &str, role: &str) -> String {
+    if role.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}, {role}")
+    }
+}
+
 pub fn restricted_notice(message: &str) -> AnyView {
     view! {
         <div role="note" class=format!("{NOTICE} border border-slate-700 bg-sand-50 text-slate-200")>
@@ -491,12 +499,12 @@ pub fn summary_badge(summary: &SummaryView) -> String {
         R::NotReviewed => "AI-generated\u{2014}pending professional review".to_string(),
         R::Reviewed => format!(
             "AI-generated. Reviewed by {}, {}",
-            summary.reviewed_by_name,
+            with_role(&summary.reviewed_by_name, &summary.reviewed_by_role),
             month_day(&summary.reviewed_at)
         ),
         R::ReviewedWithEdits => format!(
             "AI-generated. Reviewed with edits by {}, {}",
-            summary.reviewed_by_name,
+            with_role(&summary.reviewed_by_name, &summary.reviewed_by_role),
             month_day(&summary.reviewed_at)
         ),
     }

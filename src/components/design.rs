@@ -43,6 +43,8 @@ pub enum Icon {
     Calendar,
     Document,
     Checklist,
+    Pause,
+    FolderOff,
 }
 
 pub fn icon(kind: Icon, class: &'static str) -> AnyView {
@@ -63,6 +65,8 @@ pub fn icon(kind: Icon, class: &'static str) -> AnyView {
         Icon::ChevronRight => view! { <path d="M9 6l6 6-6 6"></path> }.into_any(),
         Icon::Calendar => view! { <rect x="4" y="5" width="16" height="15" rx="2"></rect><path d="M4 10h16M9 3v4M15 3v4"></path> }.into_any(),
         Icon::Document => view! { <path d="M6 3h9l4 4v14H6z"></path><path d="M9 12h7M9 16h5"></path> }.into_any(),
+        Icon::Pause => view! { <path d="M9 6v12M15 6v12"></path> }.into_any(),
+        Icon::FolderOff => view! { <path d="M4 7h5l2 2h9v10H4z"></path><path d="M3 4l18 17"></path> }.into_any(),
         Icon::Checklist => view! { <path d="M9 6h11"></path><path d="M9 12h11"></path><path d="M9 18h11"></path><path d="M4 6l1 1 2-2"></path><path d="M4 12l1 1 2-2"></path><path d="M4 18l1 1 2-2"></path> }.into_any(),
     };
     view! {

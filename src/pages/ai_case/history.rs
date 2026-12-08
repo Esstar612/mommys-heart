@@ -6,9 +6,9 @@ use super::{
 };
 use crate::components::ai_case::{
     month_day, pill, plan_history_href, restricted_notice, sources_href, summary_history_href,
-    title_key, when_long, ActionStatus,
+    title_key, when_long, with_role, ActionStatus,
 };
-use crate::components::design::{Tone, BTN, BTN_SM, HINT};
+use crate::components::design::{Icon, Tone, BTN, BTN_SM, HINT};
 use crate::server_fns::ai_case::{
     plan_history, summary_history, ActionView, AiTrigger, PlanView, SourceRecordView,
     SummaryReviewStatus, SummarySection, SummaryView,
@@ -30,11 +30,20 @@ fn trigger_text(trigger: AiTrigger, note: &str, by: &str) -> String {
     }
 }
 
+fn triggered(trigger: AiTrigger, note: &str, by: &str) -> String {
+    match trigger {
+        AiTrigger::Manual => trigger_text(trigger, note, by),
+        AiTrigger::Refresh => format!("Triggered by a refresh by {by}"),
+        AiTrigger::Auto if note.is_empty() => "Triggered by an automatic update".to_string(),
+        AiTrigger::Auto => format!("Triggered by an automatic update ({note})"),
+    }
+}
+
 fn version_used(source: &SourceRecordView) -> String {
     match (source.version_label.is_empty(), source.as_of.is_empty()) {
         (false, _) => source.version_label.clone(),
         (true, false) => format!("As of {}", month_day(&source.as_of)),
-        (true, true) => String::new(),
+        (true, true) => "Not recorded".to_string(),
     }
 }
 
@@ -243,7 +252,7 @@ fn summary_details(case_id: &str, s: &SummaryView, current: &SummaryView) -> Any
                 {kv("Triggered by", trigger_text(s.trigger, &s.trigger_note, &s.started_by_name))}
                 {kv("Prompt version", s.prompt_version.clone())}
                 {kv("Model version", s.model.clone())}
-                {kv("Reviewer", if reviewed { s.reviewed_by_name.clone() } else { "Not reviewed yet".to_string() })}
+                {kv("Reviewer", if reviewed { with_role(&s.reviewed_by_name, &s.reviewed_by_role) } else { "Not reviewed yet".to_string() })}
                 {reviewed.then(|| kv("Reviewed on", when_long(&s.reviewed_at)))}
             </dl>
         }
@@ -276,7 +285,7 @@ fn summary_details(case_id: &str, s: &SummaryView, current: &SummaryView) -> Any
             <p class="mt-4 font-bold">"Decision"</p>
             <p class="mt-1 flex flex-wrap items-center gap-2">
                 {pill(decision, Tone::Green, None)}
-                <span class="text-[13.5px] text-slate-500">{format!("{}, {}", s.reviewed_by_name, month_day(&s.reviewed_at))}</span>
+                <span class="text-[13.5px] text-slate-500">{format!("{}, {}", with_role(&s.reviewed_by_name, &s.reviewed_by_role), month_day(&s.reviewed_at))}</span>
             </p>
             {(!s.review_reason.is_empty()).then(|| view! {
                 <p class="mt-1.5 text-[13.5px]"><strong>"Reason: "</strong>{s.review_reason.clone()}</p>
@@ -336,9 +345,14 @@ pub fn SummaryHistoryPage() -> impl IntoView {
         let current = versions[0].clone();
         let nav = version_nav("Summary versions", versions.clone(), selected, move |i, s: &SummaryView| {
             let meta = if s.review_status == SummaryReviewStatus::NotReviewed {
-                format!("{} source records \u{b7} {}", s.source_count, trigger_text(s.trigger, &s.trigger_note, &s.started_by_name))
+                format!("{} source records \u{b7} {}", s.source_count, triggered(s.trigger, &s.trigger_note, &s.started_by_name))
             } else {
-                format!("{}, {} \u{b7} {}", s.reviewed_by_name, month_day(&s.reviewed_at), trigger_text(s.trigger, &s.trigger_note, &s.started_by_name))
+                format!(
+                    "{}, {} \u{b7} {}",
+                    with_role(&s.reviewed_by_name, &s.reviewed_by_role),
+                    month_day(&s.reviewed_at),
+                    trigger_text(s.trigger, &s.trigger_note, &s.started_by_name)
+                )
             };
             view! {
                 {tile_head(s.version_no, i, selected, &s.finished_at)}
@@ -404,7 +418,7 @@ fn became_task(action: &ActionView) -> Option<String> {
         (ActionStatus::InProgress, _) => " In progress.".to_string(),
         _ => String::new(),
     };
-    Some(format!("Assigned to {who}.{progress}"))
+    Some(format!("assigned to {who}.{progress}"))
 }
 
 fn decision_item(action: &ActionView) -> AnyView {
@@ -418,10 +432,10 @@ fn decision_item(action: &ActionView) -> AnyView {
         }
         .into_any();
     };
-    let tone = match ActionStatus::of(action) {
-        ActionStatus::Declined => Tone::Red,
-        ActionStatus::Deferred => Tone::Sand,
-        _ => Tone::Green,
+    let (tone, mark) = match ActionStatus::of(action) {
+        ActionStatus::Declined => (Tone::Red, Some(Icon::Cross)),
+        ActionStatus::Deferred => (Tone::Sand, Some(Icon::Pause)),
+        _ => (Tone::Green, Some(Icon::Check)),
     };
     let edits = d
         .edits
@@ -441,8 +455,8 @@ fn decision_item(action: &ActionView) -> AnyView {
         <li class="flex flex-col gap-1.5 rounded-[14px] border border-slate-800 px-4 py-3.5">
             <p class="font-bold">{title}</p>
             <p class="flex flex-wrap items-center gap-1.5">
-                {pill(d.decision.label(), tone, None)}
-                <span class="text-[13.5px] text-slate-500">{format!("{}, {}", d.decided_by_name, month_day(&d.decided_at))}</span>
+                {pill(d.decision.label(), tone, mark)}
+                <span class="text-[13.5px] text-slate-500">{format!("{}, {}", with_role(&d.decided_by_name, &d.decided_by_role), month_day(&d.decided_at))}</span>
                 {d.carried_forward.then(|| view! { <span class="text-[13.5px] text-slate-500">"\u{b7} Carried over from an earlier version"</span> })}
             </p>
             {(!d.reason.is_empty()).then(|| view! { <p class="text-[13.5px]"><strong>"Reason: "</strong>{d.reason.clone()}</p> })}
@@ -520,8 +534,9 @@ fn plan_details(case_id: &str, p: &PlanView, current: &PlanView) -> AnyView {
     let version = p.version_no.unwrap_or_default();
     let mut reviewers: Vec<String> = Vec::new();
     for d in p.actions.iter().filter_map(|a| a.decision.as_ref()) {
-        if !reviewers.contains(&d.decided_by_name) {
-            reviewers.push(d.decided_by_name.clone());
+        let who = with_role(&d.decided_by_name, &d.decided_by_role);
+        if !reviewers.contains(&who) {
+            reviewers.push(who);
         }
     }
     let last = p.actions.iter().filter_map(|a| a.decision.as_ref().map(|d| d.decided_at.clone())).max();
@@ -599,15 +614,25 @@ pub fn PlanHistoryPage() -> impl IntoView {
             } else {
                 pill(plan_tally(p), if p.actions.iter().all(|a| a.decision.is_some()) { Tone::Green } else { Tone::Yellow }, None)
             };
-            let meta = if p.restricted {
-                format!("{} source records \u{b7} {}", p.source_count, trigger_text(p.trigger, &p.trigger_note, &p.started_by_name))
-            } else {
-                format!(
-                    "{} \u{b7} {} source records \u{b7} {}",
-                    crate::components::ai_case::plural(p.actions.len() as i64, "action", "actions"),
-                    p.source_count,
+            let last = p
+                .actions
+                .iter()
+                .filter_map(|a| a.decision.as_ref())
+                .filter(|d| !d.carried_forward)
+                .max_by(|a, b| a.decided_at.cmp(&b.decided_at));
+            let meta = match last {
+                Some(d) if !p.restricted => format!(
+                    "{}, {} \u{b7} {}",
+                    with_role(&d.decided_by_name, &d.decided_by_role),
+                    month_day(&d.decided_at),
                     trigger_text(p.trigger, &p.trigger_note, &p.started_by_name)
-                )
+                ),
+                _ if i > 0 && !p.restricted => format!(
+                    "{}, none decided \u{b7} {}",
+                    crate::components::ai_case::plural(p.actions.len() as i64, "action", "actions"),
+                    triggered(p.trigger, &p.trigger_note, &p.started_by_name)
+                ),
+                _ => format!("{} source records \u{b7} {}", p.source_count, triggered(p.trigger, &p.trigger_note, &p.started_by_name)),
             };
             view! {
                 {tile_head(p.version_no, i, selected, &p.finished_at)}
