@@ -983,7 +983,6 @@ fn review_view(ctx: ReviewContext) -> AnyView {
     let show_all_open = RwSignal::new(false);
     let open_list = move || {
         let items = open_items.get();
-        let total = items.len();
         let items = if show_all_open.get() {
             items
         } else {
@@ -1011,19 +1010,10 @@ fn review_view(ctx: ReviewContext) -> AnyView {
                     })
                     .collect_view()}
             </ul>
-            {(total > OPEN_ROWS_SHOWN).then(|| view! {
-                <button
-                    type="button"
-                    class=format!("{BTN_SM} mt-2")
-                    aria-expanded=move || if show_all_open.get() { "true" } else { "false" }
-                    on:click=move |_| show_all_open.update(|value| *value = !*value)
-                >
-                    {move || if show_all_open.get() { "Show fewer".to_string() } else { format!("Show all {total}") }}
-                </button>
-            })}
         }
         .into_any()
     };
+    let open_total = move || open_items.with(Vec::len);
 
     let fix_case_id = case_id.clone();
     let fix_list = move || {
@@ -1116,6 +1106,26 @@ fn review_view(ctx: ReviewContext) -> AnyView {
                 <span class=format!("{MUTED} text-[13.5px]")>"None of these stop you from sending"</span>
             </div>
             {open_list}
+            <button
+                type="button"
+                class=move || {
+                    if open_total() > OPEN_ROWS_SHOWN {
+                        format!("{BTN_SM} mt-2")
+                    } else {
+                        "hidden".to_string()
+                    }
+                }
+                aria-expanded=move || if show_all_open.get() { "true" } else { "false" }
+                on:click=move |_| show_all_open.update(|value| *value = !*value)
+            >
+                {move || {
+                    if show_all_open.get() {
+                        "Show fewer".to_string()
+                    } else {
+                        format!("Show all {}", open_total())
+                    }
+                }}
+            </button>
         </section>
         <section class="flex items-start gap-3.5 rounded-card border border-info-200 bg-info-25 px-5 py-[18px]">
             {icon(Icon::ArrowRight, "mt-1 h-5 w-5 flex-none text-info-700")}
