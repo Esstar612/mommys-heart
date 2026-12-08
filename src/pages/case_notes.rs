@@ -1478,7 +1478,7 @@ fn CaseNoteEditor(
     let assignees = RwSignal::new(Vec::<PlanAssignee>::new());
     let row_keys = RwSignal::new((0..row_count as u32).collect::<Vec<u32>>());
     let next_key = StoredValue::new(row_count as u32);
-    let back_href = StoredValue::new(format!("/cases?case={}", case_sv.get_value()));
+    let back_href = StoredValue::new(CaseTab::CaseNotes.href(&case_sv.get_value()));
     let navigate = use_navigate();
 
     let assignees_loaded = RwSignal::new(false);
@@ -2021,7 +2021,7 @@ fn CaseNoteEditor(
         <div class="flex flex-col gap-4">
             <div class="flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
                 <div class="min-w-0">
-                    <A href=back_href.get_value() attr:class="inline-flex min-h-8 items-center gap-1.5 text-[13.5px] font-semibold text-slate-400 no-underline hover:text-slate-200">
+                    <A href=format!("/cases?case={}", case_sv.get_value()) attr:class="inline-flex min-h-8 items-center gap-1.5 text-[13.5px] font-semibold text-slate-400 no-underline hover:text-slate-200">
                         {icon(Icon::ArrowLeft, "h-4 w-4 flex-none")}
                         {back_label}
                     </A>
