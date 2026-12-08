@@ -415,6 +415,10 @@ impl CaseNoteDraftInput {
 
     /// Draft saves may be incomplete, but supplied dates/times and bounded text are
     /// still validated server-side.
+    pub fn live_errors(&self) -> Vec<CaseNoteValidationError> {
+        self.normalized().validate_draft().err().unwrap_or_default()
+    }
+
     pub fn validate_draft(&self) -> Result<(), Vec<CaseNoteValidationError>> {
         let mut errors = Vec::new();
         validate_optional_date("activity_date", &self.activity_date, &mut errors);
