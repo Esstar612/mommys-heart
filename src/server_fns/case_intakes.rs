@@ -113,39 +113,50 @@ pub async fn send_intake_to_triage(
     case_id: String,
     answers: BTreeMap<String, String>,
 ) -> Result<(), ServerFnError> {
-    use crate::helpers::case_questionnaires::GENERAL_QUESTIONNAIRE;
+    use crate::helpers::case_questionnaires::{open_markers, GENERAL_QUESTIONNAIRE};
     use crate::helpers::visibility::Visibility;
-    use crate::server::db::case_intakes;
+    use crate::server::db::{case_intakes, pool};
     use crate::server::notifications;
-    use crate::server_fns::case_properties::submit_questionnaire;
+    use crate::server_fns::case_properties::{record_submission, submit_questionnaire_in};
     use crate::server_fns::settings::NotificationKind;
 
     let user = require_intake_access(&case_id).await?;
-    let intake = case_intakes::get(&case_id)
+    let actor = user.full_name();
+    let mut tx = pool().begin().await.map_err(ServerFnError::new)?;
+    sqlx::query("SELECT id FROM cases WHERE id = $1 FOR UPDATE")
+        .bind(&case_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(ServerFnError::new)?;
+    let Some(markers) = case_intakes::claim_send(&mut tx, &case_id, &user.id, &actor)
         .await
         .map_err(ServerFnError::new)?
-        .ok_or_else(|| ServerFnError::new("Start the intake before sending it."))?;
-    if intake.sent_to_triage_at.is_some() {
-        return Err(ServerFnError::new("This intake was already sent to triage."));
-    }
-    submit_questionnaire(
-        &user.full_name(),
-        &case_id,
-        &GENERAL_QUESTIONNAIRE,
-        &answers,
-        &intake.markers,
-    )
-    .await?;
-    if !case_intakes::mark_sent(&case_id, &user.id, &user.full_name())
+    else {
+        drop(tx);
+        let started = case_intakes::get(&case_id)
+            .await
+            .map_err(ServerFnError::new)?
+            .is_some();
+        return Err(ServerFnError::new(if started {
+            "This intake was already sent to triage."
+        } else {
+            "Start the intake before sending it."
+        }));
+    };
+    let outcome =
+        submit_questionnaire_in(&mut tx, &case_id, &GENERAL_QUESTIONNAIRE, &answers, &markers)
+            .await?;
+    let kept = open_markers(&GENERAL_QUESTIONNAIRE, &answers, &markers);
+    case_intakes::replace_markers(&mut tx, &case_id, &kept)
         .await
-        .map_err(ServerFnError::new)?
-    {
-        return Err(ServerFnError::new("This intake was already sent to triage."));
-    }
+        .map_err(ServerFnError::new)?;
+    tx.commit().await.map_err(ServerFnError::new)?;
+    record_submission(&case_id, &GENERAL_QUESTIONNAIRE, &actor, outcome).await?;
+
     notifications::notify_case(
         case_id.clone(),
         user.id.clone(),
-        user.full_name(),
+        actor,
         NotificationKind::CaseData,
         "sent the general intake summary to triage".to_string(),
         notifications::audience_for(Visibility::VolunteerOnly),

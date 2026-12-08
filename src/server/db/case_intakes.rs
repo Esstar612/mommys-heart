@@ -29,8 +29,12 @@ fn from_raw(row: RawRow) -> IntakeRow {
         started_at,
         sent_to_triage_at,
         sent_to_triage_by_name,
-        markers: serde_json::from_value(markers).unwrap_or_default(),
+        markers: parse_markers(markers),
     }
+}
+
+fn parse_markers(value: serde_json::Value) -> BTreeMap<String, String> {
+    serde_json::from_value(value).unwrap_or_default()
 }
 
 const COLUMNS: &str = "mode, started_by_name, started_at, sent_to_triage_at, sent_to_triage_by_name, markers";
@@ -102,16 +106,35 @@ pub async fn set_marker(
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn mark_sent(case_id: &str, user_id: &str, user_name: &str) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(
+pub async fn claim_send(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
+    user_id: &str,
+    user_name: &str,
+) -> Result<Option<BTreeMap<String, String>>, sqlx::Error> {
+    let markers: Option<serde_json::Value> = sqlx::query_scalar(
         "UPDATE case_intakes
          SET sent_to_triage_at = now(), sent_to_triage_by_id = $2, sent_to_triage_by_name = $3
-         WHERE case_id = $1 AND sent_to_triage_at IS NULL",
+         WHERE case_id = $1 AND sent_to_triage_at IS NULL
+         RETURNING markers",
     )
     .bind(case_id)
     .bind(user_id)
     .bind(user_name)
-    .execute(pool())
+    .fetch_optional(&mut **tx)
     .await?;
-    Ok(result.rows_affected() == 1)
+    Ok(markers.map(parse_markers))
+}
+
+pub async fn replace_markers(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
+    markers: &BTreeMap<String, String>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE case_intakes SET markers = $2 WHERE case_id = $1")
+        .bind(case_id)
+        .bind(serde_json::to_value(markers).unwrap_or_else(|_| serde_json::json!({})))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
