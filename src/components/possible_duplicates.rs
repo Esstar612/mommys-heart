@@ -1,4 +1,4 @@
-//! "Possible duplicates" on Manage Cases: cases with the same name, and
+//! "Possible duplicates" on All cases: cases with the same name, and
 //! contacts that share a name, email, or phone number.
 //!
 //! The check runs only when someone asks for it. It lists the facts that help
@@ -111,7 +111,7 @@ pub fn PossibleDuplicates() -> impl IntoView {
     };
 
     view! {
-        <section class="space-y-4 border-t border-slate-800 pt-8" id="possible-duplicates">
+        <section class="space-y-4" id="possible-duplicates">
             <div class="flex flex-wrap items-start justify-between gap-3">
                 <div>
                     <h2 class="text-base font-semibold text-slate-100">"Possible duplicates"</h2>

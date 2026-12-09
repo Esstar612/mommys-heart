@@ -221,6 +221,50 @@ pub struct CaseSummary {
     pub inactive: bool,
     #[serde(default)]
     pub capabilities: Vec<CaseCapability>,
+    #[serde(default)]
+    pub last_activity: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PendingCaseRequest {
+    pub case: CaseSummary,
+    pub from_signup: bool,
+    pub requested_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PossibleMatch {
+    pub contact_id: String,
+    pub name: String,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaseRequestInfo {
+    pub case: CaseSummary,
+    pub from_signup: bool,
+    pub requested_at: Option<String>,
+    pub client_first_name: String,
+    pub phone: String,
+    pub email: String,
+    pub services: Vec<String>,
+    pub summary: String,
+    #[serde(skip)]
+    pub client_contact_id: Option<String>,
+    pub possible_match: Option<PossibleMatch>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Caseworker {
+    pub id: String,
+    pub name: String,
+    pub open_cases: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InactiveCases {
+    pub count: i64,
+    pub oldest: Option<(String, String)>,
 }
 
 impl CaseSummary {
@@ -376,7 +420,7 @@ pub async fn create_case(name: String, status: CaseStatus) -> Result<String, Ser
 
 /// The cases waiting for an admin decision. Header fields only, never contents.
 #[server(prefix = "/api")]
-pub async fn list_pending_case_requests() -> Result<Vec<CaseSummary>, ServerFnError> {
+pub async fn list_pending_case_requests() -> Result<Vec<PendingCaseRequest>, ServerFnError> {
     use crate::server::db::cases;
     use crate::server::permissions::{require_operations_admin, require_user};
 
@@ -385,6 +429,69 @@ pub async fn list_pending_case_requests() -> Result<Vec<CaseSummary>, ServerFnEr
     cases::pending_review_cases()
         .await
         .map_err(ServerFnError::new)
+}
+
+#[server(prefix = "/api")]
+pub async fn case_request_details(
+    case_id: String,
+) -> Result<Option<CaseRequestInfo>, ServerFnError> {
+    use crate::server::db::{cases, duplicates};
+    use crate::server::permissions::{require_operations_admin, require_user};
+    use crate::server_fns::duplicates::{normalized_ids, DuplicateKind};
+
+    let user = require_user().await?;
+    require_operations_admin(&user)?;
+    let Some(mut details) = cases::request_details(case_id.trim(), &user)
+        .await
+        .map_err(ServerFnError::new)?
+    else {
+        return Ok(None);
+    };
+    if let Some(contact_id) = details.client_contact_id.clone() {
+        let dismissed = duplicates::dismissed_sets(DuplicateKind::Contact.slug())
+            .await
+            .map_err(ServerFnError::new)?;
+        let groups = duplicates::contact_groups()
+            .await
+            .map_err(ServerFnError::new)?;
+        details.possible_match = groups
+            .into_iter()
+            .filter(|group| group.contacts.iter().any(|contact| contact.id == contact_id))
+            .filter(|group| !dismissed.contains(&normalized_ids(&group.ids())))
+            .find_map(|group| {
+                let reasons = group.reasons.iter().map(|r| r.label().to_string()).collect();
+                group
+                    .contacts
+                    .into_iter()
+                    .find(|contact| contact.id != contact_id)
+                    .map(|contact| PossibleMatch {
+                        contact_id: contact.id,
+                        name: contact.name,
+                        reasons,
+                    })
+            });
+    }
+    Ok(Some(details))
+}
+
+#[server(prefix = "/api")]
+pub async fn list_caseworkers() -> Result<Vec<Caseworker>, ServerFnError> {
+    use crate::server::db::cases;
+    use crate::server::permissions::{require_operations_admin, require_user};
+
+    let user = require_user().await?;
+    require_operations_admin(&user)?;
+    cases::caseworkers().await.map_err(ServerFnError::new)
+}
+
+#[server(prefix = "/api")]
+pub async fn admin_inactive_cases() -> Result<InactiveCases, ServerFnError> {
+    use crate::server::db::cases;
+    use crate::server::permissions::{require_operations_admin, require_user};
+
+    let user = require_user().await?;
+    require_operations_admin(&user)?;
+    cases::inactive_summary().await.map_err(ServerFnError::new)
 }
 
 /// How many cases are waiting for an admin decision; drives the count badge.
