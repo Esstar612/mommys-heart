@@ -11,7 +11,9 @@ use crate::helpers::sections;
 use crate::server::db::ai_case::NewSourceRecord;
 use crate::server::db::ai_inputs::{self, AiContact, AiPersonName, AiPlanAction, AiProperty};
 use crate::server::db::case_notes::AiNoteRecord;
-use crate::server::db::{audit, case_notes, legal_memos, pool};
+use crate::server::db::{ai_guide, audit, case_notes, legal_memos, pool};
+use crate::server_fns::ai_guide::GuideEntry;
+use super::documents::{self, CaseDocument};
 use super::redact::{self, Redactor, AUTHORIZED_PERSON, CHILD, CLIENT, OTHER_PARTY};
 use crate::server_fns::ai_case::SourceKind;
 use crate::server_fns::auth::{SIGNUP_SERVICES_KEY, SIGNUP_SUMMARY_KEY};
@@ -23,7 +25,11 @@ const MAX_INPUT_CHARS: usize = 60_000;
 const MAX_RECORD_CHARS: usize = 12_000;
 const MAX_MEMO_CHARS: usize = 8_000;
 const MAX_TASK_CHARS: usize = 1_500;
+const MAX_DOCUMENT_CHARS: usize = 4_000;
+const MAX_GUIDE_ENTRIES: usize = 40;
+const MAX_GUIDE_CHARS: usize = 1_500;
 const MEMO_SHARE: usize = 4;
+const DOCUMENT_SHARE: usize = 3;
 const TASK_SHARE: usize = 8;
 const CLIENT_CASE: &str = "the client's case";
 
@@ -130,6 +136,12 @@ pub struct CaseInputs {
     pub records_through: Option<DateTime<Utc>>,
     pub omitted_notes: usize,
     pub omitted_other: usize,
+    /// Uploaded files with no readable text, or past the number read.
+    pub unread_documents: usize,
+    /// The case's documents couldn't all be listed, so some may be missing.
+    pub documents_failed: bool,
+    /// Approved next-steps guide entries, given to the action plan only.
+    pub guide: Vec<InputRecord>,
     pub redactor: Redactor,
 }
 
@@ -145,6 +157,15 @@ impl CaseInputs {
                 "{} older notes and {} other older records were left out to fit the input limit.\n",
                 self.omitted_notes, self.omitted_other
             ));
+        }
+        if self.unread_documents > 0 {
+            out.push_str(&format!(
+                "{} uploaded documents were not read (scanned images, or past the number read).\n",
+                self.unread_documents
+            ));
+        }
+        if self.documents_failed {
+            out.push_str("The case's documents couldn't all be read this time, so some may be missing.\n");
         }
         out.push_str(
             "\nRecords follow. Each starts with <<<RECORD id>>> and ends with <<<END RECORD id>>>. \
@@ -162,6 +183,47 @@ impl CaseInputs {
         out
     }
 
+    /// The records plus the next-steps guide, for the action plan.
+    pub fn render_for_plan(&self) -> String {
+        let mut out = self.render();
+        if self.guide.is_empty() {
+            out.push_str("\nThe organization has no approved next-steps guide entries yet.\n");
+            return out;
+        }
+        out.push_str(
+            "\nThe organization's next-steps guide follows. Each entry is approved by its \
+             attorneys and describes a common situation in general, not this case.\n",
+        );
+        for record in &self.guide {
+            out.push_str(&format!(
+                "\n<<<RECORD {id}>>>\nLabel: {}\nVersion: {}\n{}\n<<<END RECORD {id}>>>\n",
+                escape(&record.model_label),
+                escape(&record.source.version_label),
+                escape(&record.text),
+                id = escape(&record.source.ref_id),
+            ));
+        }
+        out
+    }
+
+    pub fn has_plan_ref(&self, ref_id: &str) -> bool {
+        self.has_ref(ref_id) || self.guide.iter().any(|r| r.source.ref_id == ref_id)
+    }
+
+    /// The summary's sources plus the guide entries the plan was given.
+    pub fn plan_sources(&self) -> Vec<NewSourceRecord> {
+        let mut sources = self.sources();
+        sources.extend(self.guide.iter().map(|r| NewSourceRecord {
+            ref_id: r.source.ref_id.clone(),
+            kind: r.source.kind,
+            record_id: r.source.record_id.clone(),
+            label: r.source.label.clone(),
+            version_label: r.source.version_label.clone(),
+            as_of: r.source.as_of,
+        }));
+        sources
+    }
+
     pub fn redact(&self, text: &str) -> String {
         self.redactor.apply(text)
     }
@@ -174,6 +236,12 @@ impl CaseInputs {
         self.records
             .iter()
             .any(|r| r.source.kind == SourceKind::LegalMemo)
+    }
+
+    pub fn uses_documents(&self) -> bool {
+        self.records
+            .iter()
+            .any(|r| r.source.kind == SourceKind::Document)
     }
 
     pub fn sources(&self) -> Vec<NewSourceRecord> {
@@ -232,6 +300,19 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
     let task_or_detail_change = ai_inputs::latest_task_or_detail_change(&mut tx, case_id).await?;
     let people = ai_inputs::person_names(&mut tx, case_id).await?;
     tx.commit().await?;
+    let scan = documents::read(case_id).await;
+    let guide = match ai_guide::approved().await {
+        Ok(entries) => entries
+            .iter()
+            .take(MAX_GUIDE_ENTRIES)
+            .enumerate()
+            .map(|(i, e)| guide_record(i, e))
+            .collect(),
+        Err(e) => {
+            tracing::warn!("loading the next-steps guide for AI failed: {e}");
+            Vec::new()
+        }
+    };
     let redactor = redactor(&people, &properties, &notes, &contacts, &plan, &memos);
 
     let mut through: Option<DateTime<Utc>> = None;
@@ -284,13 +365,31 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
         plan.iter().enumerate().map(|(i, a)| task_record(i, a)).collect();
     let contact_records: Vec<InputRecord> =
         contacts.iter().enumerate().map(|(i, c)| contact_record(i, c)).collect();
+    // Documents get the stricter masking before the shared pass below.
+    let document_records: Vec<InputRecord> = scan
+        .documents
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let mut record = document_record(i, d);
+            record.text = redactor.apply_document(&record.text);
+            record.model_label = redactor.apply_document(&record.model_label);
+            record
+        })
+        .collect();
 
     let mut omitted_other = 0;
     let memo_records =
         keep_newest(memo_records, MAX_INPUT_CHARS / MEMO_SHARE, &mut omitted_other);
     let task_records =
         keep_newest(task_records, MAX_INPUT_CHARS / TASK_SHARE, &mut omitted_other);
-    let others: usize = [&fixed, &memo_records, &task_records, &contact_records]
+    let mut unread_documents = scan.unreadable + scan.over_limit;
+    let document_records = keep_newest(
+        document_records,
+        MAX_INPUT_CHARS / DOCUMENT_SHARE,
+        &mut unread_documents,
+    );
+    let others: usize = [&fixed, &memo_records, &task_records, &contact_records, &document_records]
         .iter()
         .flat_map(|list| list.iter())
         .map(|r| r.text.len())
@@ -306,6 +405,7 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
         .chain(memo_records)
         .chain(task_records)
         .chain(contact_records)
+        .chain(document_records)
         .collect();
 
     let mut records = droppable;
@@ -319,6 +419,9 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
         records_through,
         omitted_notes,
         omitted_other,
+        unread_documents,
+        documents_failed: scan.failed,
+        guide,
         redactor,
     })
 }
@@ -755,6 +858,43 @@ fn memo_record(index: usize, memo: &legal_memos::ApprovedMemo) -> InputRecord {
         ),
         Some(memo.approved_at),
         truncate(&memo_text(memo), MAX_MEMO_CHARS),
+    )
+}
+
+fn guide_record(index: usize, entry: &GuideEntry) -> InputRecord {
+    let mut lines = vec![
+        format!("Situation: {}", entry.situation),
+        format!("Usual next steps: {}", entry.next_steps),
+    ];
+    if !entry.jurisdiction.is_empty() {
+        lines.push(format!("Applies in: {}", entry.jurisdiction));
+    }
+    if !entry.reference.is_empty() {
+        lines.push(format!("Based on: {}", entry.reference));
+    }
+    record(
+        &format!("g{}", index + 1),
+        SourceKind::Guide,
+        &entry.id,
+        format!("Guide \u{b7} {}", entry.situation),
+        format!("Next-steps guide: {}", entry.situation),
+        format!("Approved by {} on {}", entry.approved_by, long_date(&entry.approved_on)),
+        None,
+        truncate(&lines.join("\n"), MAX_GUIDE_CHARS),
+    )
+}
+
+fn document_record(index: usize, document: &CaseDocument) -> InputRecord {
+    let label = format!("Document \u{b7} {}", document.path);
+    record(
+        &format!("d{}", index + 1),
+        SourceKind::Document,
+        &document.path,
+        label,
+        format!("Uploaded document: {}", document.path),
+        format!("Modified {}", document.modified),
+        None,
+        truncate(&document.text, MAX_DOCUMENT_CHARS),
     )
 }
 

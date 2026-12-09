@@ -46,6 +46,7 @@ fn fact_tone(kind: FactKind) -> Tone {
         FactKind::ClientReport => Tone::Yellow,
         FactKind::ThirdParty => Tone::Blue,
         FactKind::CaseRecord => Tone::Green,
+        FactKind::Guide => Tone::Sand,
     }
 }
 

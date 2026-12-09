@@ -451,11 +451,17 @@ fn plan_card(
         let navigate = use_navigate();
         let history = plan_history_href(&case_id);
         let text = plan_text(&p);
+        let guide_navigate = navigate.clone();
         let mut items = vec![
             MenuItem {
                 label: "View plan history".to_string(),
                 disabled: false,
                 run: Callback::new(move |_| navigate(&history, Default::default())),
+            },
+            MenuItem {
+                label: "Next-steps guide".to_string(),
+                disabled: false,
+                run: Callback::new(move |_| guide_navigate("/ai-guide", Default::default())),
             },
             MenuItem {
                 label: super::refresh_label(&ov),

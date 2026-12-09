@@ -1,3 +1,4 @@
+pub mod documents;
 pub mod generate;
 pub mod inputs;
 pub mod prompts;

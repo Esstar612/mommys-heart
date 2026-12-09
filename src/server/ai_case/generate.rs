@@ -172,6 +172,7 @@ async fn run(cfg: AzureConfig, job: Job, ids: GenerationIds) {
         }
     };
     let sources = inputs.sources();
+    let plan_sources = inputs.plan_sources();
 
     let (content, model) = match summarize(&cfg, &inputs).await {
         Ok(done) => done,
@@ -186,7 +187,8 @@ async fn run(cfg: AzureConfig, job: Job, ids: GenerationIds) {
         &content,
         Completion {
             model: &model,
-            uses_legal_memos: inputs.uses_legal_memos(),
+            // Documents need the same access as legal memos, so either restricts it.
+            uses_legal_memos: inputs.uses_legal_memos() || inputs.uses_documents(),
             records_through: inputs.records_through,
             sources: &sources,
         },
@@ -226,9 +228,9 @@ async fn run(cfg: AzureConfig, job: Job, ids: GenerationIds) {
         &actions,
         Completion {
             model: &model,
-            uses_legal_memos: inputs.uses_legal_memos() || prior_uses_memos,
+            uses_legal_memos: inputs.uses_legal_memos() || inputs.uses_documents() || prior_uses_memos,
             records_through: inputs.records_through,
-            sources: &sources,
+            sources: &plan_sources,
         },
     )
     .await;
@@ -388,7 +390,7 @@ async fn summarize(
 
 fn clean_statement(item: StatementReply, dated: bool, inputs: &CaseInputs) -> Option<AiStatement> {
     let text = clean(item.text, MAX_STATEMENT_CHARS);
-    let sources = clean_refs(item.sources, inputs);
+    let sources = clean_refs(item.sources, |r| inputs.has_ref(r));
     if text.is_empty() || sources.is_empty() {
         return None;
     }
@@ -422,14 +424,14 @@ fn clean_ref(value: &str) -> String {
         .to_string()
 }
 
-fn clean_refs(values: Option<Vec<Value>>, inputs: &CaseInputs) -> Vec<String> {
+fn clean_refs(values: Option<Vec<Value>>, known: impl Fn(&str) -> bool) -> Vec<String> {
     let mut seen = HashSet::new();
     values
         .unwrap_or_default()
         .iter()
         .filter_map(Value::as_str)
         .map(clean_ref)
-        .filter(|r| inputs.has_ref(r) && seen.insert(r.clone()))
+        .filter(|r| known(r.as_str()) && seen.insert(r.clone()))
         .collect()
 }
 
@@ -562,7 +564,7 @@ async fn propose(
 ) -> Result<(Vec<NewAiAction>, String), String> {
     let user = format!(
         "{}\n\n<<<AI SUMMARY>>>\n{}\n<<<END AI SUMMARY>>>\n\n<<<PRIOR DECISIONS>>>\n{}\n<<<END PRIOR DECISIONS>>>\n",
-        inputs.render(),
+        inputs.render_for_plan(),
         escape(&inputs.redact(&summary_text(summary))),
         escape(&inputs.redact(&prior_text(prior)))
     );
@@ -603,13 +605,13 @@ fn clean_action(reply: ActionReply, inputs: &CaseInputs) -> Option<NewAiAction> 
         .map(|s| clean_ref(&s))
         .filter(|s| inputs.has_ref(s))
         .unwrap_or_default();
-    let why = reply
+    let mut why: Vec<WhyFact> = reply
         .why
         .unwrap_or_default()
         .into_iter()
         .filter_map(|w| {
             let fact = clean(w.fact, MAX_STATEMENT_CHARS);
-            let sources = clean_refs(w.sources, inputs);
+            let sources = clean_refs(w.sources, |r| inputs.has_plan_ref(r));
             if fact.is_empty() || sources.is_empty() {
                 return None;
             }
@@ -627,6 +629,18 @@ fn clean_action(reply: ActionReply, inputs: &CaseInputs) -> Option<NewAiAction> 
         })
         .take(MAX_LIST_ITEMS)
         .collect();
+    // A fact citing only guide entries is a guide fact, and a step that rests on the
+    // guide alone, with no case record showing it applies, is dropped.
+    for fact in &mut why {
+        if fact.sources.iter().all(|s| s.starts_with('g')) {
+            fact.kind = FactKind::Guide;
+        }
+    }
+    let uses_guide = why.iter().any(|f| f.kind == FactKind::Guide);
+    let cites_case = why.iter().any(|f| f.sources.iter().any(|s| !s.starts_with('g')));
+    if uses_guide && !cites_case {
+        return None;
+    }
     let team_assignments = reply
         .team_assignments
         .unwrap_or_default()
