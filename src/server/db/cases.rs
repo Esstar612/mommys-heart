@@ -5,6 +5,7 @@ use crate::server::db::{
     ids, now_stamp, pool, terms_acceptances, users,
 };
 use crate::server_fns::capabilities::CaseCapability;
+use crate::server_fns::case_notes::CaseNoteAuditAction;
 use crate::server_fns::case_properties::CaseProperty;
 use crate::server_fns::cases::{Case, CaseStatus, CaseSummary, CaseTeamMember, CaseWithdrawal};
 use crate::server_fns::channels::ChannelKind;
@@ -67,6 +68,8 @@ fn inactivity_threshold() -> String {
         .to_string()
 }
 
+const CLIENT_VISIBLE_CASE_EVENTS: &str = "('case', 'status', 'name', 'owner')";
+
 /// The `SELECT` list that projects a `cases` row (aliased `c`) into a
 /// [`SummaryRow`]: header fields, the owner's first/last name, and the case's
 /// message count. Callers append their own `WHERE`/`ORDER`/`LIMIT`.
@@ -86,13 +89,23 @@ fn summary_select(message_count_scope: &str) -> String {
           JOIN case_channels ch ON ch.id = m.channel_id
           WHERE m.case_id = c.id
             AND (({message_count_scope}) OR ch.kind <> '{restricted}')) AS message_count,
-        (SELECT MAX(m.sent_at) FROM messages m
-          JOIN case_channels ch ON ch.id = m.channel_id
-          WHERE m.case_id = c.id
-            AND (({message_count_scope}) OR ch.kind <> '{restricted}')) AS last_activity
+        GREATEST(
+          (SELECT MAX(m.sent_at) FROM messages m
+            JOIN case_channels ch ON ch.id = m.channel_id
+            WHERE m.case_id = c.id
+              AND (({message_count_scope}) OR ch.kind <> '{restricted}')),
+          (SELECT MAX(a.at) FROM audit_log a
+            WHERE a.entity_type = 'case' AND a.entity_id = c.id
+              AND (({message_count_scope}) OR a.field IN {CLIENT_VISIBLE_CASE_EVENTS})),
+          (SELECT MAX(n.at) FROM case_note_audit_log n
+            WHERE n.case_id = c.id AND ({message_count_scope})
+              AND n.action IN ('{finalize}', '{addendum}'))
+        ) AS last_activity
  FROM cases c
  LEFT JOIN users u ON u.id = c.owner_id",
-        restricted = ChannelKind::VolunteerOnly.slug()
+        restricted = ChannelKind::VolunteerOnly.slug(),
+        finalize = CaseNoteAuditAction::FinalizeNote.slug(),
+        addendum = CaseNoteAuditAction::AddAddendum.slug(),
     )
 }
 
@@ -253,7 +266,7 @@ pub async fn get_summaries_for_user(
     let page_sql = format!(
         "{}
          WHERE {SEARCH} AND {}{withdrawn}
-         ORDER BY c.id LIMIT $2 OFFSET $3",
+         ORDER BY last_activity DESC NULLS LAST, c.id LIMIT $2 OFFSET $3",
         summary_select(&format!(
             "(SELECT v.role FROM users v WHERE v.id = $4) IN {}",
             AccountRole::STAFF_ROLES_SQL

@@ -57,6 +57,32 @@ pub(crate) fn case_documents_sharepoint_link(found: &CaseDocumentListing) -> Any
 /// How many cases the list loads per "page" (each "Load more" click grows the
 /// visible window by this much).
 const PAGE_SIZE: i64 = 10;
+const MAX_REQUEST: i64 = 100;
+
+async fn fetch_cases(
+    offset: i64,
+    count: i64,
+    search: String,
+) -> Result<(Vec<CaseSummary>, i64), ServerFnError> {
+    let mut items = Vec::new();
+    let mut total = 0;
+    while (items.len() as i64) < count {
+        let limit = (count - items.len() as i64).min(MAX_REQUEST);
+        let page = cases::load_case_summaries_for_user(
+            offset + items.len() as i64,
+            limit,
+            search.clone(),
+        )
+        .await?;
+        total = page.total;
+        let got = page.items.len() as i64;
+        items.extend(page.items);
+        if got < limit {
+            break;
+        }
+    }
+    Ok((items, total))
+}
 
 /// One editable property row while a case is in edit mode
 #[derive(Clone, Copy)]
@@ -222,37 +248,81 @@ pub fn CaseHomePage() -> impl IntoView {
     // Shown after a withdrawal, since the case itself disappears from the list
     // and would otherwise vanish with no acknowledgement.
     let notice = RwSignal::new(String::new());
+    let request_generation = RwSignal::new(0u64);
 
     Effect::new(move |_| {
-        let count = window.get();
+        let count = window.get_untracked();
         let q = debounced_query.get();
         reload.track();
         if !state.is_authenticated() {
             return;
         }
+        request_generation.update(|generation| *generation += 1);
+        let generation = request_generation.get_untracked();
         loading.set(true);
         let unfiltered = q.is_empty();
         spawn_local(async move {
-            match cases::load_case_summaries_for_user(0, count, q).await {
-                Ok(page) => {
+            let result = fetch_cases(0, count, q).await;
+            if request_generation.try_get_untracked() != Some(generation) {
+                return;
+            }
+            match result {
+                Ok((items, tot)) => {
                     let missing = unfiltered
                         .then(|| linked_case.try_update_value(Option::take).flatten())
                         .flatten()
-                        .filter(|id| !page.items.iter().any(|c| &c.id == id));
+                        .filter(|id| !items.iter().any(|c| &c.id == id));
                     if let Some(id) = missing {
                         let _ = query.try_set(id.clone());
                         let _ = debounced_query.try_set(id);
                         return;
                     }
-                    cases.set(page.items);
-                    total.set(page.total);
-                    load_error.set(None);
+                    let _ = cases.try_set(items);
+                    let _ = total.try_set(tot);
+                    let _ = load_error.try_set(None);
                 }
-                Err(e) => load_error.set(Some(err_text(e))),
+                Err(e) => {
+                    let _ = load_error.try_set(Some(err_text(e)));
+                }
             }
-            loading.set(false);
+            let _ = loading.try_set(false);
         });
     });
+
+    let load_more = move || {
+        let offset = cases.with_untracked(|list| list.len() as i64);
+        let q = debounced_query.get_untracked();
+        let generation = request_generation.get_untracked();
+        loading.set(true);
+        spawn_local(async move {
+            let result = fetch_cases(offset, PAGE_SIZE, q).await;
+            if request_generation.try_get_untracked() != Some(generation) {
+                return;
+            }
+            match result {
+                Ok((items, tot)) => {
+                    let _ = cases.try_update(|list| {
+                        for c in items {
+                            if !list.iter().any(|existing| existing.id == c.id) {
+                                list.push(c);
+                            }
+                        }
+                    });
+                    let _ = window.try_set(
+                        cases
+                            .with_untracked(|list| list.len() as i64)
+                            .max(PAGE_SIZE),
+                    );
+                    let _ = total.try_set(tot);
+                    let _ = load_error.try_set(None);
+                }
+                Err(e) => {
+                    let _ = load_error.try_set(Some(err_text(e)));
+                }
+            }
+            let _ = loading.try_set(false);
+        });
+    };
 
     require_login(state, move || {
         let cases_list = move || {
@@ -342,7 +412,7 @@ pub fn CaseHomePage() -> impl IntoView {
                 <p class="text-xs text-slate-500">"Showing " {shown} " of " {tot}</p>
                 <Show when=move || more>
                     <button
-                        on:click=move |_| window.update(|w| *w += PAGE_SIZE)
+                        on:click=move |_| load_more()
                         prop:disabled=move || loading.get()
                         class="rounded-full border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
                     >
