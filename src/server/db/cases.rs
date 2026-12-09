@@ -125,15 +125,13 @@ fn escaped_like_pattern(search: &str) -> Option<String> {
     }
 }
 
-/// One page of case summaries for the admin directory, ordered by id with an
-/// optional case-insensitive search over case id, case name, or owner name.
 pub async fn admin_page(
     offset: i64,
     limit: i64,
     search: &str,
     user: &User,
 ) -> Result<Page<CaseSummary>, sqlx::Error> {
-    let limit = limit.clamp(1, 1_000);
+    let limit = limit.clamp(1, 100);
     let offset = offset.max(0);
     let pattern = escaped_like_pattern(search);
 
@@ -144,7 +142,7 @@ pub async fn admin_page(
         "SELECT count(*) FROM cases c LEFT JOIN users u ON u.id = c.owner_id WHERE {SEARCH}"
     );
     let page_sql = format!(
-        "{} WHERE {SEARCH} ORDER BY c.id LIMIT $2 OFFSET $3",
+        "{} WHERE {SEARCH} ORDER BY last_activity DESC NULLS LAST, c.id LIMIT $2 OFFSET $3",
         // Admin-only listing, so count every message like the other admin lookups.
         summary_select("true")
     );

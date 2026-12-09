@@ -3,6 +3,7 @@ use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_navigate, use_query_map};
 
+use crate::components::admin_case_team::CaseAccessDenied;
 use crate::components::case_number::CaseNumber;
 use crate::components::case_overview::CaseOverview;
 use crate::components::case_questionnaires::{intake_status, CaseIntakeTaskSummary};
@@ -60,6 +61,7 @@ const PAGE_SIZE: i64 = 10;
 const MAX_REQUEST: i64 = 100;
 
 async fn fetch_cases(
+    scope: CaseScope,
     offset: i64,
     count: i64,
     search: String,
@@ -67,13 +69,14 @@ async fn fetch_cases(
     let mut items = Vec::new();
     let mut total = 0;
     while (items.len() as i64) < count {
+        let start = offset + items.len() as i64;
         let limit = (count - items.len() as i64).min(MAX_REQUEST);
-        let page = cases::load_case_summaries_for_user(
-            offset + items.len() as i64,
-            limit,
-            search.clone(),
-        )
-        .await?;
+        let page = match scope {
+            CaseScope::Mine => {
+                cases::load_case_summaries_for_user(start, limit, search.clone()).await?
+            }
+            CaseScope::All => cases::admin_list_cases_page(start, limit, search.clone()).await?,
+        };
         total = page.total;
         let got = page.items.len() as i64;
         items.extend(page.items);
@@ -210,11 +213,107 @@ fn status_pill(status: CaseStatus) -> impl IntoView {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CaseScope {
+    Mine,
+    All,
+}
+
+impl CaseScope {
+    fn heading(self) -> &'static str {
+        match self {
+            CaseScope::Mine => "Assigned to you \u{b7} Latest activity first",
+            CaseScope::All => "Every case \u{b7} Latest activity first",
+        }
+    }
+
+    fn search_placeholder(self) -> &'static str {
+        match self {
+            CaseScope::Mine => "Search cases by name",
+            CaseScope::All => "Search by case name, ID or owner",
+        }
+    }
+
+    fn empty_text(self) -> &'static str {
+        match self {
+            CaseScope::Mine => "You have no cases yet.",
+            CaseScope::All => "No cases found.",
+        }
+    }
+}
+
 #[component]
 pub fn CaseHomePage() -> impl IntoView {
     let state = expect_context::<AppState>();
+    let initial_case = StoredValue::new(use_query_map().read_untracked().get("case"));
+    let reload = RwSignal::new(0u32);
+    require_login(state, move || {
+        view! {
+            <Layout title="Cases".to_string()>
+                <CaseWorkspace
+                    scope=CaseScope::Mine
+                    initial_case=initial_case.get_value()
+                    reload=reload
+                    sidebar_top=|| view! {
+                        <A
+                            href="/cases/new"
+                            attr:class="inline-flex items-center rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-950"
+                        >
+                            "+ New case"
+                        </A>
+                    }
+                />
+            </Layout>
+        }
+        .into_any()
+    })
+}
+
+#[component]
+fn CaseScopeSwitch(
+    scope: CaseScope,
+    count: RwSignal<Option<i64>>,
+    on_current: Callback<()>,
+) -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let link = move |target: CaseScope, href: &'static str, label: &'static str| {
+        let current = target == scope;
+        view! {
+            <A
+                href=href
+                on:click=move |_| {
+                    if current {
+                        on_current.run(());
+                    }
+                }
+                attr:class="flex-1 rounded-full px-3 py-1.5 text-center font-semibold text-slate-400 aria-[current=page]:bg-primary-500/15 aria-[current=page]:text-primary-300"
+            >
+                {label}
+                {current.then_some(move || count.get().map(|n| format!(" {n}")))}
+            </A>
+        }
+    };
+    view! {
+        <Show when=move || state.has_operations_admin_permissions()>
+            <nav aria-label="Which cases to show" class="flex gap-1 rounded-full border border-slate-700 bg-slate-900 p-1 text-sm">
+                {link(CaseScope::Mine, "/cases", "My cases")}
+                {link(CaseScope::All, "/admin/cases", "All cases")}
+            </nav>
+        </Show>
+    }
+}
+
+#[component]
+pub fn CaseWorkspace(
+    scope: CaseScope,
+    initial_case: Option<String>,
+    reload: RwSignal<u32>,
+    #[prop(into)] sidebar_top: ViewFn,
+    #[prop(optional, into)] idle_pane: Option<ViewFn>,
+) -> impl IntoView {
+    let state = expect_context::<AppState>();
     let linked = use_query_map();
-    let selected = RwSignal::new(linked.read_untracked().get("case"));
+    let selected = RwSignal::new(initial_case);
     let linked_case = StoredValue::new(selected.get_untracked());
     // The folder open in the selected case's document browser, as a path
     // relative to the case folder. Kept here so it survives the reload every
@@ -237,24 +336,27 @@ pub fn CaseHomePage() -> impl IntoView {
     // actual fetch so we don't hit the server on every keystroke.
     let cases = RwSignal::new(Vec::<CaseSummary>::new());
     let total = RwSignal::new(0i64);
+    let scope_total = RwSignal::new(None::<i64>);
     let query = RwSignal::new(String::new());
     let debounced_query = RwSignal::new(String::new());
     // How many rows the current window requests; grows on "Load more".
     let window = RwSignal::new(PAGE_SIZE);
     let loading = RwSignal::new(true);
     let load_error = RwSignal::new(None::<String>);
-    // Bumped after a mutation to force the current window to reload.
-    let reload = RwSignal::new(0u32);
     // Shown after a withdrawal, since the case itself disappears from the list
     // and would otherwise vanish with no acknowledgement.
     let notice = RwSignal::new(String::new());
     let request_generation = RwSignal::new(0u64);
+    let allowed = move || match scope {
+        CaseScope::Mine => state.is_authenticated(),
+        CaseScope::All => state.has_operations_admin_permissions(),
+    };
 
     Effect::new(move |_| {
         let count = window.get_untracked();
         let q = debounced_query.get();
         reload.track();
-        if !state.is_authenticated() {
+        if !allowed() {
             return;
         }
         request_generation.update(|generation| *generation += 1);
@@ -262,7 +364,7 @@ pub fn CaseHomePage() -> impl IntoView {
         loading.set(true);
         let unfiltered = q.is_empty();
         spawn_local(async move {
-            let result = fetch_cases(0, count, q).await;
+            let result = fetch_cases(scope, 0, count, q).await;
             if request_generation.try_get_untracked() != Some(generation) {
                 return;
             }
@@ -276,6 +378,9 @@ pub fn CaseHomePage() -> impl IntoView {
                         let _ = query.try_set(id.clone());
                         let _ = debounced_query.try_set(id);
                         return;
+                    }
+                    if unfiltered {
+                        let _ = scope_total.try_set(Some(tot));
                     }
                     let _ = cases.try_set(items);
                     let _ = total.try_set(tot);
@@ -295,7 +400,7 @@ pub fn CaseHomePage() -> impl IntoView {
         let generation = request_generation.get_untracked();
         loading.set(true);
         spawn_local(async move {
-            let result = fetch_cases(offset, PAGE_SIZE, q).await;
+            let result = fetch_cases(scope, offset, PAGE_SIZE, q).await;
             if request_generation.try_get_untracked() != Some(generation) {
                 return;
             }
@@ -324,47 +429,46 @@ pub fn CaseHomePage() -> impl IntoView {
         });
     };
 
-    require_login(state, move || {
-        let cases_list = move || {
-            if let Some(msg) = load_error.get() {
-                return view! {
-                    <p class="text-sm text-rose-300">"Could not load cases: " {msg}</p>
-                }
-                .into_any();
+    let cases_list = move || {
+        if let Some(msg) = load_error.get() {
+            return view! {
+                <p class="text-sm text-rose-300">"Could not load cases: " {msg}</p>
             }
-            let all = cases.get();
-            if all.is_empty() {
-                let text = if loading.get() {
-                    "Loading\u{2026}"
-                } else if query.get().trim().is_empty() {
-                    "You have no cases yet."
-                } else {
-                    "No cases match your search."
+            .into_any();
+        }
+        let all = cases.get();
+        if all.is_empty() {
+            let text = if loading.get() {
+                "Loading\u{2026}"
+            } else if query.get().trim().is_empty() {
+                scope.empty_text()
+            } else {
+                "No cases match your search."
+            };
+            return view! { <p class="text-sm text-slate-400">{text}</p> }.into_any();
+        }
+        all.into_iter()
+            .map(|c| {
+                let case_id = c.id.clone();
+                let is_selected = {
+                    let case_id = case_id.clone();
+                    Memo::new(move |_| selected.get().as_deref() == Some(case_id.as_str()))
                 };
-                return view! { <p class="text-sm text-slate-400">{text}</p> }.into_any();
-            }
-            all.into_iter()
-                .map(|c| {
-                    let case_id = c.id.clone();
-                    let is_selected = {
-                        let case_id = case_id.clone();
-                        Memo::new(move |_| selected.get().as_deref() == Some(case_id.as_str()))
-                    };
-                    let owner = c.owner_full_name();
-                    let owner_title = owner.clone();
-                    let inactive = c.inactive;
-                    let status = c.status;
-                    let name = c.name.clone();
-                    let number = c.id.clone();
-                    let select = {
-                        let case_id = case_id.clone();
-                        move |_| {
-                            selected.set(Some(case_id.clone()));
-                            open_folder.set(String::new());
-                            tab.set(CaseTab::Overview);
-                        }
-                    };
-                    view! {
+                let owner = c.owner_full_name();
+                let owner_title = owner.clone();
+                let inactive = c.inactive;
+                let status = c.status;
+                let name = c.name.clone();
+                let number = c.id.clone();
+                let select = {
+                    let case_id = case_id.clone();
+                    move |_| {
+                        selected.set(Some(case_id.clone()));
+                        open_folder.set(String::new());
+                        tab.set(CaseTab::Overview);
+                    }
+                };
+                view! {
                     <button
                         on:click=select
                         aria-current=move || is_selected.get().then_some("true")
@@ -395,19 +499,19 @@ pub fn CaseHomePage() -> impl IntoView {
                     </button>
                 }
                 .into_any()
-                })
-                .collect_view()
-                .into_any()
-        };
+            })
+            .collect_view()
+            .into_any()
+    };
 
-        let footer = move || {
-            let shown = cases.get().len() as i64;
-            let tot = total.get();
-            if tot == 0 {
-                return ().into_any();
-            }
-            let more = shown < tot;
-            view! {
+    let footer = move || {
+        let shown = cases.get().len() as i64;
+        let tot = total.get();
+        if tot == 0 {
+            return ().into_any();
+        }
+        let more = shown < tot;
+        view! {
             <div class="mt-3 flex items-center justify-between">
                 <p class="text-xs text-slate-500">"Showing " {shown} " of " {tot}</p>
                 <Show when=move || more>
@@ -422,105 +526,114 @@ pub fn CaseHomePage() -> impl IntoView {
             </div>
         }
         .into_any()
-        };
+    };
 
-        let detail = move || {
-            match selected.get() {
-        None => view! {
-            <div class="rounded-xl border border-dashed border-slate-700 p-8 text-center text-sm text-slate-500">
-                "Select a case to view and manage it."
-            </div>
+    let has_idle_pane = idle_pane.is_some();
+    let idle_pane = StoredValue::new(idle_pane);
+    let on_withdrawn = Callback::new(move |_| {
+        if scope == CaseScope::Mine {
+            selected.set(None);
+            notice.set(
+                "Case withdrawn. An administrator can restore it if you need it back.".to_string(),
+            );
         }
-        .into_any(),
-        Some(id) => {
-            match cases.get().into_iter().find(|c| c.id == id) {
-                Some(c) => view! {
-                    <CaseDetail
-                        summary=c
-                        reload=reload
-                        open_folder=open_folder
-                        tab=tab
-                        on_withdrawn=Callback::new(move |_| {
-                            selected.set(None);
-                            notice.set("Case withdrawn. An administrator can restore it if you need it back.".to_string());
-                        })
-                    />
-                }
-                .into_any(),
-                None if loading.get() => view! { <Loading label="Loading case\u{2026}" /> }.into_any(),
-                None => view! {
-                    <p class="text-sm text-slate-400">"Case not found."</p>
-                }
-                .into_any(),
+    });
+
+    let detail = move || match selected.get() {
+        None => idle_pane.with_value(|pane| match pane {
+            Some(pane) => pane.run(),
+            None => view! {
+                <div class="rounded-xl border border-dashed border-slate-700 p-8 text-center text-sm text-slate-500">
+                    "Select a case to view and manage it."
+                </div>
             }
-        }
-    }
-        };
+            .into_any(),
+        }),
+        Some(id) => match cases.get().into_iter().find(|c| c.id == id) {
+            Some(c) if !c.capabilities.contains(&CaseCapability::ViewCase) => view! {
+                <CaseAccessDenied case_id=c.id case_name=c.name reload=reload />
+            }
+            .into_any(),
+            Some(c) => view! {
+                <CaseDetail
+                    summary=c
+                    reload=reload
+                    open_folder=open_folder
+                    tab=tab
+                    on_withdrawn=on_withdrawn
+                />
+            }
+            .into_any(),
+            None if loading.get() => view! { <Loading label="Loading case\u{2026}" /> }.into_any(),
+            None => view! {
+                <p class="text-sm text-slate-400">"Case not found."</p>
+            }
+            .into_any(),
+        },
+    };
 
-        // Debounce the search: update the visible input immediately, but wait 1s of
-        // idle typing before firing the fetch (and resetting the window).
-        let mut on_search = debounce(std::time::Duration::from_secs(1), move |val: String| {
-            window.set(PAGE_SIZE);
-            debounced_query.set(val);
-        });
+    let mut on_search = debounce(std::time::Duration::from_secs(1), move |val: String| {
+        window.set(PAGE_SIZE);
+        debounced_query.set(val);
+    });
 
-        view! {
-        <Layout title="Cases".to_string()>
-            <div class="grid gap-6 lg:grid-cols-[22rem_1fr]">
-                <div
-                    class="space-y-4 lg:block"
-                    class:hidden=move || selected.get().is_some()
-                >
-                    <A
-                        href="/cases/new"
-                        attr:class="inline-flex items-center rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-950"
-                    >
-                        "+ New case"
-                    </A>
-                    <Show when=move || !notice.get().is_empty()>
-                        <div class="flex items-start justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
-                            <p class="text-xs text-emerald-200" role="status">{move || notice.get()}</p>
-                            <button
-                                type="button"
-                                on:click=move |_| notice.set(String::new())
-                                aria-label="Dismiss"
-                                class="shrink-0 text-xs font-medium text-emerald-300 hover:text-emerald-200"
-                            >
-                                "\u{2715}"
-                            </button>
-                        </div>
-                    </Show>
-                    <input
-                        type="search"
-                        aria-label="Search cases by name"
-                        class="w-full rounded-full border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
-                        placeholder="Search cases by name"
-                        prop:value=move || query.get()
-                        on:input=move |ev| {
-                            let val = event_target_value(&ev);
-                            query.set(val.clone());
-                            on_search(val);
-                        }
-                    />
-                    <div class="space-y-1.5">{cases_list}</div>
-                    {footer}
-                </div>
-                <div class="min-w-0 lg:block" class:hidden=move || selected.get().is_none()>
-                    <Show when=move || selected.get().is_some()>
+    view! {
+        <div class="grid gap-6 lg:grid-cols-[22rem_1fr]">
+            <div
+                class="space-y-4 lg:block"
+                class:hidden=move || selected.get().is_some()
+            >
+                <CaseScopeSwitch
+                    scope=scope
+                    count=scope_total
+                    on_current=Callback::new(move |_| selected.set(None))
+                />
+                {sidebar_top.run()}
+                <Show when=move || !notice.get().is_empty()>
+                    <div class="flex items-start justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
+                        <p class="text-xs text-emerald-200" role="status">{move || notice.get()}</p>
                         <button
-                            on:click=move |_| selected.set(None)
-                            class="mb-4 inline-flex items-center gap-1.5 rounded-full border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-800 lg:hidden"
+                            type="button"
+                            on:click=move |_| notice.set(String::new())
+                            aria-label="Dismiss"
+                            class="shrink-0 text-xs font-medium text-emerald-300 hover:text-emerald-200"
                         >
-                            "\u{2190} Back to cases"
+                            "\u{2715}"
                         </button>
-                    </Show>
-                    {detail}
-                </div>
+                    </div>
+                </Show>
+                <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-500">{scope.heading()}</h2>
+                <input
+                    type="search"
+                    aria-label=scope.search_placeholder()
+                    class="w-full rounded-full border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+                    placeholder=scope.search_placeholder()
+                    prop:value=move || query.get()
+                    on:input=move |ev| {
+                        let val = event_target_value(&ev);
+                        query.set(val.clone());
+                        on_search(val);
+                    }
+                />
+                <div class="space-y-1.5">{cases_list}</div>
+                {footer}
             </div>
-        </Layout>
+            <div
+                class="min-w-0 lg:block"
+                class:hidden=move || selected.get().is_none() && !has_idle_pane
+            >
+                <Show when=move || selected.get().is_some()>
+                    <button
+                        on:click=move |_| selected.set(None)
+                        class="mb-4 inline-flex items-center gap-1.5 rounded-full border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-800 lg:hidden"
+                    >
+                        "\u{2190} Back to cases"
+                    </button>
+                </Show>
+                {detail}
+            </div>
+        </div>
     }
-    .into_any()
-    })
 }
 
 /// New Case: a dedicated form to open a case with its key details.
@@ -646,11 +759,7 @@ pub fn CaseDetail(
     reload: RwSignal<u32>,
     open_folder: RwSignal<String>,
     tab: RwSignal<CaseTab>,
-    /// Called after the owner withdraws the case, so a list view can drop the
-    /// selection instead of showing "Case not found" when the case leaves the
-    /// list. Admin surfaces keep showing the case, so they pass nothing.
-    #[prop(optional)]
-    on_withdrawn: Option<Callback<()>>,
+    on_withdrawn: Callback<()>,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let case_id = summary.id.clone();
@@ -796,9 +905,7 @@ pub fn CaseDetail(
                     withdraw_saving.set(false);
                     withdraw_reason.set(String::new());
                     reload.update(|n| *n += 1);
-                    if let Some(callback) = on_withdrawn {
-                        callback.run(());
-                    }
+                    on_withdrawn.run(());
                 }
                 Err(e) => {
                     withdraw_error.set(err_text(e));
