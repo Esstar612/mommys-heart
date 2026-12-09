@@ -4,7 +4,7 @@ use crate::server_fns::cases::CaseStatus;
 use crate::server_fns::closing_notes::{
     problems_before_finalize, CloseOutcome, ClosingNote, ClosingNoteContent, ClosingNoteSummary,
     NoteState, ServiceKind, CASE_CHANGED_ERROR, CASE_FROZEN_ERROR, NOTE_FINALIZED_ERROR,
-    NOTE_NOT_FOUND, STALE_NOTE_ERROR,
+    NOTE_NOT_FOUND, OUTCOME_CHANGED_ERROR, STALE_NOTE_ERROR,
 };
 
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -111,23 +111,31 @@ pub async fn get(note_id: &str) -> Result<Option<ClosingNote>, sqlx::Error> {
     let Some(r) = row else {
         return Ok(None);
     };
+    let state = state_of(&r.state);
+    let referrals = if state == NoteState::Finalized {
+        super::case_closing::note_referrals(&r.id).await?
+    } else {
+        super::case_closing::pending_referrals(&r.case_id).await?
+    };
     Ok(Some(ClosingNote {
         content: parse_content(&r.content)?.with_all_services(),
         id: r.id,
         case_id: r.case_id,
         case_name: r.case_name,
         case_status: CaseStatus::from_slug(&r.case_status).unwrap_or(CaseStatus::Open),
-        state: state_of(&r.state),
+        state,
         outcome: outcome_of(r.outcome),
         author_id: r.author_id,
         author_name: r.author_name,
         finalized_by_name: r.finalized_by_name,
         finalized_at: r.finalized_at.map(local_stamp).unwrap_or_default(),
         revision: r.revision,
+        referrals,
         is_author: false,
         can_edit: false,
         can_finalize: false,
         can_delete: false,
+        can_file: false,
     }))
 }
 
@@ -156,20 +164,33 @@ pub async fn create(
             "This case already has a closing note draft. Open it from the Closing tab.".into(),
         ));
     }
+    let id = insert_draft_in(&mut tx, case_id, None, content, author_id, author_name).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+pub(crate) async fn insert_draft_in(
+    tx: &mut Tx<'_>,
+    case_id: &str,
+    outcome: Option<CloseOutcome>,
+    content: &ClosingNoteContent,
+    author_id: &str,
+    author_name: &str,
+) -> Result<String, sqlx::Error> {
     let id = ids::opaque("cn");
     sqlx::query(
-        "INSERT INTO closing_notes (id, case_id, content, author_id, author_name)
-         VALUES ($1, $2, $3::jsonb, $4, $5)",
+        "INSERT INTO closing_notes (id, case_id, outcome, content, author_id, author_name)
+         VALUES ($1, $2, $3, $4::jsonb, $5, $6)",
     )
     .bind(&id)
     .bind(case_id)
+    .bind(outcome.map(CloseOutcome::slug))
     .bind(to_json(content)?)
     .bind(author_id)
     .bind(author_name)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    record(&mut tx, case_id, author_name, "", "draft started").await?;
-    tx.commit().await?;
+    record(tx, case_id, author_name, "", "draft started").await?;
     Ok(id)
 }
 
@@ -177,18 +198,24 @@ pub async fn save_draft(
     note_id: &str,
     author_id: &str,
     revision: &str,
+    base_outcome: Option<CloseOutcome>,
     outcome: Option<CloseOutcome>,
     content: &ClosingNoteContent,
-) -> Result<String, sqlx::Error> {
+) -> Result<(String, Option<CloseOutcome>), sqlx::Error> {
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, author_id).await?;
     let locked = lock(&mut tx, note_id).await?;
     require_open(Some(&locked.case_status))?;
     require_author(&locked, author_id)?;
     require_revision(&locked, revision)?;
+    let outcome = if outcome == base_outcome {
+        outcome_of(locked.outcome.clone())
+    } else {
+        outcome
+    };
     let next = write_draft(&mut tx, note_id, outcome, content).await?;
     tx.commit().await?;
-    Ok(next)
+    Ok((next, outcome))
 }
 
 pub async fn delete_draft(
@@ -222,10 +249,11 @@ pub async fn delete_draft(
     tx.commit().await
 }
 
-pub async fn delete_draft_on_decline(
+pub async fn delete_draft_in(
     tx: &mut Tx<'_>,
     case_id: &str,
     actor: &str,
+    when: &str,
 ) -> Result<(), sqlx::Error> {
     let author: Option<String> = sqlx::query_scalar(
         "DELETE FROM closing_notes WHERE case_id = $1 AND state = 'draft' RETURNING author_name",
@@ -239,7 +267,7 @@ pub async fn delete_draft_on_decline(
             case_id,
             actor,
             "draft",
-            &format!("draft by {author} deleted when the case was declined"),
+            &format!("draft by {author} deleted when {when}"),
         )
         .await?;
     }
@@ -251,6 +279,7 @@ pub async fn finalize(
     note_id: &str,
     case_id: &str,
     expected: CaseStatus,
+    base_outcome: Option<CloseOutcome>,
     outcome: Option<CloseOutcome>,
     content: &ClosingNoteContent,
     revision: &str,
@@ -264,6 +293,9 @@ pub async fn finalize(
         return Err(sqlx::Error::Protocol(CASE_CHANGED_ERROR.into()));
     }
     require_revision(&locked, revision)?;
+    if outcome_of(locked.outcome.clone()) != base_outcome {
+        return Err(sqlx::Error::Protocol(OUTCOME_CHANGED_ERROR.into()));
+    }
     let mut content = content.clone().with_all_services();
     if locked.author_id != actor_id {
         let stored = parse_content(&locked.content)?.with_all_services();
@@ -272,7 +304,8 @@ pub async fn finalize(
         }
     }
     let declining = expected == CaseStatus::PendingReview;
-    let problems = problems_before_finalize(outcome, &content, declining);
+    let has_referral = super::case_closing::has_pending_referral_in(&mut tx, case_id).await?;
+    let problems = problems_before_finalize(outcome, &content, declining, has_referral);
     let Some(outcome) = outcome.filter(|_| problems.is_empty()) else {
         return Err(sqlx::Error::Protocol(
             problems
@@ -356,6 +389,10 @@ pub async fn finalize(
         &format!("finalized ({})", outcome.label()),
     )
     .await?;
+    super::case_closing::start_tracking_in(
+        &mut tx, case_id, note_id, outcome, declining, actor_id, actor,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Finalized {
         outcome,
@@ -383,12 +420,20 @@ async fn lock(tx: &mut Tx<'_>, note_id: &str) -> Result<Locked, sqlx::Error> {
         revision: String,
         case_status: String,
     }
+    sqlx::query(
+        "SELECT 1 FROM cases
+         WHERE id = (SELECT case_id FROM closing_notes WHERE id = $1)
+         FOR UPDATE",
+    )
+    .bind(note_id)
+    .execute(&mut **tx)
+    .await?;
     let row = sqlx::query_as::<_, Row>(
         "SELECT n.state, n.outcome, n.content::text AS content, n.author_id, n.author_name,
                 n.updated_at::text AS revision, c.status AS case_status
          FROM closing_notes n JOIN cases c ON c.id = n.case_id
          WHERE n.id = $1
-         FOR UPDATE OF n, c",
+         FOR UPDATE OF n",
     )
     .bind(note_id)
     .fetch_optional(&mut **tx)
@@ -455,7 +500,7 @@ async fn write_draft(
     .await
 }
 
-async fn record(
+pub(crate) async fn record(
     tx: &mut Tx<'_>,
     case_id: &str,
     actor: &str,
@@ -472,5 +517,25 @@ async fn record(
         new,
         Visibility::VolunteerOnly,
     )
+    .await
+}
+
+pub async fn needing_filing(
+    kind: &str,
+    after_seq: i64,
+    limit: i64,
+) -> Result<Vec<(i64, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT n.seq, n.id
+         FROM closing_notes n
+         LEFT JOIN case_record_files f ON f.kind = $1 AND f.record_id = n.id
+         WHERE n.state = 'finalized' AND f.record_id IS NULL AND n.seq > $2
+         ORDER BY n.seq
+         LIMIT $3",
+    )
+    .bind(kind)
+    .bind(after_seq)
+    .bind(limit)
+    .fetch_all(pool())
     .await
 }

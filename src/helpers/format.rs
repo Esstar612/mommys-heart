@@ -108,6 +108,13 @@ pub fn date_long(stamp: &str) -> String {
         .unwrap_or_else(|| stamp.to_string())
 }
 
+pub fn first_name(full: &str) -> String {
+    full.split_whitespace()
+        .next()
+        .unwrap_or("the client")
+        .to_string()
+}
+
 pub fn matter_label(case_name: &str, docket: &str) -> String {
     if docket.trim().is_empty() {
         case_name.to_string()

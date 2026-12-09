@@ -363,3 +363,36 @@ async fn lock_open_task(
 fn today() -> String {
     now_stamp()[..10].to_string()
 }
+
+pub(crate) async fn add_task_action_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
+    title: &str,
+    assignee: &PlanAssignee,
+    follow_up_on: &str,
+    actor_user_id: &str,
+    actor: &str,
+) -> Result<String, sqlx::Error> {
+    let action_id = add_action_in(
+        tx,
+        NewPlanAction {
+            case_id,
+            title,
+            source: PlanSource::Staff,
+            source_id: None,
+            source_label: "",
+            tasks: vec![NewPlanTask {
+                assignee: assignee.clone(),
+                follow_up_on: follow_up_on.to_string(),
+            }],
+            audit_text: format!("added \"{title}\", assigned to {}", assignee.name),
+            actor_user_id,
+            actor,
+        },
+    )
+    .await?;
+    sqlx::query_scalar("SELECT id FROM case_tasks WHERE action_id = $1")
+        .bind(&action_id)
+        .fetch_one(&mut **tx)
+        .await
+}

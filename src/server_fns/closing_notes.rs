@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::helpers::dates::{parse_iso, parse_strict_iso};
+use crate::server_fns::case_closing::CaseReferral;
 use crate::server_fns::cases::CaseStatus;
 use crate::server_fns::crm::{coded_enum, MAX_LONG_TEXT, MAX_SHORT_TEXT};
 
@@ -37,6 +38,13 @@ impl CloseOutcome {
             CloseOutcome::IncompleteIntake => "The intake was never finished.",
             CloseOutcome::CapacityLimitations => "We can't take the case on right now.",
         }
+    }
+
+    pub fn is_referral(self) -> bool {
+        matches!(
+            self,
+            CloseOutcome::JurisdictionalReferral | CloseOutcome::ReferredElsewhere
+        )
     }
 }
 
@@ -162,17 +170,38 @@ pub struct ClosingNote {
     pub finalized_by_name: String,
     pub finalized_at: String,
     pub revision: String,
+    pub referrals: Vec<CaseReferral>,
     pub is_author: bool,
     pub can_edit: bool,
     pub can_finalize: bool,
     pub can_delete: bool,
+    pub can_file: bool,
 }
 
 impl ClosingNote {
     pub fn declining(&self) -> bool {
         self.case_status == CaseStatus::PendingReview
     }
+
+    pub fn has_referral(&self) -> bool {
+        !self.referrals.is_empty()
+    }
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedDraft {
+    pub revision: String,
+    pub outcome: Option<CloseOutcome>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClosingNoteFile {
+    pub file_name: String,
+    pub relative_path: String,
+    pub filed_at: String,
+}
+
+pub const CLOSING_FOLDER: [&str; 1] = ["Closing"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClosingProblem {
@@ -190,8 +219,11 @@ pub const NOT_AUTHOR_ERROR: &str = "Only the person who started this closing not
 pub const NO_NOTE_ACCESS_ERROR: &str = "You can't change closing notes on this case.";
 pub const CASE_CHANGED_ERROR: &str =
     "The case changed while you were working. Reload and try again.";
+pub const OUTCOME_CHANGED_ERROR: &str =
+    "Someone changed the outcome in Close or decline this case. Reload to see it.";
 pub const FINAL_NOTE_ERRORS: &[&str] = &[
     STALE_NOTE_ERROR,
+    OUTCOME_CHANGED_ERROR,
     NOTE_FINALIZED_ERROR,
     NOTE_NOT_FOUND,
     CASE_FROZEN_ERROR,
@@ -258,6 +290,7 @@ pub fn problems_before_finalize(
     outcome: Option<CloseOutcome>,
     content: &ClosingNoteContent,
     declining: bool,
+    has_referral: bool,
 ) -> Vec<ClosingProblem> {
     let mut out = Vec::new();
     let mut push = |anchor: &'static str, message: &str| {
@@ -273,6 +306,12 @@ pub fn problems_before_finalize(
         push(
             "outcome",
             "This case is awaiting review, so it can't be closed as Services completed.",
+        );
+    }
+    if outcome.is_some_and(CloseOutcome::is_referral) && !has_referral {
+        push(
+            "outcome",
+            "Add who the client is being referred to in Close or decline this case.",
         );
     }
     if declining && content.client_reason.trim().is_empty() {
@@ -384,6 +423,7 @@ pub async fn load_closing_note(note_id: String) -> Result<ClosingNote, ServerFnE
         && delete_access(&user, &header, note.case_status)
             .await
             .is_ok();
+    note.can_file = !draft && holds_add_notes(&user, &header.case_id).await;
     Ok(note)
 }
 
@@ -418,19 +458,28 @@ pub async fn start_closing_note(case_id: String) -> Result<String, ServerFnError
 #[server(prefix = "/api")]
 pub async fn save_closing_note_draft(
     note_id: String,
+    base_outcome: Option<CloseOutcome>,
     outcome: Option<CloseOutcome>,
     content: ClosingNoteContent,
     revision: String,
-) -> Result<String, ServerFnError> {
+) -> Result<SavedDraft, ServerFnError> {
     use crate::server::db::closing_notes;
     use crate::server::permissions::require_user;
 
     let user = require_user().await?;
     authorize_author(&user, &note_id).await?;
     validate_draft(&content, &crate::helpers::dates::today()).map_err(ServerFnError::new)?;
-    closing_notes::save_draft(&note_id, &user.id, &revision, outcome, &content)
-        .await
-        .map_err(note_error)
+    closing_notes::save_draft(
+        &note_id,
+        &user.id,
+        &revision,
+        base_outcome,
+        outcome,
+        &content,
+    )
+    .await
+    .map(|(revision, outcome)| SavedDraft { revision, outcome })
+    .map_err(note_error)
 }
 
 #[server(prefix = "/api")]
@@ -459,6 +508,7 @@ pub async fn delete_closing_note_draft(note_id: String) -> Result<(), ServerFnEr
 #[server(prefix = "/api")]
 pub async fn finalize_closing_note(
     note_id: String,
+    base_outcome: Option<CloseOutcome>,
     outcome: Option<CloseOutcome>,
     content: ClosingNoteContent,
     revision: String,
@@ -476,6 +526,7 @@ pub async fn finalize_closing_note(
         &note_id,
         &case_id,
         status,
+        base_outcome,
         outcome,
         &content,
         &revision,
@@ -511,7 +562,45 @@ pub async fn finalize_closing_note(
             Audience::StaffOnly,
         );
     }
+    crate::server::case_records::closing_note::file_note_in_background(note_id);
     Ok(())
+}
+
+#[server(prefix = "/api")]
+pub async fn closing_note_document(
+    note_id: String,
+) -> Result<Option<ClosingNoteFile>, ServerFnError> {
+    use crate::server::case_records::closing_note::{FILED_VERSION, KIND};
+    use crate::server::db::case_record_files;
+    use crate::server::permissions::require_user;
+
+    let user = require_user().await?;
+    authorize_read(&user, &note_id).await?;
+    Ok(case_record_files::find(KIND, &note_id, FILED_VERSION)
+        .await
+        .map_err(note_error)?
+        .map(|filed| ClosingNoteFile {
+            file_name: filed.file_name,
+            relative_path: filed.relative_path,
+            filed_at: filed.filed_at,
+        }))
+}
+
+#[server(prefix = "/api")]
+pub async fn file_closing_note_document(note_id: String) -> Result<(), ServerFnError> {
+    use crate::server::permissions::require_user;
+
+    let user = require_user().await?;
+    let case_id = authorize_read(&user, &note_id).await?.case_id;
+    if !holds_add_notes(&user, &case_id).await {
+        return Err(ServerFnError::new(NO_NOTE_ACCESS_ERROR));
+    }
+    crate::server::case_records::closing_note::file_note(&note_id)
+        .await
+        .map_err(|e| {
+            tracing::warn!("filing closing note {note_id} failed: {e}");
+            ServerFnError::new("The closing note couldn't be filed. Try again later.")
+        })
 }
 
 #[cfg(feature = "ssr")]
@@ -573,7 +662,14 @@ async fn delete_access(
 }
 
 #[cfg(feature = "ssr")]
-async fn can_write(
+pub(crate) async fn holds_add_notes(user: &crate::server_fns::users::User, case_id: &str) -> bool {
+    crate::server::permissions::capabilities_on(user, case_id)
+        .await
+        .is_ok_and(|caps| caps.contains(&crate::server_fns::capabilities::CaseCapability::AddNotes))
+}
+
+#[cfg(feature = "ssr")]
+pub(crate) async fn can_write(
     user: &crate::server_fns::users::User,
     case_id: &str,
     status: CaseStatus,
@@ -589,7 +685,7 @@ async fn can_write(
 }
 
 #[cfg(feature = "ssr")]
-async fn authorize_close(
+pub(crate) async fn authorize_close(
     user: &crate::server_fns::users::User,
     case_id: &str,
 ) -> Result<CaseStatus, ServerFnError> {

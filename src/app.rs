@@ -12,6 +12,7 @@ use crate::pages::{
     case_notes::CaseNotePage,
     case_signup::{CaseSignupDetailsPage, CaseSignupSentPage, CaseSignupTermsPage},
     cases::{CaseHomePage, NewCasePage},
+    close_case::CloseCasePage,
     closing_note::ClosingNotePage,
     contact_categories::ContactCategoriesPage,
     contact_mail::ContactMailPage,
@@ -147,6 +148,7 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/cases/:case_id/notes/new") view=CaseNotePage />
                 <Route path=path!("/cases/:case_id/notes/:note_id") view=CaseNotePage />
                 <Route path=path!("/cases/:case_id/legal-memos/:memo_id") view=LegalMemoPage />
+                <Route path=path!("/cases/:case_id/close") view=CloseCasePage />
                 <Route path=path!("/cases/:case_id/closing-notes/:note_id") view=ClosingNotePage />
                 <Route path=path!("/contacts") view=ContactsPage />
                 <Route path=path!("/contacts/mail") view=ContactMailPage />

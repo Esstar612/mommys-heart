@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::use_navigate;
 
+use super::read::referral_panel;
 use super::{
     back_href, back_label, problems_box, section_card, state_pills, FinalizeControls, SECTIONS,
 };
@@ -262,12 +263,15 @@ pub(super) fn ClosingEditor(
     let note_id = StoredValue::new(note.id.clone());
     let case_sv = StoredValue::new(note.case_id.clone());
     let declining = note.declining();
+    let has_referral = note.has_referral();
     let can_finalize = note.can_finalize;
     let can_delete = note.can_delete;
     let outcome = RwSignal::new(note.outcome);
     let content = RwSignal::new(note.content.clone());
     let latest_revision = Rc::new(RefCell::new(note.revision.clone()));
     let revision = StoredValue::new_local(latest_revision.clone());
+    let saved_outcome = Rc::new(RefCell::new(note.outcome));
+    let base_outcome = StoredValue::new_local(saved_outcome.clone());
     let finalizing = RwSignal::new(false);
     let deleting = RwSignal::new(false);
     let confirm_delete = RwSignal::new(false);
@@ -284,13 +288,19 @@ pub(super) fn ClosingEditor(
             return None;
         };
         let latest = latest_revision.clone();
+        let base = saved_outcome.clone();
         Some(Box::pin(async move {
             validate_draft(&c, &today())?;
             let r = latest.borrow().clone();
-            let next = save_closing_note_draft(id, o, c, r)
+            let b = *base.borrow();
+            let saved = save_closing_note_draft(id, b, o, c, r)
                 .await
                 .map_err(err_text)?;
-            *latest.borrow_mut() = next;
+            *latest.borrow_mut() = saved.revision;
+            *base.borrow_mut() = saved.outcome;
+            if saved.outcome != o {
+                let _ = outcome.try_set(saved.outcome);
+            }
             Ok(())
         }))
     })
@@ -310,7 +320,7 @@ pub(super) fn ClosingEditor(
     });
     let current_problems = move || {
         let o = outcome.get_untracked();
-        content.with_untracked(|c| problems_before_finalize(o, c, declining))
+        content.with_untracked(|c| problems_before_finalize(o, c, declining, has_referral))
     };
     let touch = Callback::new(move |_: ()| {
         if !problems.with_untracked(Vec::is_empty) {
@@ -344,11 +354,12 @@ pub(super) fn ClosingEditor(
         };
         let (o, c) = (outcome.get_untracked(), content.get_untracked());
         let r = revision.with_value(|r| r.borrow().clone());
+        let b = base_outcome.with_value(|b| *b.borrow());
         let snapshot = autosave.snapshot();
         finalizing.set(true);
         message.set(String::new());
         spawn_local(async move {
-            match finalize_closing_note(id, o, c, r).await {
+            match finalize_closing_note(id, b, o, c, r).await {
                 Ok(()) => {
                     autosave.saved_through(snapshot);
                     let _ = on_changed.try_run(());
@@ -412,7 +423,7 @@ pub(super) fn ClosingEditor(
     let problem_anchors = Memo::new(move |_| {
         let o = outcome.get();
         content.with(|c| {
-            problems_before_finalize(o, c, declining)
+            problems_before_finalize(o, c, declining, has_referral)
                 .into_iter()
                 .map(|p| p.anchor)
                 .collect::<Vec<_>>()
@@ -463,6 +474,7 @@ pub(super) fn ClosingEditor(
                 }).collect_view()}
             </div>
         </fieldset>
+        {referral_panel(&note, outcome)}
         <div class="mt-4 flex flex-col gap-3">
             {text_field(content, touch, "cn-intake", "Reason for intake", MAX_LONG_TEXT, |c| &c.reason_for_intake, |c| &mut c.reason_for_intake)}
             {declining.then(|| view! {

@@ -3,22 +3,9 @@ use crate::server::db::{case_record_files, cases, legal_memos};
 use crate::server::docx::{placeholder, Block};
 use crate::server_fns::legal_memos::{LegalMemoContent, MemoLine, ReviewCheck, MEMO_FOLDER};
 
-use super::file_case_document;
+use super::{file_case_document, FileError};
 
 pub const KIND: &str = "legal_memo";
-
-pub enum FileError {
-    Store(String),
-    Record(String),
-}
-
-impl std::fmt::Display for FileError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            FileError::Store(e) | FileError::Record(e) => f.write_str(e),
-        }
-    }
-}
 
 pub fn file_memo_in_background(memo_id: String, version: i32) {
     tokio::spawn(async move {
