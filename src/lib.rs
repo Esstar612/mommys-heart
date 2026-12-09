@@ -21,6 +21,7 @@ pub mod components {
     pub mod admin_volunteers;
     pub mod ai_case;
     pub mod autosave;
+    pub mod case_closing;
     pub mod case_contacts;
     pub mod case_number;
     pub mod case_overview;
@@ -61,6 +62,7 @@ pub mod pages {
     pub mod case_notes;
     pub mod case_signup;
     pub mod cases;
+    pub mod close_case;
     pub mod closing_note;
     pub mod contact_categories;
     pub mod contact_mail;

@@ -1,9 +1,23 @@
+pub mod closing_note;
 pub mod legal_memo;
 
 use crate::server::docx::DOCX_MIME;
 use crate::server::sharepoint;
 
 pub const BACKFILL_LIMIT: i64 = 50;
+
+pub enum FileError {
+    Store(String),
+    Record(String),
+}
+
+impl std::fmt::Display for FileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FileError::Store(e) | FileError::Record(e) => f.write_str(e),
+        }
+    }
+}
 
 pub async fn file_case_document(
     case_id: &str,
@@ -31,5 +45,6 @@ pub fn start_filing_backfill() {
 }
 
 async fn backfill() -> Result<(), String> {
-    legal_memo::backfill().await
+    legal_memo::backfill().await?;
+    closing_note::backfill().await
 }

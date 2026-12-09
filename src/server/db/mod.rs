@@ -12,6 +12,7 @@ pub mod ai_usage;
 pub mod audit;
 pub mod bulk_properties;
 pub mod capabilities;
+pub mod case_closing;
 pub mod case_contacts;
 pub mod case_documents;
 pub mod case_intakes;

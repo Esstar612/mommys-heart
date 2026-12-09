@@ -22,6 +22,7 @@ pub mod audit;
 pub mod auth;
 pub mod bulk_properties;
 pub mod capabilities;
+pub mod case_closing;
 pub mod case_contacts;
 pub mod case_intakes;
 pub mod case_notes;
