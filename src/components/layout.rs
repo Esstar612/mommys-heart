@@ -17,6 +17,7 @@ fn NavLink(
     #[prop(into)] href: String,
     label: &'static str,
     #[prop(optional)] badge: Option<NavBadge>,
+    #[prop(optional)] also: Option<&'static str>,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let location = use_location();
@@ -26,7 +27,7 @@ fn NavLink(
         if match_on == "/" {
             path == "/"
         } else {
-            path.starts_with(&match_on)
+            path.starts_with(&match_on) || also.is_some_and(|also| path.starts_with(also))
         }
     };
     let unread = move || match badge {
@@ -127,7 +128,7 @@ pub fn Layout(
                         </A>
 
                         <nav class="hidden xl:flex items-center gap-0.5">
-                            <NavLink href="/cases" label="Cases" />
+                            <NavLink href="/cases" also="/admin/cases" label="Cases" badge=NavBadge::PendingCaseWork />
                             <NavLink href="/inbox" label="Case Chat" badge=NavBadge::UnreadMessages />
                             {move || if state.has_information_management_access() {
                                 view! {
@@ -140,11 +141,6 @@ pub fn Layout(
                             }}
                             {if has_operations_admin_permissions {
                                 view! {
-                                    <NavLink
-                                        href="/admin/cases"
-                                        label="Manage Cases"
-                                        badge=NavBadge::PendingCaseWork
-                                    />
                                     <NavLink
                                         href="/admin/users"
                                         label="Manage Users"
@@ -195,7 +191,7 @@ pub fn Layout(
                         style="padding-bottom: 0.75rem"
                         on:click=close_menu
                     >
-                        <NavLink href="/cases" label="Cases" />
+                        <NavLink href="/cases" also="/admin/cases" label="Cases" badge=NavBadge::PendingCaseWork />
                         <NavLink href="/inbox" label="Case Chat" badge=NavBadge::UnreadMessages />
                         {move || if state.has_information_management_access() {
                             view! {
@@ -208,11 +204,6 @@ pub fn Layout(
                         }}
                         {if has_operations_admin_permissions {
                             view! {
-                                <NavLink
-                                    href="/admin/cases"
-                                    label="Manage Cases"
-                                    badge=NavBadge::PendingCaseWork
-                                />
                                 <NavLink
                                     href="/admin/users"
                                     label="Manage Users"
