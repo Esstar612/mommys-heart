@@ -5,8 +5,7 @@ use leptos_router::path;
 
 use crate::pages::{
     admin::{
-        AdminActivityPage, AdminCaseDetailPage, AdminCasesPage, AdminDashboardPage,
-        AdminUserDetailPage, AdminUsersPage,
+        AdminActivityPage, AdminCasesPage, AdminDashboardPage, AdminUserDetailPage, AdminUsersPage,
     },
     bulk_properties::BulkPropertiesPage,
     case_intake::CaseIntakePage,
@@ -168,8 +167,7 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/volunteer-agreement") view=VolunteerAgreementPage />
                 <Route path=path!("/profile/:id") view=ProfilePage />
                 <Route path=path!("/admin") view=AdminDashboardPage />
-                <Route path=path!("/admin/cases") view=AdminCasesPage />
-                <Route path=path!("/admin/cases/:id") view=AdminCaseDetailPage />
+                <Route path=path!("/admin/cases/:id?") view=AdminCasesPage />
                 <Route path=path!("/admin/users") view=AdminUsersPage />
                 <Route path=path!("/admin/users/:id") view=AdminUserDetailPage />
                 <Route path=path!("/admin/activity") view=AdminActivityPage />

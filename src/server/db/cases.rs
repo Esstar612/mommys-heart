@@ -1,15 +1,15 @@
 //! Cases, sub properties of case_properties are their own files
 
 use crate::server::db::{
-    audit, capabilities, case_documents, case_notes, case_properties, channels, client_agreements,
-    ids, now_stamp, pool, terms_acceptances, users,
+    audit, capabilities, case_documents, case_notes, case_properties, case_team, channels,
+    client_agreements, ids, now_stamp, pool, terms_acceptances, users,
 };
-use crate::server_fns::capabilities::CaseCapability;
+use crate::server_fns::capabilities::{CaseCapability, CasePreset};
 use crate::server_fns::case_notes::CaseNoteAuditAction;
 use crate::server_fns::case_properties::CaseProperty;
 use crate::server_fns::cases::{
-    Case, CaseRequestInfo, CaseStatus, CaseSummary, CaseTeamMember, CaseWithdrawal, Caseworker,
-    InactiveCases, PendingCaseRequest,
+    Case, CaseCounts, CaseRequestInfo, CaseStatus, CaseSummary, CaseTeamMember, CaseWithdrawal,
+    Caseworker, InactiveCases, PendingCaseRequest,
 };
 use crate::server_fns::channels::ChannelKind;
 use crate::server_fns::pagination::Page;
@@ -44,14 +44,16 @@ struct SummaryRow {
 
 impl SummaryRow {
     fn into_summary(self, capabilities: Vec<CaseCapability>, threshold: &str) -> CaseSummary {
-        let inactive = self
-            .last_activity
-            .as_deref()
-            .is_some_and(|ts| ts < threshold);
+        let status = CaseStatus::from_slug(&self.status).unwrap_or(CaseStatus::Open);
+        let inactive = status.is_active()
+            && self
+                .last_activity
+                .as_deref()
+                .is_some_and(|ts| ts < threshold);
         CaseSummary {
             id: self.id,
             name: self.name,
-            status: CaseStatus::from_slug(&self.status).unwrap_or(CaseStatus::Open),
+            status,
             review_reason: self.review_reason,
             owner_id: self.owner_id,
             owner_first_name: self.owner_first_name,
@@ -80,16 +82,6 @@ const CREATED_FROM_SIGNUP: &str = "created from a client signup";
 
 const CLIENT_VISIBLE_CASE_EVENTS: &str = "('case', 'status', 'name', 'owner')";
 
-/// The `SELECT` list that projects a `cases` row (aliased `c`) into a
-/// [`SummaryRow`]: header fields, the owner's first/last name, and the case's
-/// message count. Callers append their own `WHERE`/`ORDER`/`LIMIT`.
-///
-/// `message_count_scope` is an SQL boolean spliced into the count subquery that
-/// decides whether the volunteer-only channel's messages are included. Passing
-/// `"true"` counts everything (site-admin-only lookups that never surface to a
-/// client); a viewer-scoped query passes a role test so a client's case list
-/// does not even leak *how many* private staff messages exist. It is always an
-/// internal constant or a bind-parameter reference, never user input.
 fn summary_select(message_count_scope: &str) -> String {
     format!(
         "SELECT c.id, c.name, c.status, c.review_reason, c.owner_id,
@@ -106,7 +98,8 @@ fn summary_select(message_count_scope: &str) -> String {
               AND (({message_count_scope}) OR ch.kind <> '{restricted}')),
           (SELECT MAX(a.at) FROM audit_log a
             WHERE a.entity_type = 'case' AND a.entity_id = c.id
-              AND (({message_count_scope}) OR a.field IN {CLIENT_VISIBLE_CASE_EVENTS})),
+              AND (({message_count_scope})
+                OR (a.field IN {CLIENT_VISIBLE_CASE_EVENTS} AND a.visibility <> '{hidden}'))),
           (SELECT MAX(n.at) FROM case_note_audit_log n
             WHERE n.case_id = c.id AND ({message_count_scope})
               AND n.action IN ('{finalize}', '{addendum}'))
@@ -114,6 +107,7 @@ fn summary_select(message_count_scope: &str) -> String {
  FROM cases c
  LEFT JOIN users u ON u.id = c.owner_id",
         restricted = ChannelKind::VolunteerOnly.slug(),
+        hidden = crate::helpers::visibility::Visibility::VolunteerOnly.slug(),
         finalize = CaseNoteAuditAction::FinalizeNote.slug(),
         addendum = CaseNoteAuditAction::AddAddendum.slug(),
     )
@@ -181,9 +175,7 @@ pub async fn admin_page(
     Ok(Page { items, total })
 }
 
-pub async fn team(
-    case_id: &str,
-) -> Result<Vec<CaseTeamMember>, sqlx::Error> {
+pub async fn team(case_id: &str) -> Result<Vec<CaseTeamMember>, sqlx::Error> {
     let rows: Vec<(String, String, Vec<String>)> = sqlx::query_as(&format!(
         "SELECT u.id, btrim(u.first_name || ' ' || u.last_name), array_agg(ca.capability)
          FROM case_assignments ca
@@ -450,7 +442,10 @@ pub async fn request_details(
     case_id: &str,
     user: &User,
 ) -> Result<Option<CaseRequestInfo>, sqlx::Error> {
-    let Some(case) = admin_summary(case_id, user).await? else {
+    let Some(case) = admin_summary(case_id, user)
+        .await?
+        .filter(|case| case.status == CaseStatus::PendingReview)
+    else {
         return Ok(None);
     };
     let (requested_at, from_signup) = creation_info(&[case_id.to_string()])
@@ -462,19 +457,22 @@ pub async fn request_details(
          FROM cases c
          JOIN users u ON u.id = c.owner_id
          LEFT JOIN client_agreements a ON a.case_id = c.id
-         WHERE c.id = $1
+         WHERE c.id = $1 AND c.status = $2
+         ORDER BY a.signed_at DESC NULLS LAST
          LIMIT 1",
     )
     .bind(case_id)
+    .bind(CaseStatus::PendingReview.slug())
     .fetch_optional(pool())
     .await?;
     let (phone, email, services) = contact.unwrap_or_default();
-    let summary: Option<String> =
-        sqlx::query_scalar("SELECT value FROM case_properties WHERE case_id = $1 AND key = $2 LIMIT 1")
-            .bind(case_id)
-            .bind(crate::server_fns::auth::SIGNUP_SUMMARY_KEY)
-            .fetch_optional(pool())
-            .await?;
+    let summary: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM case_properties WHERE case_id = $1 AND key = $2 LIMIT 1",
+    )
+    .bind(case_id)
+    .bind(crate::server_fns::auth::SIGNUP_SUMMARY_KEY)
+    .fetch_optional(pool())
+    .await?;
     let client_contact: Option<String> = sqlx::query_scalar(
         "SELECT contact_id FROM case_contacts WHERE case_id = $1 AND role = 'client'
          ORDER BY is_primary DESC, seq LIMIT 1",
@@ -500,6 +498,118 @@ pub async fn request_details(
     }))
 }
 
+pub enum AcceptError {
+    Refused(String),
+    Database(sqlx::Error),
+}
+
+impl From<sqlx::Error> for AcceptError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+pub async fn accept_request(
+    case_id: &str,
+    name: &str,
+    manager: Option<&str>,
+    actor: &str,
+) -> Result<Vec<String>, AcceptError> {
+    let mut tx = pool().begin().await?;
+    let current: Option<(String, String)> =
+        sqlx::query_as("SELECT status, name FROM cases WHERE id = $1 FOR UPDATE")
+            .bind(case_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((status, current_name)) = current else {
+        return Err(AcceptError::Refused("Case not found.".to_string()));
+    };
+    if status != CaseStatus::PendingReview.slug() {
+        return Err(AcceptError::Refused(
+            "This case is no longer awaiting review.".to_string(),
+        ));
+    }
+    if name != current_name {
+        sqlx::query("UPDATE cases SET name = $1 WHERE id = $2")
+            .bind(name)
+            .bind(case_id)
+            .execute(&mut *tx)
+            .await?;
+        audit::record_in_transaction(
+            &mut tx,
+            audit::Entity::Case,
+            case_id,
+            actor,
+            "name",
+            &current_name,
+            name,
+        )
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE cases
+            SET status = $1, review_reason = '', reviewed_by = $2, reviewed_at = $3
+          WHERE id = $4",
+    )
+    .bind(CaseStatus::Open.slug())
+    .bind(actor)
+    .bind(now_stamp())
+    .bind(case_id)
+    .execute(&mut *tx)
+    .await?;
+    audit::record_in_transaction(
+        &mut tx,
+        audit::Entity::Case,
+        case_id,
+        actor,
+        "status",
+        &status,
+        CaseStatus::Open.slug(),
+    )
+    .await?;
+    let newly_assigned = match manager {
+        Some(user_id) => {
+            let change = [(
+                user_id.to_string(),
+                Some(CasePreset::Manager.capabilities()),
+            )];
+            case_team::apply_in(&mut tx, case_id, &change, actor)
+                .await
+                .map_err(|error| match error {
+                    case_team::Error::Database(error) => AcceptError::Database(error),
+                    other => AcceptError::Refused(other.to_string()),
+                })?
+        }
+        None => Vec::new(),
+    };
+    tx.commit().await?;
+    Ok(newly_assigned)
+}
+
+pub async fn counts(user: &User, include_all: bool) -> Result<CaseCounts, sqlx::Error> {
+    let mine: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cases c
+         WHERE c.status <> $2
+           AND EXISTS (SELECT 1 FROM case_assignments a
+                       WHERE a.case_id = c.id AND a.user_id = $1 AND a.capability = $3)",
+    )
+    .bind(&user.id)
+    .bind(CaseStatus::Withdrawn.slug())
+    .bind(CaseCapability::ViewCase.slug())
+    .fetch_one(pool())
+    .await?;
+    let all = if include_all {
+        Some(
+            sqlx::query_scalar("SELECT count(*) FROM cases")
+                .fetch_one(pool())
+                .await?,
+        )
+    } else {
+        None
+    };
+    Ok(CaseCounts { mine, all })
+}
+
 pub async fn caseworkers() -> Result<Vec<Caseworker>, sqlx::Error> {
     sqlx::query_as::<_, (String, String, i64)>(&format!(
         "SELECT u.id, btrim(u.first_name || ' ' || u.last_name),
@@ -518,7 +628,11 @@ pub async fn caseworkers() -> Result<Vec<Caseworker>, sqlx::Error> {
     .await
     .map(|rows| {
         rows.into_iter()
-            .map(|(id, name, open_cases)| Caseworker { id, name, open_cases })
+            .map(|(id, name, open_cases)| Caseworker {
+                id,
+                name,
+                open_cases,
+            })
             .collect()
     })
 }

@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_navigate, use_query_map};
+use leptos_router::NavigateOptions;
 
 use crate::components::admin_case_team::CaseAccessDenied;
 use crate::components::admin_cases::{short_date, CaseRequestReview};
@@ -10,6 +11,7 @@ use crate::components::case_overview::CaseOverview;
 use crate::components::case_questionnaires::{intake_status, CaseIntakeTaskSummary};
 use crate::components::case_tabs::{CaseTab, CaseTabBar};
 use crate::components::change_log::ChangeLog;
+use crate::components::design::{icon, Icon, BTN, BTN_SM};
 use crate::components::guard::require_login;
 use crate::components::layout::Layout;
 use crate::components::legal_memos::LegalTab;
@@ -23,7 +25,7 @@ use crate::pages::case_notes::CaseNotesPanel;
 use crate::server_fns::audit::AuditScope;
 use crate::server_fns::capabilities::CaseCapability;
 use crate::server_fns::case_properties::{self, CaseProperty};
-use crate::server_fns::cases::{self, Case, CaseStatus, CaseSummary};
+use crate::server_fns::cases::{self, Case, CaseCounts, CaseStatus, CaseSummary};
 use crate::server_fns::documents::{self, CaseDocument, CaseDocumentListing};
 use crate::server_fns::err_text;
 use crate::server_fns::users::{search_users, AccountRole, UserSummary};
@@ -56,8 +58,6 @@ pub(crate) fn case_documents_sharepoint_link(found: &CaseDocumentListing) -> Any
     }
 }
 
-/// How many cases the list loads per "page" (each "Show more" click grows the
-/// visible window by this much).
 const PAGE_SIZE: i64 = 10;
 const MAX_REQUEST: i64 = 100;
 
@@ -188,6 +188,14 @@ async fn upload_document_file(
 }
 
 fn status_pill(status: CaseStatus) -> impl IntoView {
+    status_pill_styled(
+        status,
+        "px-2 py-0.5 text-xs font-medium",
+        status.badge_classes(),
+    )
+}
+
+fn status_pill_styled(status: CaseStatus, size: &str, tone: &str) -> impl IntoView {
     let icon = match status {
         CaseStatus::Open => view! {
             <svg viewBox="0 0 16 16" class="h-2 w-2" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"></circle></svg>
@@ -207,7 +215,7 @@ fn status_pill(status: CaseStatus) -> impl IntoView {
         .into_any(),
     };
     view! {
-        <span class=format!("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium {}", status.badge_classes())>
+        <span class=format!("inline-flex shrink-0 items-center gap-1.5 rounded-full {size} {tone}")>
             {icon}
             {status.label()}
         </span>
@@ -228,11 +236,21 @@ impl CaseScope {
         }
     }
 
-
     fn empty_text(self) -> &'static str {
         match self {
             CaseScope::Mine => "You have no cases yet.",
             CaseScope::All => "No cases found.",
+        }
+    }
+
+    fn href(self, case: Option<&str>, tab: CaseTab) -> String {
+        match (self, case) {
+            (CaseScope::Mine, Some(id)) => tab.href(id),
+            (CaseScope::All, Some(id)) => {
+                format!("/admin/cases/{}?tab={}", encode_query(id), tab.slug())
+            }
+            (CaseScope::Mine, None) => "/cases".to_string(),
+            (CaseScope::All, None) => "/admin/cases".to_string(),
         }
     }
 }
@@ -244,7 +262,7 @@ pub fn CaseHomePage() -> impl IntoView {
     let reload = RwSignal::new(0u32);
     require_login(state, move || {
         view! {
-            <Layout title="Cases".to_string()>
+            <Layout title="Cases".to_string() hide_heading=true>
                 <CaseWorkspace scope=CaseScope::Mine selected=selected reload=reload />
             </Layout>
         }
@@ -252,37 +270,35 @@ pub fn CaseHomePage() -> impl IntoView {
     })
 }
 
+const PENDING_BADGE: &str =
+    "rounded-full bg-primary-100 px-[7px] text-xs font-bold leading-[19px] text-caution-800";
+
 #[component]
 fn CaseScopeSwitch(
     scope: CaseScope,
-    my_count: RwSignal<Option<i64>>,
-    all_count: RwSignal<Option<i64>>,
+    counts: RwSignal<Option<CaseCounts>>,
     selected: RwSignal<Option<String>>,
     tab: RwSignal<CaseTab>,
     on_current: Callback<()>,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let pending = move || state.cases_pending_review.get() + state.admin_case_request_pending.get();
-    let link = move |target: CaseScope, label: &'static str, count: RwSignal<Option<i64>>| {
+    let link = move |target: CaseScope, label: &'static str| {
         let current = target == scope;
-        let href = move || match (current, selected.get()) {
-            (false, Some(id)) => match target {
-                CaseScope::Mine => tab.get().href(&id),
-                CaseScope::All => format!(
-                    "/admin/cases/{}?tab={}",
-                    encode_query(&id),
-                    tab.get().slug()
-                ),
-            },
-            _ => match target {
-                CaseScope::Mine => "/cases".to_string(),
-                CaseScope::All => "/admin/cases".to_string(),
-            },
+        let href = move || {
+            let case = selected.get().filter(|_| !current);
+            target.href(case.as_deref(), tab.get())
+        };
+        let count = move || {
+            counts.get().and_then(|counts| match target {
+                CaseScope::Mine => Some(counts.mine),
+                CaseScope::All => counts.all,
+            })
         };
         let class = if current {
-            "flex flex-1 items-center justify-center gap-1.5 rounded-full bg-primary-500/15 px-3 py-1.5 font-semibold text-primary-300"
+            "flex min-h-10 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-peach-100 text-[14px] font-semibold text-primary-700 shadow-[inset_0_0_0_1px_var(--color-peach-200)]"
         } else {
-            "flex flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-1.5 font-semibold text-slate-400 hover:text-slate-200"
+            "flex min-h-10 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-[14px] font-semibold text-slate-400 hover:bg-sand-100"
         };
         view! {
             <A
@@ -295,23 +311,18 @@ fn CaseScopeSwitch(
                 attr:class=class
             >
                 {label}
-                {move || count.get().map(|n| view! { <span class="font-medium opacity-80">{n}</span> })}
+                {move || count().map(|n| view! { <span class="font-medium opacity-80">{n}</span> })}
                 {move || (target == CaseScope::All && pending() > 0).then(|| view! {
-                    <span
-                        title="Waiting for review"
-                        class="rounded-full bg-amber-500/20 px-[7px] text-xs font-bold leading-[19px] text-amber-300"
-                    >
-                        {pending()}
-                    </span>
+                    <span title="Waiting for review" class=PENDING_BADGE>{pending()}</span>
                 })}
             </A>
         }
     };
     view! {
         <Show when=move || state.has_operations_admin_permissions()>
-            <nav aria-label="Which cases to show" class="flex gap-1 rounded-full border border-slate-700 bg-slate-900 p-1 text-sm">
-                {link(CaseScope::Mine, "My cases", my_count)}
-                {link(CaseScope::All, "All cases", all_count)}
+            <nav aria-label="Which cases to show" class="flex gap-1 rounded-full border border-slate-800 bg-white p-1">
+                {link(CaseScope::Mine, "My cases")}
+                {link(CaseScope::All, "All cases")}
             </nav>
         </Show>
     }
@@ -327,14 +338,11 @@ pub fn CaseWorkspace(
     #[prop(optional, into)] idle_summary: Option<Signal<String>>,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
+    let navigate = use_navigate();
     let linked = use_query_map();
     let linked_case = StoredValue::new(selected.get_untracked());
     let linked_search = StoredValue::new(None::<String>);
-    // The folder open in the selected case's document browser, as a path
-    // relative to the case folder. Kept here so it survives the reload every
-    // case mutation triggers.
     let open_folder = RwSignal::new(String::new());
-    // Kept here so the open tab survives CaseDetail remounting on reload.
     let tab = RwSignal::new(
         linked
             .read_untracked()
@@ -355,28 +363,32 @@ pub fn CaseWorkspace(
         }
         current
     });
+    Effect::new(move |previous: Option<String>| {
+        let href = scope.href(selected.get().as_deref(), tab.get());
+        if previous.is_some_and(|previous| previous != href) {
+            navigate(
+                &href,
+                NavigateOptions {
+                    replace: true,
+                    scroll: false,
+                    ..Default::default()
+                },
+            );
+        }
+        href
+    });
 
-    // The fetched window of case summaries plus the total match count. `query`
-    // is bound to the input for instant feedback; `debounced_query` drives the
-    // actual fetch so we don't hit the server on every keystroke.
     let cases = RwSignal::new(Vec::<CaseSummary>::new());
     let total = RwSignal::new(0i64);
-    let my_count = RwSignal::new(None::<i64>);
-    let all_count = RwSignal::new(None::<i64>);
-    let (own_count, other_count, other_scope) = match scope {
-        CaseScope::Mine => (my_count, all_count, CaseScope::All),
-        CaseScope::All => (all_count, my_count, CaseScope::Mine),
-    };
+    let counts = RwSignal::new(None::<CaseCounts>);
     let query = RwSignal::new(String::new());
     let debounced_query = RwSignal::new(String::new());
-    // How many rows the current window requests; grows on "Show more".
     let window = RwSignal::new(PAGE_SIZE);
     let loading = RwSignal::new(true);
     let load_error = RwSignal::new(None::<String>);
-    // Shown after a withdrawal, since the case itself disappears from the list
-    // and would otherwise vanish with no acknowledgement.
     let notice = RwSignal::new(String::new());
     let request_generation = RwSignal::new(0u64);
+    let fetched = RwSignal::new(None::<CaseSummary>);
     let allowed = move || match scope {
         CaseScope::Mine => state.is_authenticated(),
         CaseScope::All => state.has_operations_admin_permissions(),
@@ -400,9 +412,6 @@ pub fn CaseWorkspace(
             }
             match result {
                 Ok((items, tot)) => {
-                    if unfiltered {
-                        let _ = own_count.try_set(Some(tot));
-                    }
                     let missing = (unfiltered && scope == CaseScope::Mine)
                         .then(|| linked_case.try_update_value(Option::take).flatten())
                         .flatten()
@@ -413,10 +422,16 @@ pub fn CaseWorkspace(
                         let _ = debounced_query.try_set(id);
                         return;
                     }
-                    let searched = linked_search.try_update_value(Option::take).flatten();
-                    if let Some(id) = searched.filter(|id| !items.iter().any(|c| &c.id == id)) {
-                        if selected.try_get_untracked().flatten().as_ref() == Some(&id) {
-                            let _ = selected.try_set(None);
+                    if let Some(id) = linked_search.try_update_value(Option::take).flatten() {
+                        match items.iter().find(|c| c.id == id) {
+                            Some(found) => {
+                                let _ = fetched.try_set(Some(found.clone()));
+                            }
+                            None => {
+                                if selected.try_get_untracked().flatten().as_ref() == Some(&id) {
+                                    let _ = selected.try_set(None);
+                                }
+                            }
                         }
                         let _ = query.try_set(String::new());
                         let _ = debounced_query.try_set(String::new());
@@ -434,19 +449,25 @@ pub fn CaseWorkspace(
         });
     });
 
+    let counts_generation = RwSignal::new(0u64);
     Effect::new(move |_| {
         reload.track();
         if !state.has_operations_admin_permissions() {
             return;
         }
+        counts_generation.update(|generation| *generation += 1);
+        let generation = counts_generation.get_untracked();
         spawn_local(async move {
-            if let Ok((_, tot)) = fetch_cases(other_scope, 0, 1, String::new()).await {
-                let _ = other_count.try_set(Some(tot));
+            let result = cases::load_case_counts().await;
+            if counts_generation.try_get_untracked() != Some(generation) {
+                return;
+            }
+            if let Ok(loaded) = result {
+                let _ = counts.try_set(Some(loaded));
             }
         });
     });
 
-    let fetched = RwSignal::new(None::<CaseSummary>);
     let fetching = RwSignal::new(false);
     let fetch_generation = RwSignal::new(0u64);
     Effect::new(move |_| {
@@ -539,9 +560,9 @@ pub fn CaseWorkspace(
                         on:click=move |_| selected.set(Some(case_id.clone()))
                         aria-current=move || is_selected.get().then_some("true")
                         class=move || {
-                            let base = "w-full rounded-2xl border px-4 py-3.5 text-left transition-colors";
+                            let base = "w-full rounded-2xl border px-3.5 py-3 text-left transition-colors";
                             if is_selected.get() {
-                                format!("{base} border-slate-800 bg-slate-900 pl-5 shadow-[inset_4px_0_0_var(--color-primary-600),0_4px_14px_rgba(80,60,30,0.06)]")
+                                format!("{base} border-slate-800 bg-slate-900 pl-[18px] shadow-[inset_4px_0_0_var(--color-primary-600),0_4px_14px_rgba(80,60,30,0.06)]")
                             } else {
                                 format!("{base} border-transparent hover:bg-slate-900")
                             }
@@ -552,16 +573,25 @@ pub fn CaseWorkspace(
                                 if is_selected.get() { "min-w-0 truncate font-bold" } else { "min-w-0 truncate font-semibold" }
                             }>{name}</span>
                             {date.map(|date| view! {
-                                <span class="shrink-0 text-xs text-slate-500">{date}</span>
+                                <span class="shrink-0 text-[12.5px] text-slate-500">{date}</span>
                             })}
                         </span>
                         <span class="mt-1.5 flex items-center gap-2">
-                            {status_pill(status)}
-                            <span class="min-w-0 truncate text-sm text-slate-500" title=owner_title>{owner}</span>
+                            {status_pill_styled(
+                                status,
+                                "px-[9px] py-px text-[12.5px] font-semibold",
+                                if status == CaseStatus::PendingReview {
+                                    "bg-primary-100 text-caution-800"
+                                } else {
+                                    status.badge_classes()
+                                },
+                            )}
+                            <span class="min-w-0 truncate text-[13.5px] text-slate-500" title=owner_title>{owner}</span>
                         </span>
                         {inactive.then(|| view! {
-                            <span class="mt-1.5 flex items-center gap-1.5 text-sm font-semibold text-rose-200">
-                                "\u{26a0} No activity 30+ days"
+                            <span class="mt-1.5 flex items-center gap-1.5 text-[13.5px] font-semibold text-danger-700">
+                                {icon(Icon::Warning, "h-3.5 w-3.5 shrink-0")}
+                                "No activity 30+ days"
                             </span>
                         })}
                     </button>
@@ -579,8 +609,15 @@ pub fn CaseWorkspace(
             return ().into_any();
         }
         let more = shown < tot;
+        let label = move || {
+            if loading.get() {
+                "Loading\u{2026}"
+            } else {
+                "Show more"
+            }
+        };
         view! {
-            <p class="mt-3 text-xs text-slate-500">
+            <p class="mt-2 hidden px-1 text-[13.5px] text-slate-500 lg:block">
                 "Showing " {shown} " of " {tot}
                 <Show when=move || more>
                     " \u{b7} "
@@ -588,12 +625,22 @@ pub fn CaseWorkspace(
                         type="button"
                         on:click=move |_| load_more()
                         prop:disabled=move || loading.get()
-                        class="font-semibold text-primary-300 hover:text-primary-200 disabled:opacity-50"
+                        class="font-semibold text-primary-300 hover:text-primary-800 disabled:opacity-50"
                     >
-                        {move || if loading.get() { "Loading\u{2026}" } else { "Show more" }}
+                        {label}
                     </button>
                 </Show>
             </p>
+            <Show when=move || more>
+                <button
+                    type="button"
+                    on:click=move |_| load_more()
+                    prop:disabled=move || loading.get()
+                    class=format!("{BTN} min-h-11 w-full lg:hidden")
+                >
+                    {label}
+                </button>
+            </Show>
         }
         .into_any()
     };
@@ -610,6 +657,19 @@ pub fn CaseWorkspace(
         }
     });
 
+    let summary_for = move |id: &str| {
+        cases
+            .with(|list| list.iter().find(|c| c.id == id).cloned())
+            .or_else(|| fetched.with(|found| found.clone().filter(|c| c.id == id)))
+    };
+    let review_target = Memo::new(move |_| {
+        let id = selected.get()?;
+        if scope != CaseScope::All || full_view.get().as_deref() == Some(id.as_str()) {
+            return None;
+        }
+        (summary_for(&id)?.status == CaseStatus::PendingReview).then_some(id)
+    });
+
     let detail = move || {
         let Some(id) = selected.get() else {
             return idle_pane.with_value(|pane| match pane {
@@ -622,39 +682,22 @@ pub fn CaseWorkspace(
                 .into_any(),
             });
         };
-        let found = cases
-            .with(|list| list.iter().find(|c| c.id == id).cloned())
-            .or_else(|| fetched.get().filter(|c| c.id == id));
-        let Some(c) = found else {
+        let Some(c) = summary_for(&id) else {
             if loading.get() || fetching.get() {
                 return view! { <Loading label="Loading case\u{2026}" /> }.into_any();
             }
             return view! { <p class="text-sm text-slate-400">"Case not found."</p> }.into_any();
         };
-        let pending = scope == CaseScope::All && c.status == CaseStatus::PendingReview;
-        let reviewing_full = full_view.get().as_deref() == Some(id.as_str());
-        if pending && !reviewing_full {
-            return view! {
-                <CaseRequestReview
-                    case_id=c.id.clone()
-                    reload=reload
-                    on_open_full=Callback::new(move |_| {
-                        full_view.set(selected.get_untracked());
-                        tab.set(CaseTab::Intake);
-                    })
-                />
-            }
-            .into_any();
-        }
-        let back_to_review = pending.then(|| view! {
-            <button
-                type="button"
-                on:click=move |_| full_view.set(None)
-                class="mb-4 inline-flex items-center gap-1.5 rounded-full border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-800"
-            >
-                "\u{2190} Back to the request"
-            </button>
-        });
+        let back_to_review = (scope == CaseScope::All && c.status == CaseStatus::PendingReview)
+            .then(|| view! {
+                <button
+                    type="button"
+                    on:click=move |_| full_view.set(None)
+                    class="mb-4 inline-flex items-center gap-1.5 rounded-full border border-slate-700 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-800"
+                >
+                    "\u{2190} Back to the request"
+                </button>
+            });
         let body = if c.capabilities.contains(&CaseCapability::ViewCase) {
             view! {
                 <CaseDetail
@@ -672,6 +715,22 @@ pub fn CaseWorkspace(
         view! { {back_to_review} {body} }.into_any()
     };
 
+    let pane = move || match review_target.get() {
+        Some(id) => view! {
+            <CaseRequestReview
+                case_id=id
+                reload=reload
+                on_open_full=Callback::new(move |_| {
+                    full_view.set(selected.get_untracked());
+                    tab.set(CaseTab::Intake);
+                })
+                on_decided=Callback::new(move |message: String| notice.set(message))
+            />
+        }
+        .into_any(),
+        None => detail(),
+    };
+
     let mut on_search = debounce(std::time::Duration::from_secs(1), move |val: String| {
         window.set(PAGE_SIZE);
         debounced_query.set(val);
@@ -683,21 +742,24 @@ pub fn CaseWorkspace(
     };
 
     view! {
-        <div class="grid gap-6 lg:grid-cols-[22rem_1fr]">
-            <div
-                class="space-y-3 lg:block"
-                class:hidden=move || selected.get().is_some() || show_idle.get()
-            >
-                <A
-                    href="/cases/new"
-                    attr:class="inline-flex items-center rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-950"
-                >
-                    "+ New case"
-                </A>
+        <div class="grid items-start gap-8 lg:grid-cols-[20rem_minmax(0,1fr)]">
+            <div class=move || {
+                if selected.get().is_some() || show_idle.get() {
+                    "hidden flex-col gap-3 lg:flex"
+                } else {
+                    "flex flex-col gap-3"
+                }
+            }>
+                <div class="flex items-center justify-between gap-2">
+                    <h1 class="font-serif text-[26px] font-semibold text-slate-200">"Cases"</h1>
+                    <A href="/cases/new" attr:class=BTN_SM>
+                        {icon(Icon::Plus, "h-4 w-4 shrink-0")}
+                        "New case"
+                    </A>
+                </div>
                 <CaseScopeSwitch
                     scope=scope
-                    my_count=my_count
-                    all_count=all_count
+                    counts=counts
                     selected=selected
                     tab=tab
                     on_current=Callback::new(move |_| close_pane())
@@ -717,34 +779,38 @@ pub fn CaseWorkspace(
                     </div>
                 </Show>
                 <div class="flex items-baseline justify-between gap-2 px-1 pt-1">
-                    <h2 class="text-[14.5px] font-bold text-slate-200">{scope.heading()}</h2>
+                    <h2 class="font-sans text-[14.5px] font-bold text-slate-200">{scope.heading()}</h2>
                     <span class="text-[13.5px] text-slate-500">"Latest activity first"</span>
                 </div>
-                <input
-                    type="search"
-                    aria-label="Search by case, client or ID"
-                    class="w-full rounded-full border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
-                    placeholder="Search by case, client or ID"
-                    prop:value=move || query.get()
-                    on:input=move |ev| {
-                        let val = event_target_value(&ev);
-                        query.set(val.clone());
-                        on_search(val);
-                    }
-                />
-                <div class="space-y-1">{cases_list}</div>
+                <div class="relative">
+                    {icon(Icon::Search, "pointer-events-none absolute left-4 top-[13px] h-4 w-4 text-slate-500")}
+                    <input
+                        type="search"
+                        aria-label="Search by case, client or ID"
+                        class="min-h-[42px] w-full rounded-full border border-slate-700 bg-white pr-4 pl-[42px] text-[14.5px] text-slate-200 placeholder:text-slate-500 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+                        placeholder="Search by case, client or ID"
+                        prop:value=move || query.get()
+                        on:input=move |ev| {
+                            let val = event_target_value(&ev);
+                            linked_search.set_value(None);
+                            query.set(val.clone());
+                            on_search(val);
+                        }
+                    />
+                </div>
+                <div class="flex flex-col gap-1">{cases_list}</div>
                 {footer}
                 {idle_summary.filter(|_| has_idle_pane).map(|summary| view! {
                     <button
                         type="button"
                         on:click=move |_| show_idle.set(true)
-                        class="flex w-full items-center gap-2.5 rounded-2xl border border-slate-800 bg-slate-900 px-4 py-3 text-left lg:hidden"
+                        class="flex w-full items-center gap-2.5 rounded-2xl border border-slate-800 bg-white px-4 py-3 text-left lg:hidden"
                     >
                         <span class="min-w-0 flex-1">
                             <span class="block font-semibold text-slate-200">"Admin overview"</span>
                             <span class="text-[13.5px] text-slate-500">{move || summary.get()}</span>
                         </span>
-                        <span aria-hidden="true" class="text-slate-500">"\u{203a}"</span>
+                        {icon(Icon::ChevronRight, "h-4 w-4 shrink-0 text-slate-500")}
                     </button>
                 })}
             </div>
@@ -760,7 +826,7 @@ pub fn CaseWorkspace(
                         "\u{2190} Back to cases"
                     </button>
                 </Show>
-                {detail}
+                {pane}
             </div>
         </div>
     }

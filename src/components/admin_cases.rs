@@ -6,13 +6,11 @@ use leptos_router::components::A;
 
 use crate::components::design::{
     icon, Icon, BTN, BTN_PRIMARY, BTN_SM, CARD, CARD_HEAD, CARD_PAD, FIELD, HINT, INPUT, LBL,
-    SERIF_H1, SERIF_H2,
+    SERIF_H2,
 };
 use crate::helpers::format::date_parts;
-use crate::server_fns::capabilities::CasePreset;
-use crate::server_fns::case_team::save_case_team;
 use crate::server_fns::cases::{
-    case_request_details, list_caseworkers, list_pending_case_requests, set_case_name,
+    accept_case_request, case_request_details, list_caseworkers, list_pending_case_requests,
     set_case_review_decision, CaseRequestInfo, Caseworker, PendingCaseRequest,
 };
 use crate::server_fns::err_text;
@@ -150,21 +148,21 @@ pub fn CaseRequests(
                             move || selected.get().as_deref() == Some(case_id.as_str())
                         };
                         view! {
-                            <li class="border-t border-amber-500/20">
+                            <li class="border-t border-primary-100 first:border-t-0">
                                 <button
                                     type="button"
                                     on:click=move |_| selected.set(Some(case_id.clone()))
                                     aria-current=move || is_selected().then_some("true")
-                                    class="flex min-h-[52px] w-full items-center gap-2.5 px-1 py-2.5 text-left aria-[current=true]:font-bold"
+                                    class="group my-0.5 flex min-h-[52px] w-full items-center gap-2.5 rounded-xl px-1 py-2.5 text-left aria-[current=true]:bg-white aria-[current=true]:pl-3.5 aria-[current=true]:shadow-[inset_4px_0_0_var(--color-primary-600),0_4px_14px_rgba(80,60,30,0.06)]"
                                 >
                                     <span class="min-w-0 flex-1">
-                                        <span class="block truncate text-[14.5px] font-semibold text-slate-200">{title}</span>
+                                        <span class="block truncate text-[14.5px] font-semibold text-slate-200 group-aria-[current=true]:font-bold">{title}</span>
                                         <span class="text-[13.5px] text-slate-500">
                                             {source}
                                             {date.map(|date| format!(" \u{b7} {date}"))}
                                         </span>
                                     </span>
-                                    {icon(Icon::ArrowRight, "h-4 w-4 shrink-0 text-slate-500")}
+                                    {icon(Icon::ChevronRight, "h-4 w-4 shrink-0 text-slate-500")}
                                 </button>
                             </li>
                         }
@@ -181,6 +179,7 @@ pub fn CaseRequestReview(
     case_id: String,
     reload: RwSignal<u32>,
     on_open_full: Callback<()>,
+    on_decided: Callback<String>,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let case_id = StoredValue::new(case_id);
@@ -189,18 +188,29 @@ pub fn CaseRequestReview(
     let name = RwSignal::new(String::new());
     let assignee = RwSignal::new(String::new());
     let saving = RwSignal::new(false);
+    let decided = RwSignal::new(false);
+    let busy = move || saving.get() || decided.get();
     let error = RwSignal::new(None::<String>);
     let declining = RwSignal::new(false);
     let reason = RwSignal::new(String::new());
+    let site_admin = state.is_site_admin();
 
+    let details_generation = RwSignal::new(0u64);
     Effect::new(move |_| {
         reload.track();
+        details_generation.update(|generation| *generation += 1);
+        let generation = details_generation.get_untracked();
         spawn_local(async move {
             let result = case_request_details(case_id.get_value())
                 .await
                 .map_err(err_text);
+            if details_generation.try_get_untracked() != Some(generation) {
+                return;
+            }
             if let Ok(Some(info)) = &result {
-                let _ = name.try_set(info.case.name.clone());
+                if name.try_with_untracked(String::is_empty) == Some(true) {
+                    let _ = name.try_set(info.case.name.clone());
+                }
             }
             let _ = details.try_set(Some(result));
         });
@@ -213,46 +223,31 @@ pub fn CaseRequestReview(
         });
     });
 
-    let finish = move |message: Option<String>| {
+    let finish = move |message: String| {
+        let _ = decided.try_set(true);
         let _ = saving.try_set(false);
-        let _ = error.try_set(message);
+        on_decided.run(message);
         reload.update(|r| *r += 1);
         state.refresh_badges();
     };
 
     let accept = move |_| {
-        let Some(Ok(Some(info))) = details.get_untracked() else {
-            return;
-        };
         let new_name = name.get_untracked().trim().to_string();
         if new_name.is_empty() {
             error.set(Some("Give the case a name.".to_string()));
             return;
         }
-        let rename = (new_name != info.case.name).then_some(new_name);
-        let assign = Some(assignee.get_untracked()).filter(|id| !id.is_empty());
         saving.set(true);
         error.set(None);
         spawn_local(async move {
-            let id = case_id.get_value();
-            if let Err(e) = set_case_review_decision(id.clone(), true, String::new()).await {
-                let _ = error.try_set(Some(err_text(e)));
-                let _ = saving.try_set(false);
-                return;
-            }
-            let mut problems = Vec::new();
-            if let Some(new_name) = rename {
-                if let Err(e) = set_case_name(id.clone(), new_name).await {
-                    problems.push(format!("The case was accepted but not renamed: {}", err_text(e)));
+            match accept_case_request(case_id.get_value(), new_name, assignee.get_untracked()).await
+            {
+                Ok(message) => finish(message),
+                Err(e) => {
+                    let _ = error.try_set(Some(err_text(e)));
+                    let _ = saving.try_set(false);
                 }
             }
-            if let Some(user_id) = assign {
-                let change = vec![(user_id, Some(CasePreset::Manager.capabilities()))];
-                if let Err(e) = save_case_team(id, change, String::new()).await {
-                    problems.push(format!("The case was accepted but not assigned: {}", err_text(e)));
-                }
-            }
-            finish((!problems.is_empty()).then(|| problems.join(" ")));
         });
     };
 
@@ -268,7 +263,7 @@ pub fn CaseRequestReview(
         error.set(None);
         spawn_local(async move {
             match set_case_review_decision(case_id.get_value(), false, text).await {
-                Ok(()) => finish(None),
+                Ok(()) => finish("Case declined. The client was told why.".to_string()),
                 Err(e) => {
                     let _ = error.try_set(Some(err_text(e)));
                     let _ = saving.try_set(false);
@@ -288,9 +283,13 @@ pub fn CaseRequestReview(
 
     move || {
         let info = match details.get() {
-            None => return view! { <p class="text-sm text-slate-500">"Loading request\u{2026}"</p> }.into_any(),
+            None => {
+                return view! { <p class="text-sm text-slate-500">"Loading request\u{2026}"</p> }
+                    .into_any()
+            }
             Some(Err(message)) => {
-                return view! { <p class="text-sm text-rose-300" role="alert">{message}</p> }.into_any()
+                return view! { <p class="text-sm text-rose-300" role="alert">{message}</p> }
+                    .into_any()
             }
             Some(Ok(None)) => {
                 return view! { <p class="text-sm text-slate-400">"Case not found."</p> }.into_any()
@@ -312,8 +311,8 @@ pub fn CaseRequestReview(
         let possible_match = info.possible_match.clone().map(|found| {
             let reasons = found.reasons.join(", ");
             view! {
-                <div role="note" class="flex items-start gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3.5">
-                    {icon(Icon::Warning, "mt-0.5 h-4 w-4 shrink-0 text-amber-300")}
+                <div role="note" class="flex items-start gap-3 rounded-2xl border border-caution-300 bg-primary-50 px-4 py-3.5">
+                    {icon(Icon::Warning, "mt-0.5 h-4 w-4 shrink-0 text-caution-800")}
                     <span class="flex-1">
                         <span class="block font-bold text-slate-200">
                             "Possible match: contact \u{201c}" {found.name} "\u{201d}"
@@ -343,7 +342,10 @@ pub fn CaseRequestReview(
                     </span>
                 })
                 .collect_view();
-            facts.push(row("Support needed", view! { <div>{pills}</div> }.into_any()));
+            facts.push(row(
+                "Support needed",
+                view! { <div>{pills}</div> }.into_any(),
+            ));
         }
         if !info.summary.trim().is_empty() {
             facts.push(row(
@@ -352,22 +354,29 @@ pub fn CaseRequestReview(
             ));
         }
         let has_facts = !facts.is_empty();
-        let hint = format!(
-            "Accepting opens the case, renames it if you changed the name, assigns the caseworker you pick as a manager, and emails the people on the case, including {first}, that it was accepted and the case team will be in touch."
-        );
+        let hint = if site_admin {
+            format!(
+                "Accepting opens the case under this name, assigns the caseworker you pick as a manager, and emails the people on the case, including {first}, that it was accepted and the case team will be in touch."
+            )
+        } else {
+            format!(
+                "Accepting opens the case under this name and emails the people on the case, including {first}, that it was accepted. Picking a caseworker requests access for them; a site admin approves it."
+            )
+        };
 
         view! {
             <div class="flex flex-col gap-5">
                 <div>
                     <p class="flex flex-wrap items-center gap-2">
-                        <span class="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-[11px] py-[3px] text-[13px] font-semibold text-amber-300">
+                        <span class="inline-flex items-center gap-1.5 rounded-full bg-primary-100 px-[11px] py-[3px] text-[13px] font-semibold text-caution-800">
+                            {icon(Icon::Clock, "h-2.5 w-2.5")}
                             "Pending case request"
                         </span>
                         <span class="text-[13.5px] text-slate-500">
                             {source} {when.map(|when| format!(" \u{b7} {when}"))}
                         </span>
                     </p>
-                    <h2 class=format!("mt-2.5 {SERIF_H1}")>{heading}</h2>
+                    <h2 class="mt-2.5 font-serif text-[34px] font-semibold leading-tight text-slate-200">{heading}</h2>
                 </div>
                 {possible_match}
                 <section class=format!("{CARD} {CARD_PAD}")>
@@ -429,7 +438,7 @@ pub fn CaseRequestReview(
                                 rows="2"
                                 class=INPUT
                                 placeholder="e.g. Outside our service area; referred to Lakeside Legal Aid."
-                                prop:disabled=move || saving.get()
+                                prop:disabled=busy
                                 prop:value=move || reason.get()
                                 on:input=move |ev| reason.set(event_target_value(&ev))
                             ></textarea>
@@ -439,7 +448,7 @@ pub fn CaseRequestReview(
                         {move || if declining.get() {
                             view! {
                                 <div class="flex gap-2">
-                                    <button type="button" class=BTN prop:disabled=move || saving.get() on:click=confirm_decline>
+                                    <button type="button" class=BTN prop:disabled=busy on:click=confirm_decline>
                                         {move || if saving.get() { "Saving\u{2026}" } else { "Confirm decline" }}
                                     </button>
                                     <button
@@ -457,14 +466,14 @@ pub fn CaseRequestReview(
                             .into_any()
                         } else {
                             view! {
-                                <button type="button" class=BTN prop:disabled=move || saving.get() on:click=move |_| declining.set(true)>
+                                <button type="button" class=BTN prop:disabled=busy on:click=move |_| declining.set(true)>
                                     "Decline and choose a reason"
                                 </button>
                             }
                             .into_any()
                         }}
                         <Show when=move || !declining.get()>
-                            <button type="button" class=BTN_PRIMARY prop:disabled=move || saving.get() on:click=accept>
+                            <button type="button" class=BTN_PRIMARY prop:disabled=busy on:click=accept>
                                 {move || if saving.get() { "Saving\u{2026}" } else { "Accept and create case" }}
                             </button>
                         </Show>
