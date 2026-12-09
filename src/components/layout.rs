@@ -7,7 +7,6 @@ use crate::state::AppState;
 #[derive(Clone, Copy)]
 enum NavBadge {
     UnreadMessages,
-    PendingCaseWork,
     PendingUserWork,
 }
 
@@ -32,9 +31,6 @@ fn NavLink(
     };
     let unread = move || match badge {
         Some(NavBadge::UnreadMessages) => state.total_unread(),
-        Some(NavBadge::PendingCaseWork) => {
-            state.cases_pending_review.get() + state.admin_case_request_pending.get()
-        }
         Some(NavBadge::PendingUserWork) => {
             state.volunteer_requests_pending.get()
                 + state.admin_role_request_pending.get()
@@ -128,7 +124,7 @@ pub fn Layout(
                         </A>
 
                         <nav class="hidden xl:flex items-center gap-0.5">
-                            <NavLink href="/cases" also="/admin/cases" label="Cases" badge=NavBadge::PendingCaseWork />
+                            <NavLink href="/cases" also="/admin/cases" label="Cases" />
                             <NavLink href="/inbox" label="Case Chat" badge=NavBadge::UnreadMessages />
                             {move || if state.has_information_management_access() {
                                 view! {
@@ -191,7 +187,7 @@ pub fn Layout(
                         style="padding-bottom: 0.75rem"
                         on:click=close_menu
                     >
-                        <NavLink href="/cases" also="/admin/cases" label="Cases" badge=NavBadge::PendingCaseWork />
+                        <NavLink href="/cases" also="/admin/cases" label="Cases" />
                         <NavLink href="/inbox" label="Case Chat" badge=NavBadge::UnreadMessages />
                         {move || if state.has_information_management_access() {
                             view! {

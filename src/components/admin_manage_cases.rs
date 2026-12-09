@@ -3,14 +3,15 @@ use leptos::task::spawn_local;
 
 use crate::components::admin_cases::{short_date, CaseRequests, PendingRequests};
 use crate::components::admin_requests::AdminRequestCenter;
-use crate::components::design::{CARD, CARD_PAD, SERIF_PAGE_H2};
+use crate::components::design::{CARD, CARD_PAD, SERIF_H1};
 use crate::components::possible_duplicates::PossibleDuplicates;
 use crate::pages::cases::{CaseScope, CaseWorkspace};
 use crate::server_fns::admin_requests::{list_active_admin_requests_by_kind, AdminRequestKind};
 use crate::server_fns::cases::{admin_inactive_cases, InactiveCases};
 use crate::state::AppState;
 
-const COUNT_BADGE: &str = "rounded-full bg-amber-500/20 px-[7px] text-xs font-bold leading-[19px] text-amber-300";
+const COUNT_BADGE: &str =
+    "rounded-full bg-primary-100 px-[7px] text-xs font-bold leading-[19px] text-caution-800";
 
 #[component]
 pub fn ManageCases(
@@ -24,7 +25,10 @@ pub fn ManageCases(
     let permission_requests = move || state.admin_case_request_pending.get();
     let idle_summary = Signal::derive(move || {
         let count = permission_requests();
-        format!("{count} permission request{}", if count == 1 { "" } else { "s" })
+        format!(
+            "{count} permission request{}",
+            if count == 1 { "" } else { "s" }
+        )
     });
     view! {
         <CaseWorkspace
@@ -33,8 +37,8 @@ pub fn ManageCases(
             reload=reload
             idle_summary=idle_summary
             sidebar_top=move || view! {
-                <section class="rounded-2xl border border-amber-500/40 bg-amber-500/5 px-3.5 pt-3 pb-0.5">
-                    <h2 class="flex items-center gap-2 text-[14.5px] font-bold text-slate-200">
+                <section class="rounded-2xl border border-caution-300 bg-caution-50 px-3.5 pt-3 pb-0.5">
+                    <h2 class="flex items-center gap-2 font-sans text-[14.5px] font-bold text-slate-200">
                         "Pending case requests"
                         {move || {
                             let pending = requests.items.with(Vec::len);
@@ -66,15 +70,26 @@ fn AdminOverview(
     let state = expect_context::<AppState>();
     let inactive = RwSignal::new(InactiveCases::default());
     let permission_since = RwSignal::new(None::<String>);
+    let generation = RwSignal::new(0u64);
     Effect::new(move |_| {
         reload.track();
+        generation.update(|current| *current += 1);
+        let mine = generation.get_untracked();
+        let current = move || generation.try_get_untracked() == Some(mine);
         spawn_local(async move {
-            if let Ok(summary) = admin_inactive_cases().await {
+            let summary = admin_inactive_cases().await;
+            if !current() {
+                return;
+            }
+            if let Ok(summary) = summary {
                 let _ = inactive.try_set(summary);
             }
-            if let Ok(active) =
-                list_active_admin_requests_by_kind(AdminRequestKind::CaseCapabilities).await
-            {
+            let active =
+                list_active_admin_requests_by_kind(AdminRequestKind::CaseCapabilities).await;
+            if !current() {
+                return;
+            }
+            if let Ok(active) = active {
                 let oldest = active.into_iter().map(|request| request.created_at).min();
                 let _ = permission_since.try_set(oldest);
             }
@@ -88,7 +103,7 @@ fn AdminOverview(
     view! {
         <div class="flex flex-col gap-5">
             <div>
-                <h2 class=SERIF_PAGE_H2>"Admin overview"</h2>
+                <h2 class=SERIF_H1>"Admin overview"</h2>
                 <p class="mt-1 text-slate-500">
                     "Pick a case or a request on the left. Admin work that isn't tied to one case lives here."
                 </p>
@@ -144,6 +159,7 @@ fn AdminOverview(
                     kind=AdminRequestKind::CaseCapabilities
                     is_site_admin=is_site_admin
                     reload=reload
+                    compact=true
                 />
             </section>
             <section class=format!("{CARD} {CARD_PAD}")>

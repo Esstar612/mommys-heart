@@ -29,16 +29,11 @@ pub fn AdminDashboardPage() -> impl IntoView {
 
 #[component]
 pub fn AdminCasesPage() -> impl IntoView {
-    admin_page(AdminWorkspace::Cases, None)
-}
-
-#[component]
-pub fn AdminCaseDetailPage() -> impl IntoView {
-    let params = use_params_map();
-    move || {
-        let case_id = params.read().get("id").filter(|id| !id.trim().is_empty());
-        admin_page(AdminWorkspace::Cases, case_id)
-    }
+    let case_id = use_params_map()
+        .read_untracked()
+        .get("id")
+        .filter(|id| !id.trim().is_empty());
+    admin_page(AdminWorkspace::Cases, case_id)
 }
 
 #[component]
@@ -127,11 +122,10 @@ fn admin_page(workspace: AdminWorkspace, selected_id: Option<String>) -> AnyView
             .into_any(),
         };
 
-        let tools = matches!(workspace, AdminWorkspace::Activity)
-            .then(|| view! { <AdminTools /> });
+        let tools = matches!(workspace, AdminWorkspace::Activity).then(|| view! { <AdminTools /> });
 
         view! {
-            <Layout title=title.to_string()>
+            <Layout title=title.to_string() hide_heading=matches!(workspace, AdminWorkspace::Cases)>
                 {content}
                 {tools}
             </Layout>
