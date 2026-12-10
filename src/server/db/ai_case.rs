@@ -55,6 +55,7 @@ pub struct NewAiAction {
 
 pub struct Completion<'a> {
     pub model: &'a str,
+    /// Also set when case documents were used; both need access to the case's documents.
     pub uses_legal_memos: bool,
     pub records_through: Option<DateTime<Utc>>,
     pub sources: &'a [NewSourceRecord],
@@ -389,7 +390,7 @@ pub async fn complete_plan(
         audit::Entity::Case,
         &run.case_id,
         &run.started_by_name,
-        "AI proposed action plan",
+        "AI recommended next steps",
         "",
         &format!("generated version {version}"),
         Visibility::VolunteerOnly,

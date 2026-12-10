@@ -37,6 +37,7 @@ coded_enum!(FactKind {
     ClientReport => ("client_report", "Client report"),
     ThirdParty => ("third_party", "Third-party statement"),
     CaseRecord => ("case_record", "Case record"),
+    Guide => ("guide", "Next-steps guide"),
 });
 
 coded_enum!(ActionPriority {
@@ -71,6 +72,8 @@ coded_enum!(SourceKind {
     Task => ("task", "Approved case plan"),
     Intake => ("intake", "Intake answers"),
     LegalMemo => ("legal_memo", "Legal memos"),
+    Document => ("document", "Uploaded documents"),
+    Guide => ("guide", "Next-steps guide"),
 });
 
 coded_enum!(EligibilityStatus {
@@ -79,13 +82,13 @@ coded_enum!(EligibilityStatus {
     Unknown => ("unknown", "Still unknown"),
 });
 
-pub const AI_NOT_CONFIGURED: &str = "AI isn't configured on this server.";
+pub const AI_NOT_CONFIGURED: &str = "AI case summaries aren't turned on or connected on this server.";
 pub const NOTHING_NEW: &str = "Nothing new since the last summary.";
 pub const CASE_DAILY_LIMIT: i32 = 6;
 pub const USER_DAILY_LIMIT: i32 = 20;
 pub const LEGAL_MEMO_RESTRICTED: &str =
-    "This version draws on legal memos you don't have access to.";
-pub const PRIVACY_NOTE: &str = "Free text staff and the client typed is sent to the AI service: note and legacy note text with addenda, the signup message and stated priorities, task titles and outcome notes, legal memo titles and sections, case fields such as the court and outcome, and staff's reasons for earlier decisions. Before it is sent, the names of the client, family members and other people on the case are replaced with their role, and email addresses, phone numbers and docket numbers are masked. Other details staff typed, such as addresses or places, may still reach the service. Staff names and professional contacts' names and organizations are sent as written. The service also receives intake answers picked from lists, dates and the case status. It does not receive birth dates or the case name.";
+    "This version draws on legal memos or case documents you don't have access to.";
+pub const PRIVACY_NOTE: &str = "Free text staff and the client typed is sent to the AI service: note and legacy note text with addenda, the signup message and stated priorities, task titles and outcome notes, legal memo titles and sections, case fields such as the court and outcome, and staff's reasons for earlier decisions. Before it is sent, the names of the client, family members and other people on the case are replaced with their role, and email addresses, phone numbers and docket numbers are masked. Other details staff typed, such as addresses or places, may still reach the service. Staff names and professional contacts' names and organizations are sent as written. The service also receives intake answers picked from lists, dates and the case status. Text from Word, PDF and text files uploaded to the case is sent too, with the masking above plus numbers of five or more digits, labeled birth dates and street addresses; other details in a document may still reach the service. It does not receive the birth dates recorded in the CRM or the case name.";
 pub const POTENTIALLY_ELIGIBLE: &str = "Potentially eligible, verification required";
 pub const ELIGIBILITY_ESTABLISHED: &str = "Criteria met according to documents on record";
 
@@ -446,7 +449,7 @@ pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnErro
             .map(crate::server::db::local_stamp)
             .unwrap_or_default(),
         newer_info,
-        ai_configured: AzureConfig::from_env().is_configured(),
+        ai_configured: crate::server::ai_case::available(&AzureConfig::from_env()),
         can_edit,
     })
 }
@@ -739,7 +742,6 @@ pub async fn plan_history(case_id: String) -> Result<Vec<PlanView>, ServerFnErro
 
 #[server(prefix = "/api")]
 pub async fn ai_sources(case_id: String) -> Result<AiSourceList, ServerFnError> {
-    use crate::helpers::new_case_folders::NEW_CASE_FOLDERS;
     use crate::server::db::ai_case;
 
     let user = authorize(&case_id).await?;
@@ -794,9 +796,9 @@ pub async fn ai_sources(case_id: String) -> Result<AiSourceList, ServerFnError> 
         draft_notes: ai_case::draft_note_count(&case_id)
             .await
             .map_err(db_error)?,
-        folders_not_connected: NEW_CASE_FOLDERS
+        folders_not_connected: crate::server::ai_case::documents::SKIPPED_FOLDERS
             .iter()
-            .map(|f| f.name.to_string())
+            .map(|f| f.to_string())
             .collect(),
         privacy_note: PRIVACY_NOTE.to_string(),
         restricted_message: summary
@@ -933,7 +935,8 @@ fn restrict_summary(mut view: SummaryView, can_view_evidence: bool) -> SummaryVi
         view.content = None;
         view.edits.clear();
         view.review_reason.clear();
-        view.sources.retain(|s| s.kind != SourceKind::LegalMemo);
+        view.sources
+            .retain(|s| !matches!(s.kind, SourceKind::LegalMemo | SourceKind::Document));
         view.restricted = true;
         view.restricted_message = LEGAL_MEMO_RESTRICTED.to_string();
     }
@@ -944,7 +947,8 @@ fn restrict_summary(mut view: SummaryView, can_view_evidence: bool) -> SummaryVi
 fn restrict_plan(mut view: PlanView, can_view_evidence: bool) -> PlanView {
     if view.uses_legal_memos && !can_view_evidence {
         view.actions.clear();
-        view.sources.retain(|s| s.kind != SourceKind::LegalMemo);
+        view.sources
+            .retain(|s| !matches!(s.kind, SourceKind::LegalMemo | SourceKind::Document));
         view.restricted = true;
         view.restricted_message = LEGAL_MEMO_RESTRICTED.to_string();
     }

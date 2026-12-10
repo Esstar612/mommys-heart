@@ -182,7 +182,7 @@ pub fn decision_tally(plan: &PlanView) -> String {
 
 pub fn plan_text(plan: &PlanView) -> String {
     let mut out = format!(
-        "AI Proposed Action Plan (version {}, generated {})\n{}\n",
+        "AI Recommended Next Steps (version {}, generated {})\n{}\n",
         plan.version_no.unwrap_or_default(),
         when_long(&plan.finished_at),
         plan_badge(plan)
@@ -338,7 +338,7 @@ pub fn AiPlanCard(ai: AiOverview) -> impl IntoView {
     let copied = RwSignal::new(String::new());
     move || match ai.data.get() {
         Some(ov) => plan_card(ai, ov, expanded, copied),
-        None => loading_card("AI Proposed Action Plan", ai),
+        None => loading_card("AI Recommended Next Steps", ai),
     }
 }
 
@@ -451,11 +451,17 @@ fn plan_card(
         let navigate = use_navigate();
         let history = plan_history_href(&case_id);
         let text = plan_text(&p);
+        let guide_navigate = navigate.clone();
         let mut items = vec![
             MenuItem {
-                label: "View plan history".to_string(),
+                label: "View next steps history".to_string(),
                 disabled: false,
                 run: Callback::new(move |_| navigate(&history, Default::default())),
+            },
+            MenuItem {
+                label: "Next-steps guide".to_string(),
+                disabled: false,
+                run: Callback::new(move |_| guide_navigate("/ai-guide", Default::default())),
             },
             MenuItem {
                 label: super::refresh_label(&ov),
@@ -495,7 +501,7 @@ fn plan_card(
 
     let header = card_header(CardHeader {
         heading_id: "ai-plan-heading",
-        title: "AI Proposed Action Plan",
+        title: "AI Recommended Next Steps",
         badge,
         state,
         facts,
@@ -519,7 +525,7 @@ fn plan_card(
 
     let notice = if generating {
         let text = if summary_generating {
-            "The plan starts once the summary is ready. Existing decisions on earlier actions are kept.".to_string()
+            "Next steps start once the summary is ready. Existing decisions on earlier actions are kept.".to_string()
         } else {
             format!("Proposing actions from {records}. Existing decisions on earlier actions are kept.")
         };
@@ -537,9 +543,9 @@ fn plan_card(
         )
     } else if failed {
         let message = if shown.is_some() {
-            "The plan couldn't be refreshed. Decisions and assigned tasks are unchanged."
+            "The next steps couldn't be refreshed. Decisions and assigned tasks are unchanged."
         } else {
-            "The plan couldn't be generated. Nothing was lost."
+            "The next steps couldn't be generated. Nothing was lost."
         };
         let refresh = shown.is_some();
         Some(
@@ -557,7 +563,7 @@ fn plan_card(
     } else if out_of_date && shown.is_some() {
         let since = shown.as_ref().map(|p| month_day(&p.finished_at)).unwrap_or_default();
         let message = format!(
-            "This plan doesn't include {} made since {since}: {}.",
+            "These next steps don't include {} made since {since}: {}.",
             super::plural(ov.newer_info.count, "update", "updates"),
             newer_breakdown(&ov.newer_info)
         );
@@ -582,7 +588,7 @@ fn plan_card(
         let action = if !ov.ai_configured {
             view! { <p class="text-slate-500">{AI_NOT_CONFIGURED}</p> }.into_any()
         } else if ov.can_edit {
-            view! { <p>{start_button("Generate action plan", false)}</p> }.into_any()
+            view! { <p>{start_button("Generate next steps", false)}</p> }.into_any()
         } else {
             view! { <p class="text-slate-500">"Someone who can edit this case can generate it."</p> }.into_any()
         };
