@@ -570,7 +570,7 @@ pub fn CaseWorkspace(
                     >
                         <span class="flex items-baseline justify-between gap-2">
                             <span class=move || {
-                                if is_selected.get() { "min-w-0 truncate font-bold" } else { "min-w-0 truncate font-semibold" }
+                                if is_selected.get() { "min-w-0 line-clamp-2 break-words text-[15.5px] font-bold" } else { "min-w-0 line-clamp-2 break-words text-[15.5px] font-semibold" }
                             }>{name}</span>
                             {date.map(|date| view! {
                                 <span class="shrink-0 text-[12.5px] text-slate-500">{date}</span>
@@ -755,7 +755,7 @@ pub fn CaseWorkspace(
     };
 
     view! {
-        <div class="grid items-start gap-8 lg:grid-cols-[20rem_minmax(0,1fr)]">
+        <div class="grid items-start gap-8 lg:grid-cols-[290px_minmax(0,1fr)]">
             <div node_ref=sidebar_ref class=move || {
                 if selected.get().is_some() || show_idle.get() {
                     "hidden flex-col gap-3 lg:sticky lg:top-[97px] lg:-mx-1 lg:flex lg:max-h-[calc(100dvh-193px)] lg:overflow-y-auto lg:overscroll-contain lg:scroll-smooth lg:px-1"
