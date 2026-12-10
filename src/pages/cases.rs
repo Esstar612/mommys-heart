@@ -741,13 +741,26 @@ pub fn CaseWorkspace(
         show_idle.set(false);
     };
 
+    let sidebar_ref = NodeRef::<leptos::html::Div>::new();
+    let search_header_ref = NodeRef::<leptos::html::Div>::new();
+    let raise_search = move || {
+        request_animation_frame(move || {
+            if let (Some(sidebar), Some(header)) = (sidebar_ref.get(), search_header_ref.get()) {
+                let top = header.offset_top();
+                if sidebar.scroll_top() < top {
+                    sidebar.set_scroll_top(top);
+                }
+            }
+        });
+    };
+
     view! {
         <div class="grid items-start gap-8 lg:grid-cols-[20rem_minmax(0,1fr)]">
-            <div class=move || {
+            <div node_ref=sidebar_ref class=move || {
                 if selected.get().is_some() || show_idle.get() {
-                    "hidden flex-col gap-3 lg:flex"
+                    "hidden flex-col gap-3 lg:sticky lg:top-[97px] lg:-mx-1 lg:flex lg:max-h-[calc(100dvh-193px)] lg:overflow-y-auto lg:overscroll-contain lg:scroll-smooth lg:px-1"
                 } else {
-                    "flex flex-col gap-3"
+                    "flex flex-col gap-3 lg:sticky lg:top-[97px] lg:-mx-1 lg:max-h-[calc(100dvh-193px)] lg:overflow-y-auto lg:overscroll-contain lg:scroll-smooth lg:px-1"
                 }
             }>
                 <div class="flex items-center justify-between gap-2">
@@ -778,28 +791,35 @@ pub fn CaseWorkspace(
                         </button>
                     </div>
                 </Show>
-                <div class="flex items-baseline justify-between gap-2 px-1 pt-1">
-                    <h2 class="font-sans text-[14.5px] font-bold text-slate-200">{scope.heading()}</h2>
-                    <span class="text-[13.5px] text-slate-500">"Latest activity first"</span>
+                <div node_ref=search_header_ref class="flex flex-col gap-3 bg-slate-950 pb-1 lg:sticky lg:top-0 lg:z-10">
+                    <div class="flex items-baseline justify-between gap-2 px-1 pt-1">
+                        <h2 class="font-sans text-[14.5px] font-bold text-slate-200">{scope.heading()}</h2>
+                        <span class="text-[13.5px] text-slate-500">"Latest activity first"</span>
+                    </div>
+                    <div class="relative">
+                        {icon(Icon::Search, "pointer-events-none absolute left-4 top-[13px] h-4 w-4 text-slate-500")}
+                        <input
+                            type="search"
+                            aria-label="Search by case, client or ID"
+                            class="min-h-[42px] w-full rounded-full border border-slate-700 bg-white pr-4 pl-[42px] text-[14.5px] text-slate-200 placeholder:text-slate-500 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+                            placeholder="Search by case, client or ID"
+                            prop:value=move || query.get()
+                            on:focus=move |_| raise_search()
+                            on:click=move |_| raise_search()
+                            on:input=move |ev| {
+                                raise_search();
+                                let val = event_target_value(&ev);
+                                linked_search.set_value(None);
+                                query.set(val.clone());
+                                on_search(val);
+                            }
+                        />
+                    </div>
                 </div>
-                <div class="relative">
-                    {icon(Icon::Search, "pointer-events-none absolute left-4 top-[13px] h-4 w-4 text-slate-500")}
-                    <input
-                        type="search"
-                        aria-label="Search by case, client or ID"
-                        class="min-h-[42px] w-full rounded-full border border-slate-700 bg-white pr-4 pl-[42px] text-[14.5px] text-slate-200 placeholder:text-slate-500 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
-                        placeholder="Search by case, client or ID"
-                        prop:value=move || query.get()
-                        on:input=move |ev| {
-                            let val = event_target_value(&ev);
-                            linked_search.set_value(None);
-                            query.set(val.clone());
-                            on_search(val);
-                        }
-                    />
+                <div class=("lg:min-h-[calc(100dvh-193px)]", move || !query.get().is_empty())>
+                    <div class="flex flex-col gap-1">{cases_list}</div>
+                    {footer}
                 </div>
-                <div class="flex flex-col gap-1">{cases_list}</div>
-                {footer}
                 {idle_summary.filter(|_| has_idle_pane).map(|summary| view! {
                     <button
                         type="button"
