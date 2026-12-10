@@ -42,9 +42,9 @@ fn date_time(stamp: &str) -> String {
 
 fn request_title(request: &PendingCaseRequest) -> String {
     if request.from_signup {
-        format!("New signup: {}", request.case.owner_full_name())
+        request.case.owner_full_name()
     } else {
-        format!("Case request: {}", request.case.name)
+        request.case.name.clone()
     }
 }
 
@@ -156,7 +156,7 @@ pub fn CaseRequests(
                                     class="group my-0.5 flex min-h-[52px] w-full items-center gap-2.5 rounded-xl px-1 py-2.5 text-left aria-[current=true]:bg-white aria-[current=true]:pl-3.5 aria-[current=true]:shadow-[inset_4px_0_0_var(--color-primary-600),0_4px_14px_rgba(80,60,30,0.06)]"
                                 >
                                     <span class="min-w-0 flex-1">
-                                        <span class="block truncate text-[14.5px] font-semibold text-slate-200 group-aria-[current=true]:font-bold">{title}</span>
+                                        <span class="block line-clamp-2 break-words text-[14.5px] font-semibold text-slate-200 group-aria-[current=true]:font-bold">{title}</span>
                                         <span class="text-[13.5px] text-slate-500">
                                             {source}
                                             {date.map(|date| format!(" \u{b7} {date}"))}
