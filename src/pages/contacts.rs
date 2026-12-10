@@ -1199,7 +1199,7 @@ fn ContactsDirectory() -> impl IntoView {
                 </p>
             </Show>
 
-            <div class="grid gap-5 lg:grid-cols-[22rem_minmax(0,1fr)]">
+            <div class="grid gap-5 lg:grid-cols-[18rem_minmax(0,1fr)]">
                 <aside class="space-y-4">
                     <input
                         class=INPUT
