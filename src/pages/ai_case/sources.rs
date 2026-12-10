@@ -186,7 +186,7 @@ pub fn AiSourcesPage() -> impl IntoView {
     let intro = Signal::derive(move || match data.get() {
         Some(Ok(list)) if list.summary_version.is_some() || list.plan_version.is_some() => {
             let part = |name: &str, v: Option<i32>| v.map(|v| format!("{name} (version {v})"));
-            let used = [part("AI Case Summary", list.summary_version), part("AI Proposed Action Plan", list.plan_version)]
+            let used = [part("AI Case Summary", list.summary_version), part("AI Recommended Next Steps", list.plan_version)]
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>()

@@ -33,7 +33,7 @@ const AUTO_FRESH_FOR_HOURS: i32 = 6;
 const AUTO_ACTOR: &str = "Automatic update";
 const NOTIFY_ACTOR: &str = "The AI assistant";
 const PLAN_CHANGED_DETAIL: &str =
-    "refreshed the proposed action plan, which has changes to review,";
+    "refreshed the recommended next steps, which have changes to review,";
 const MAX_STATEMENTS: usize = 12;
 const MAX_ACTIONS: usize = 6;
 const MAX_LIST_ITEMS: usize = 10;

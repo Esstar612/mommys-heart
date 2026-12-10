@@ -390,7 +390,7 @@ pub async fn complete_plan(
         audit::Entity::Case,
         &run.case_id,
         &run.started_by_name,
-        "AI proposed action plan",
+        "AI recommended next steps",
         "",
         &format!("generated version {version}"),
         Visibility::VolunteerOnly,

@@ -179,7 +179,7 @@ fn GuideManager(can_edit: bool) -> impl IntoView {
     view! {
             <div class="space-y-5">
                 <p class="max-w-3xl text-sm text-slate-400">
-                    "Common situations and their usual next steps, written and approved by the organization's attorneys. The AI proposed action plan is told to suggest a legal step only from an approved entry here, and only when the case records show the situation applies. A step that cites an entry but no case record is dropped. Each step still needs approval by the right reviewer, so check what it cites."
+                    "Common situations and their usual next steps, written and approved by the organization's attorneys. The AI is told to recommend a legal step only from an approved entry here, and only when the case records show the situation applies. A step that cites an entry but no case record is dropped. Each step still needs approval by the right reviewer, so check what it cites."
                 </p>
                 <Show when=move || !error.get().is_empty()>
                     <p role="alert" class="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm text-rose-300">{move || error.get()}</p>
@@ -198,7 +198,7 @@ fn GuideManager(can_edit: bool) -> impl IntoView {
                 {move || match entries.get() {
                     None => view! { <p class="text-sm text-slate-500">"Loading\u{2026}"</p> }.into_any(),
                     Some(list) if list.is_empty() => view! {
-                        <p class=PANEL>"No entries yet. Until an attorney approves some, the action plan has no guide to cite for legal steps."</p>
+                        <p class=PANEL>"No entries yet. Until an attorney approves some, the recommended next steps have no guide to cite for legal steps."</p>
                     }.into_any(),
                     Some(list) => view! {
                         <ul class="space-y-3">{list.into_iter().map(entry_card).collect_view()}</ul>
