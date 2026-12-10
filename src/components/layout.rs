@@ -115,7 +115,7 @@ pub fn Layout(
     view! {
         <div class="min-h-screen bg-slate-950 text-slate-100">
             <header class="sticky top-0 z-20 border-b border-slate-800 bg-slate-900/80 backdrop-blur">
-                <div class="mx-auto max-w-7xl px-4 sm:px-6">
+                <div class="mx-auto max-w-[90rem] px-4 sm:px-6 lg:px-8">
                     <div class="flex h-16 items-center gap-2 xl:gap-3">
                         <A href="/" attr:class="flex items-center gap-2 shrink-0">
                             <span class="grid h-8 w-8 place-items-center rounded-lg bg-primary-500/20 text-lg text-primary-400">
@@ -235,14 +235,14 @@ pub fn Layout(
                 </div>
             </header>
 
-            <main class="mx-auto max-w-7xl px-4 sm:px-6 py-8">
+            <main class="mx-auto max-w-[90rem] px-4 sm:px-6 lg:px-8 py-8">
                 {(!hide_heading).then(|| view! {
                     <h1 class="text-2xl font-semibold tracking-tight mb-6">{title}</h1>
                 })}
                 {children()}
             </main>
 
-            <footer class="mx-auto max-w-7xl px-4 sm:px-6 py-6 text-right text-xs text-slate-500">
+            <footer class="mx-auto max-w-[90rem] px-4 sm:px-6 lg:px-8 py-6 text-right text-xs text-slate-500">
                 {format!("v{}", env!("CARGO_PKG_VERSION"))}
             </footer>
         </div>
