@@ -14,7 +14,7 @@ use crate::components::guard::require_login;
 use crate::components::layout::Layout;
 use crate::components::loading::Loading;
 use crate::components::case_tabs::CaseTab;
-use crate::helpers::format::{clock_label, date_parts, encode_query, long_date};
+use crate::helpers::format::{clock_label, date_parts, encode_query, date_long};
 use crate::server_fns::case_notes::{
     add_case_note_addendum, admin_inspect_case_note_draft, case_note_access,
     create_case_note_draft, discard_case_note_draft, file_case_note_document,
@@ -360,7 +360,7 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
                     _ => format!(
                         "By {} · created {}, {} · urgency not calculated",
                         note.author,
-                        long_date(&note.created_at),
+                        date_long(&note.created_at),
                         clock_label(&note.created_at)
                     ),
                 };
@@ -382,7 +382,7 @@ pub fn CaseNotesPanel(case_id: String, can_add: bool) -> impl IntoView {
                 view! {
                     <li class=row_class>
                         <div>
-                            <p class="text-[15px] font-bold">{long_date(&note.activity_date)}</p>
+                            <p class="text-[15px] font-bold">{date_long(&note.activity_date)}</p>
                             <p class=format!("text-[13.5px] {MUTED}")>{interaction}</p>
                         </div>
                         <div class="min-w-0">
@@ -699,7 +699,7 @@ fn AddendaList(note: CaseNoteDetail) -> impl IntoView {
             view! {
                 <article class="rounded-[14px] border border-sand-300 bg-sand-50 px-4 py-3">
                     <div class="flex flex-wrap items-baseline justify-between gap-2">
-                        <h3 class="text-[15px] font-bold">{format!("Addendum, {}", long_date(&addendum.signed_at))}</h3>
+                        <h3 class="text-[15px] font-bold">{format!("Addendum, {}", date_long(&addendum.signed_at))}</h3>
                         <span class=format!("text-[13.5px] {MUTED}")>{format!("By {} · {}", addendum.author, clock_label(&addendum.signed_at))}</span>
                     </div>
                     <dl class="mt-2 space-y-2">
@@ -1441,8 +1441,8 @@ fn CaseNoteEditor(
         .unwrap_or_else(|| user_name.clone());
     let entry_date = initial
         .as_ref()
-        .map(|detail| long_date(&detail.created_at))
-        .unwrap_or_else(|| long_date(&today()));
+        .map(|detail| date_long(&detail.created_at))
+        .unwrap_or_else(|| date_long(&today()));
     let needs_fold = initial.as_ref().is_some_and(|detail| detail.form_version < 2);
     let start = initial.as_ref().map(|detail| {
         let mut draft = detail.draft.clone();
@@ -2417,7 +2417,7 @@ fn NoteSummary(
     let late = (!draft.delayed_entry_reason.is_empty()).then(|| draft.delayed_entry_reason.clone());
     let follow_ups = draft.follow_ups.clone();
     let has_follow_ups = !hide_follow_ups && !follow_ups.is_empty();
-    let mut byline = format!("By {} · Entered {}.", detail.author, long_date(&detail.created_at));
+    let mut byline = format!("By {} · Entered {}.", detail.author, date_long(&detail.created_at));
     if detail.state == CaseNoteState::Finalized {
         byline.push_str(" To correct it, add an addendum.");
     }

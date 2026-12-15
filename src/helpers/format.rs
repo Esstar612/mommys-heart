@@ -136,3 +136,5 @@ pub fn readable_stamp(stamp: &str) -> String {
         date_long(stamp)
     } else {
         format!("{}, {clock}", date_long(stamp))
+    }
+}
