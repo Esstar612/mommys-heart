@@ -5,24 +5,21 @@ use crate::helpers::visibility::Visibility;
 use crate::server::db::case_plan::{self, NewPlanAction, NewPlanTask};
 use crate::server::db::{audit, ids, local_stamp, pool};
 use crate::server_fns::ai_case::{
-    ActionArea, ActionDecision, ActionPriority, ActionView, AiRunState, AiRunStatus, AiTrigger,
+    ActionArea, ActionDecision, ActionPriority, ActionView, AiPart, AiRunState, AiRunStatus, AiTrigger,
     ApprovedTask, DecisionEdit, DecisionView, EligibilityCriterion, NewerInfo, PastAction, PlanProgress, PlanView,
     SourceKind, SourceRecordView, SummaryContent, SummaryEditInput, SummaryEditView,
-    SummaryReviewStatus, SummarySection, SummaryView, TeamAssignment, WhyFact,
+    SummaryReviewStatus, SummarySection, SummaryView, TeamAssignment, WhyFact, SUMMARY_FIRST,
 };
 use crate::server_fns::case_plan::PlanSource;
 use crate::server_fns::users::AccountRole;
 
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
-const ALREADY_GENERATING: &str = "An AI summary is already being generated for this case.";
+const ALREADY_GENERATING: &str = "This is already being generated for this case.";
+const SUMMARY_GENERATING: &str =
+    "The case summary is still being generated. Start the action plan once it's ready.";
 const ALREADY_DECIDED: &str = "This action already has a decision. Reload to see it.";
 const STALE_GENERATION_ERROR: &str = "Generation stopped before it finished. Try again.";
-
-pub struct GenerationIds {
-    pub summary_id: String,
-    pub plan_id: String,
-}
 
 pub struct NewSourceRecord {
     pub ref_id: String,
@@ -116,64 +113,74 @@ fn is_unique_violation(error: &sqlx::Error) -> bool {
 pub struct NewGeneration<'a> {
     pub case_id: &'a str,
     pub trigger: AiTrigger,
-    pub trigger_note: &'a str,
-    pub summary_prompt: &'a str,
-    pub plan_prompt: &'a str,
-    pub actor_user_id: Option<&'a str>,
+    pub prompt_version: &'a str,
+    pub actor_user_id: &'a str,
     pub actor: &'a str,
 }
 
-pub async fn start(run: NewGeneration<'_>) -> Result<GenerationIds, sqlx::Error> {
-    let mut tx = pool().begin().await?;
-    let summary_id = ids::opaque("ais");
-    let plan_id = ids::opaque("aip");
-    let inserted = async {
-        sqlx::query(
-            "INSERT INTO ai_case_summaries
-                 (id, case_id, trigger_kind, trigger_note, started_by_id, started_by_name,
-                  prompt_version)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(&summary_id)
-        .bind(run.case_id)
-        .bind(run.trigger.slug())
-        .bind(run.trigger_note)
-        .bind(run.actor_user_id)
-        .bind(run.actor)
-        .bind(run.summary_prompt)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "INSERT INTO ai_action_plans
-                 (id, case_id, summary_id, trigger_kind, trigger_note, started_by_id,
-                  started_by_name, prompt_version)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(&plan_id)
-        .bind(run.case_id)
-        .bind(&summary_id)
-        .bind(run.trigger.slug())
-        .bind(run.trigger_note)
-        .bind(run.actor_user_id)
-        .bind(run.actor)
-        .bind(run.plan_prompt)
-        .execute(&mut *tx)
-        .await
-    }
-    .await;
-    match inserted {
+fn started(result: Result<sqlx::postgres::PgQueryResult, sqlx::Error>) -> Result<(), sqlx::Error> {
+    match result {
         Err(error) if is_unique_violation(&error) => {
             Err(sqlx::Error::Protocol(ALREADY_GENERATING.into()))
         }
-        Err(error) => Err(error),
-        Ok(_) => {
-            tx.commit().await?;
-            Ok(GenerationIds {
-                summary_id,
-                plan_id,
-            })
-        }
+        other => other.map(|_| ()),
     }
+}
+
+pub async fn start_summary(run: NewGeneration<'_>) -> Result<String, sqlx::Error> {
+    let summary_id = ids::opaque("ais");
+    started(
+        sqlx::query(
+            "INSERT INTO ai_case_summaries
+                 (id, case_id, trigger_kind, started_by_id, started_by_name, prompt_version)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(&summary_id)
+        .bind(run.case_id)
+        .bind(run.trigger.slug())
+        .bind(run.actor_user_id)
+        .bind(run.actor)
+        .bind(run.prompt_version)
+        .execute(pool())
+        .await,
+    )?;
+    Ok(summary_id)
+}
+
+pub struct StartedPlan {
+    pub plan_id: String,
+    pub summary: SummaryView,
+}
+
+pub async fn start_plan(run: NewGeneration<'_>) -> Result<StartedPlan, sqlx::Error> {
+    if latest_run("ai_case_summaries", run.case_id)
+        .await?
+        .is_some_and(|r| r.status == AiRunStatus::Generating)
+    {
+        return Err(sqlx::Error::Protocol(SUMMARY_GENERATING.into()));
+    }
+    let Some(summary) = latest_ready_summary(run.case_id).await? else {
+        return Err(sqlx::Error::Protocol(SUMMARY_FIRST.into()));
+    };
+    let plan_id = ids::opaque("aip");
+    started(
+        sqlx::query(
+            "INSERT INTO ai_action_plans
+                 (id, case_id, summary_id, trigger_kind, started_by_id, started_by_name,
+                  prompt_version)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(&plan_id)
+        .bind(run.case_id)
+        .bind(&summary.id)
+        .bind(run.trigger.slug())
+        .bind(run.actor_user_id)
+        .bind(run.actor)
+        .bind(run.prompt_version)
+        .execute(pool())
+        .await,
+    )?;
+    Ok(StartedPlan { plan_id, summary })
 }
 
 struct LockedRun {
@@ -482,7 +489,6 @@ struct SummaryRow {
     version_no: Option<i32>,
     status: String,
     trigger_kind: String,
-    trigger_note: String,
     started_by_name: String,
     started_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
@@ -501,7 +507,7 @@ struct SummaryRow {
 }
 
 const SUMMARY_SELECT: &str = "SELECT id, case_id, version_no, status, trigger_kind,
-    trigger_note, started_by_name, started_at, finished_at, error, prompt_version, model, records_through,
+    started_by_name, started_at, finished_at, error, prompt_version, model, records_through,
     source_count, uses_legal_memos, content::text AS content, review_status, reviewed_by_name, reviewed_at,
     review_reason, (SELECT u.role FROM users u WHERE u.id = reviewed_by_id) AS reviewed_by_role
  FROM ai_case_summaries";
@@ -524,7 +530,6 @@ async fn summary_view(row: SummaryRow) -> Result<SummaryView, sqlx::Error> {
         version_no: row.version_no,
         status: AiRunStatus::from_slug(&row.status).unwrap_or(AiRunStatus::Failed),
         trigger: AiTrigger::from_slug(&row.trigger_kind).unwrap_or(AiTrigger::Manual),
-        trigger_note: row.trigger_note,
         started_by_name: row.started_by_name,
         started_at: local_stamp(row.started_at),
         finished_at: stamp(row.finished_at),
@@ -726,7 +731,6 @@ struct PlanRow {
     version_no: Option<i32>,
     status: String,
     trigger_kind: String,
-    trigger_note: String,
     started_by_name: String,
     started_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
@@ -739,7 +743,7 @@ struct PlanRow {
 }
 
 const PLAN_SELECT: &str = "SELECT id, case_id, summary_id, version_no, status, trigger_kind,
-    trigger_note, started_by_name, started_at, finished_at, error, prompt_version, model, records_through,
+    started_by_name, started_at, finished_at, error, prompt_version, model, records_through,
     source_count, uses_legal_memos
  FROM ai_action_plans";
 
@@ -751,7 +755,6 @@ async fn plan_view(row: PlanRow) -> Result<PlanView, sqlx::Error> {
         version_no: row.version_no,
         status: AiRunStatus::from_slug(&row.status).unwrap_or(AiRunStatus::Failed),
         trigger: AiTrigger::from_slug(&row.trigger_kind).unwrap_or(AiTrigger::Manual),
-        trigger_note: row.trigger_note,
         started_by_name: row.started_by_name,
         started_at: local_stamp(row.started_at),
         finished_at: stamp(row.finished_at),
@@ -1319,65 +1322,33 @@ pub async fn newer_info(case_id: &str, since: DateTime<Utc>) -> Result<NewerInfo
     })
 }
 
-pub async fn newer_info_since(case_id: &str) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
-    let latest = |table: &str| {
-        format!(
-            "SELECT records_through FROM {table}
-             WHERE case_id = $1 AND status = 'ready' ORDER BY version_no DESC LIMIT 1"
-        )
-    };
-    let summary: Option<Option<DateTime<Utc>>> =
-        sqlx::query_scalar(&latest("ai_case_summaries"))
-            .bind(case_id)
-            .fetch_optional(pool())
-            .await?;
-    let Some(summary) = summary else {
-        return Ok(None);
-    };
-    let plan: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(&latest("ai_action_plans"))
-        .bind(case_id)
-        .fetch_optional(pool())
-        .await?;
-    let summary = summary.unwrap_or(DateTime::UNIX_EPOCH);
-    Ok(Some(match plan {
-        Some(plan) => summary.min(plan.unwrap_or(DateTime::UNIX_EPOCH)),
-        None => summary,
-    }))
+pub async fn part_records_through(
+    case_id: &str,
+    part: AiPart,
+) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    let latest: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(&format!(
+        "SELECT records_through FROM {} WHERE case_id = $1 AND status = 'ready'
+         ORDER BY version_no DESC LIMIT 1",
+        part_table(part)
+    ))
+    .bind(case_id)
+    .fetch_optional(pool())
+    .await?;
+    Ok(latest.map(|through| through.unwrap_or(DateTime::UNIX_EPOCH)))
 }
 
-pub async fn auto_refresh_candidates(
-    retry_after_hours: i32,
-    fresh_for_hours: i32,
-) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT s.case_id
-         FROM (SELECT DISTINCT case_id FROM ai_case_summaries WHERE status = 'ready') s
-         JOIN cases c ON c.id = s.case_id
-         WHERE c.status NOT IN ('declined', 'withdrawn', 'closed')
-           AND NOT EXISTS (SELECT 1 FROM ai_case_summaries g
-                           WHERE g.case_id = s.case_id AND g.status = 'generating')
-           AND NOT EXISTS (SELECT 1 FROM ai_action_plans g
-                           WHERE g.case_id = s.case_id AND g.status = 'generating')
-           AND NOT EXISTS (SELECT 1 FROM ai_case_summaries f
-                           WHERE f.case_id = s.case_id AND f.status = 'failed'
-                             AND f.trigger_kind = 'auto'
-                             AND f.started_at > now() - make_interval(hours => $1)
-                             AND f.seq = (SELECT max(seq) FROM ai_case_summaries l
-                                          WHERE l.case_id = s.case_id))
-           AND NOT EXISTS (SELECT 1 FROM ai_action_plans f
-                           WHERE f.case_id = s.case_id AND f.status = 'failed'
-                             AND f.trigger_kind = 'auto'
-                             AND f.started_at > now() - make_interval(hours => $1)
-                             AND f.seq = (SELECT max(seq) FROM ai_action_plans l
-                                          WHERE l.case_id = s.case_id))
-           AND NOT EXISTS (SELECT 1 FROM ai_case_summaries r
-                           WHERE r.case_id = s.case_id AND r.status = 'ready'
-                             AND r.finished_at > now() - make_interval(hours => $2))",
-    )
-    .bind(retry_after_hours)
-    .bind(fresh_for_hours)
-    .fetch_all(pool())
-    .await
+pub async fn latest_part_run(
+    case_id: &str,
+    part: AiPart,
+) -> Result<Option<AiRunState>, sqlx::Error> {
+    latest_run(part_table(part), case_id).await
+}
+
+fn part_table(part: AiPart) -> &'static str {
+    match part {
+        AiPart::Summary => "ai_case_summaries",
+        AiPart::Plan => "ai_action_plans",
+    }
 }
 
 pub async fn draft_note_count(case_id: &str) -> Result<i64, sqlx::Error> {

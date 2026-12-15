@@ -9,33 +9,27 @@ use super::prompts::{
     PLAN_PROMPT_VERSION, PLAN_SYSTEM_PROMPT, SUMMARY_PROMPT_VERSION, SUMMARY_SYSTEM_PROMPT,
 };
 use crate::helpers::dates::parse_iso;
-use crate::server::config::AzureConfig;
-use crate::server::db::ai_case::{
-    self, Completion, GenerationIds, NewAiAction, NewGeneration, PriorDecided,
-};
-use crate::server::db::throttle::{self, Action};
+use crate::server::config::{AiBudget, AzureConfig};
+use crate::server::db::ai_case::{self, Completion, NewAiAction, NewGeneration, PriorDecided};
+use crate::server::db::ai_usage::{self, UsageRecord};
 use crate::server::notifications::{notify_case, Audience};
 use crate::server::rag::azure::{chat_json_reply, ChatError, ChatReply, ChatTurn};
 use crate::server_fns::ai_case::{
-    ActionArea, ActionDecision, ActionPriority, AiStatement, AiTrigger, EligibilityCriterion,
+    ActionArea, ActionDecision, ActionPriority, AiPart, AiStatement, AiTrigger, EligibilityCriterion,
     EligibilityStatus, FactKind, PlanView, SummaryContent, SummarySection, TeamAssignment, WhyFact,
-    AI_NOT_CONFIGURED, CASE_DAILY_LIMIT, ELIGIBILITY_ESTABLISHED, POTENTIALLY_ELIGIBLE,
+    AI_NOT_CONFIGURED, ELIGIBILITY_ESTABLISHED, POTENTIALLY_ELIGIBLE,
 };
 use crate::server_fns::settings::NotificationKind;
 
-const MAX_OUTPUT_TOKENS: u32 = 20_000;
+const MAX_OUTPUT_TOKENS: u32 = 12_000;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const STALE_AFTER_MINUTES: i32 = 15;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(5 * 60);
-const AUTO_REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
-const AUTO_RETRY_AFTER_HOURS: i32 = 24;
-const AUTO_FRESH_FOR_HOURS: i32 = 6;
-const AUTO_ACTOR: &str = "Automatic update";
 const NOTIFY_ACTOR: &str = "The AI assistant";
 const PLAN_CHANGED_DETAIL: &str =
     "refreshed the proposed action plan, which has changes to review,";
 const MAX_STATEMENTS: usize = 12;
-const MAX_ACTIONS: usize = 6;
+const MAX_ACTIONS: usize = 4;
 const MAX_LIST_ITEMS: usize = 10;
 const MAX_STATEMENT_CHARS: usize = 600;
 const MAX_TITLE_CHARS: usize = 200;
@@ -50,100 +44,51 @@ const TOO_LONG: &str =
 
 const READ_FAILED: &str = "The case records couldn't be read. Try again.";
 const SAVE_FAILED: &str = "The AI output couldn't be saved. Try again.";
-const PLAN_SKIPPED: &str = "The plan wasn't generated because the summary didn't finish.";
 
 pub struct Starter<'a> {
     pub trigger: AiTrigger,
-    pub trigger_note: &'a str,
-    pub actor_user_id: Option<&'a str>,
+    pub actor_user_id: &'a str,
     pub actor: &'a str,
 }
 
-pub async fn start_generation(case_id: &str, starter: Starter<'_>) -> Result<(), String> {
+pub async fn start_generation(case_id: &str, part: AiPart, starter: Starter<'_>) -> Result<(), String> {
     let cfg = AzureConfig::from_env();
     if !cfg.is_configured() {
         return Err(AI_NOT_CONFIGURED.into());
     }
-    let ids = ai_case::start(NewGeneration {
+    let generation = NewGeneration {
         case_id,
         trigger: starter.trigger,
-        trigger_note: starter.trigger_note,
-        summary_prompt: SUMMARY_PROMPT_VERSION,
-        plan_prompt: PLAN_PROMPT_VERSION,
+        prompt_version: match part {
+            AiPart::Summary => SUMMARY_PROMPT_VERSION,
+            AiPart::Plan => PLAN_PROMPT_VERSION,
+        },
         actor_user_id: starter.actor_user_id,
         actor: starter.actor,
-    })
-    .await
-    .map_err(|error| match error {
+    };
+    let started = match part {
+        AiPart::Summary => ai_case::start_summary(generation).await.map(Job::Summary),
+        AiPart::Plan => ai_case::start_plan(generation).await.map(|p| Job::Plan {
+            plan_id: p.plan_id,
+            summary: p.summary.content.unwrap_or_default(),
+        }),
+    };
+    let job = started.map_err(|error| match error {
         sqlx::Error::Protocol(message) => message,
         other => {
             tracing::warn!("starting AI generation for {case_id} failed: {other}");
-            "The AI summary couldn't be started. Try again.".to_string()
+            "The AI run couldn't be started. Try again.".to_string()
         }
     })?;
-    let job = Job {
-        case_id: case_id.to_string(),
-        notify_actor_id: starter.actor_user_id.unwrap_or_default().to_string(),
-    };
-    tokio::spawn(async move { run(cfg, job, ids).await });
+    let case_id = case_id.to_string();
+    let actor_id = starter.actor_user_id.to_string();
+    tokio::spawn(async move { run(cfg, case_id, actor_id, job).await });
     Ok(())
 }
 
-pub fn start_auto_refresh_sweep() {
-    if !AzureConfig::from_env().is_configured() {
-        return;
-    }
-    tokio::spawn(async {
-        loop {
-            tokio::time::sleep(AUTO_REFRESH_INTERVAL).await;
-            if let Err(e) = auto_refresh_once().await {
-                tracing::warn!("AI auto-refresh sweep failed: {e}");
-            }
-        }
-    });
-}
-
-async fn auto_refresh_once() -> Result<(), sqlx::Error> {
-    for case_id in ai_case::auto_refresh_candidates(AUTO_RETRY_AFTER_HOURS, AUTO_FRESH_FOR_HOURS).await? {
-        if throttle::used_in_last_day(Action::AiCaseGeneration, &case_id).await? >= CASE_DAILY_LIMIT {
-            continue;
-        }
-        let Some(since) = ai_case::newer_info_since(&case_id).await? else {
-            continue;
-        };
-        let newer = ai_case::newer_info(&case_id, since).await?;
-        if newer.count == 0 {
-            continue;
-        }
-        let note = match newer.count {
-            1 => "1 newer record".to_string(),
-            n => format!("{n} newer records"),
-        };
-        let started = start_generation(
-            &case_id,
-            Starter {
-                trigger: AiTrigger::Auto,
-                trigger_note: &note,
-                actor_user_id: None,
-                actor: AUTO_ACTOR,
-            },
-        )
-        .await;
-        match started {
-            Ok(()) => {
-                if let Err(e) = throttle::count_use(Action::AiCaseGeneration, &case_id).await {
-                    tracing::warn!("counting an automatic AI refresh for {case_id} failed: {e}");
-                }
-            }
-            Err(message) => tracing::info!("AI auto-refresh for {case_id} not started: {message}"),
-        }
-    }
-    Ok(())
-}
-
-struct Job {
-    case_id: String,
-    notify_actor_id: String,
+enum Job {
+    Summary(String),
+    Plan { plan_id: String, summary: SummaryContent },
 }
 
 pub fn start_stale_generation_sweep() {
@@ -161,58 +106,72 @@ pub fn start_stale_generation_sweep() {
     });
 }
 
-async fn run(cfg: AzureConfig, job: Job, ids: GenerationIds) {
-    let case_id = job.case_id.as_str();
+async fn run(cfg: AzureConfig, case_id: String, actor_id: String, job: Job) {
+    let case_id = case_id.as_str();
     let inputs = match inputs::gather(case_id).await {
         Ok(inputs) => inputs,
         Err(e) => {
             tracing::warn!("gathering AI inputs for {case_id} failed: {e}");
-            fail_both(&ids, READ_FAILED).await;
+            match &job {
+                Job::Summary(id) => fail_summary(id, READ_FAILED).await,
+                Job::Plan { plan_id, .. } => fail_plan(plan_id, READ_FAILED).await,
+            }
             return;
         }
     };
-    let sources = inputs.sources();
+    match job {
+        Job::Summary(summary_id) => run_summary(&cfg, case_id, &summary_id, &inputs).await,
+        Job::Plan { plan_id, summary } => {
+            run_plan(&cfg, case_id, &actor_id, &plan_id, &summary, &inputs).await
+        }
+    }
+}
 
-    let (content, model) = match summarize(&cfg, &inputs).await {
+async fn run_summary(cfg: &AzureConfig, case_id: &str, summary_id: &str, inputs: &CaseInputs) {
+    let (content, model) = match summarize(cfg, case_id, inputs).await {
         Ok(done) => done,
         Err(message) => {
-            fail_summary(&ids.summary_id, &message).await;
-            fail_plan(&ids.plan_id, PLAN_SKIPPED).await;
+            fail_summary(summary_id, &message).await;
             return;
         }
     };
     let saved = ai_case::complete_summary(
-        &ids.summary_id,
+        summary_id,
         &content,
         Completion {
             model: &model,
             uses_legal_memos: inputs.uses_legal_memos(),
             records_through: inputs.records_through,
-            sources: &sources,
+            sources: &inputs.sources(),
         },
     )
     .await;
     if let Err(e) = saved {
-        tracing::warn!("saving AI summary {} failed: {e}", ids.summary_id);
-        fail_both(&ids, SAVE_FAILED).await;
-        return;
+        tracing::warn!("saving AI summary {summary_id} failed: {e}");
+        fail_summary(summary_id, SAVE_FAILED).await;
     }
+}
 
-    if let Err(e) = ai_case::begin_plan_phase(&ids.plan_id).await {
-        tracing::warn!("starting AI plan phase {} failed: {e}", ids.plan_id);
-    }
+async fn run_plan(
+    cfg: &AzureConfig,
+    case_id: &str,
+    actor_id: &str,
+    plan_id: &str,
+    summary: &SummaryContent,
+    inputs: &CaseInputs,
+) {
     let prior = match ai_case::prior_decided_actions(case_id).await {
         Ok(prior) => prior,
         Err(e) => {
             tracing::warn!("loading prior AI decisions for {case_id} failed: {e}");
-            fail_plan(&ids.plan_id, READ_FAILED).await;
+            fail_plan(plan_id, READ_FAILED).await;
             return;
         }
     };
-    let (actions, model) = match propose(&cfg, &inputs, &content, &prior).await {
+    let (actions, model) = match propose(cfg, case_id, inputs, summary, &prior).await {
         Ok(done) => done,
         Err(message) => {
-            fail_plan(&ids.plan_id, &message).await;
+            fail_plan(plan_id, &message).await;
             return;
         }
     };
@@ -222,24 +181,24 @@ async fn run(cfg: AzureConfig, job: Job, ids: GenerationIds) {
         .take(MAX_PRIOR_DECISIONS)
         .any(|p| p.uses_legal_memos);
     let saved = ai_case::complete_plan(
-        &ids.plan_id,
+        plan_id,
         &actions,
         Completion {
             model: &model,
             uses_legal_memos: inputs.uses_legal_memos() || prior_uses_memos,
             records_through: inputs.records_through,
-            sources: &sources,
+            sources: &inputs.sources(),
         },
     )
     .await;
     match saved {
         Err(e) => {
-            tracing::warn!("saving AI plan {} failed: {e}", ids.plan_id);
-            fail_plan(&ids.plan_id, SAVE_FAILED).await;
+            tracing::warn!("saving AI plan {plan_id} failed: {e}");
+            fail_plan(plan_id, SAVE_FAILED).await;
         }
         Ok(_) if previous.as_ref().is_some_and(|p| plan_changed(p, &actions)) => notify_case(
             case_id.to_string(),
-            job.notify_actor_id,
+            actor_id.to_string(),
             NOTIFY_ACTOR.to_string(),
             NotificationKind::CaseData,
             PLAN_CHANGED_DETAIL.to_string(),
@@ -255,11 +214,6 @@ fn plan_changed(previous: &PlanView, actions: &[NewAiAction]) -> bool {
     before != now
 }
 
-async fn fail_both(ids: &GenerationIds, message: &str) {
-    fail_summary(&ids.summary_id, message).await;
-    fail_plan(&ids.plan_id, message).await;
-}
-
 async fn fail_summary(summary_id: &str, message: &str) {
     if let Err(e) = ai_case::fail_summary(summary_id, message).await {
         tracing::warn!("marking AI summary {summary_id} failed: {e}");
@@ -272,13 +226,50 @@ async fn fail_plan(plan_id: &str, message: &str) {
     }
 }
 
-async fn call(cfg: &AzureConfig, system: &str, user: String) -> Result<ChatReply, String> {
+async fn call(
+    cfg: &AzureConfig,
+    case_id: &str,
+    part: AiPart,
+    system: &str,
+    user: String,
+) -> Result<ChatReply, String> {
     let turns = [ChatTurn::system(system), ChatTurn::user(user)];
+    let deployment = &cfg.case_ai_deployment;
     let reply = tokio::time::timeout(
         CALL_TIMEOUT,
-        chat_json_reply(cfg, &cfg.report_deployment, &turns, MAX_OUTPUT_TOKENS),
+        chat_json_reply(cfg, deployment, &turns, MAX_OUTPUT_TOKENS),
     )
-    .await;
+    .await
+    .map(|(reply, usage)| {
+        let model = reply
+            .as_ref()
+            .map(|r| r.model.trim().to_string())
+            .ok()
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| deployment.clone());
+        (reply, usage, model)
+    });
+    let reply = match reply {
+        Err(elapsed) => Err(elapsed),
+        Ok((reply, usage, model)) => {
+            let cost_usd = AiBudget::from_env().cost_usd(usage.input, usage.output);
+            if usage.input + usage.output > 0 {
+                let recorded = ai_usage::record(UsageRecord {
+                    case_id,
+                    part,
+                    model: &model,
+                    input_tokens: usage.input,
+                    output_tokens: usage.output,
+                    cost_usd,
+                })
+                .await;
+                if let Err(e) = recorded {
+                    tracing::warn!("recording AI usage for {case_id} failed: {e}");
+                }
+            }
+            Ok(reply)
+        }
+    };
     match reply {
         Err(_) => Err("The AI service took too long to respond. Try again.".into()),
         Ok(Ok(reply)) => Ok(reply),
@@ -305,7 +296,7 @@ async fn call(cfg: &AzureConfig, system: &str, user: String) -> Result<ChatReply
 
 fn model_name(cfg: &AzureConfig, reply: &ChatReply) -> String {
     if reply.model.trim().is_empty() {
-        cfg.report_deployment.clone()
+        cfg.case_ai_deployment.clone()
     } else {
         reply.model.trim().to_string()
     }
@@ -344,9 +335,10 @@ struct SummaryReply {
 
 async fn summarize(
     cfg: &AzureConfig,
+    case_id: &str,
     inputs: &CaseInputs,
 ) -> Result<(SummaryContent, String), String> {
-    let reply = call(cfg, SUMMARY_SYSTEM_PROMPT, inputs.render()).await?;
+    let reply = call(cfg, case_id, AiPart::Summary, SUMMARY_SYSTEM_PROMPT, inputs.render()).await?;
     let parsed: SummaryReply = serde_json::from_str(&reply.content).map_err(unreadable)?;
     let section = |items: Option<Vec<StatementReply>>, dated: bool| {
         items
@@ -544,11 +536,7 @@ fn summary_text(summary: &SummaryContent) -> String {
             } else {
                 format!("{} \u{b7} ", statement.date)
             };
-            lines.push(format!(
-                "- {date}{} (sources: {})",
-                statement.text,
-                statement.sources.join(", ")
-            ));
+            lines.push(format!("- {date}{}", statement.text));
         }
     }
     truncate(&lines.join("\n"), MAX_SUMMARY_PROMPT_CHARS)
@@ -556,6 +544,7 @@ fn summary_text(summary: &SummaryContent) -> String {
 
 async fn propose(
     cfg: &AzureConfig,
+    case_id: &str,
     inputs: &CaseInputs,
     summary: &SummaryContent,
     prior: &[PriorDecided],
@@ -566,7 +555,7 @@ async fn propose(
         escape(&inputs.redact(&summary_text(summary))),
         escape(&inputs.redact(&prior_text(prior)))
     );
-    let reply = call(cfg, PLAN_SYSTEM_PROMPT, user).await?;
+    let reply = call(cfg, case_id, AiPart::Plan, PLAN_SYSTEM_PROMPT, user).await?;
     let parsed: PlanReply = serde_json::from_str(&reply.content).map_err(unreadable)?;
 
     let closed: HashSet<&str> = prior

@@ -12,7 +12,7 @@ use crate::components::design::{icon, Icon, Tone, VolunteersOnlyBadge};
 use crate::helpers::format::date_parts;
 use crate::server_fns::ai_case::{
     ai_generation_status, ai_overview, plan_history, start_ai_generation, ActionDecision,
-    ActionView, AiRunStatus, CaseAiOverview, DecisionView, NewerInfo, PlanView, SourceRecordView,
+    ActionView, AiPart, AiRunStatus, CaseAiOverview, DecisionView, NewerInfo, PlanView, SourceRecordView,
     SummaryView,
 };
 use crate::server_fns::err_text;
@@ -572,11 +572,19 @@ pub fn is_generating(ov: &CaseAiOverview) -> bool {
     running(ov.summary.as_ref().map(|s| s.status)) || running(ov.plan.as_ref().map(|p| p.status))
 }
 
-pub fn nothing_new(ov: &CaseAiOverview) -> bool {
-    let failed = |status: Option<AiRunStatus>| status == Some(AiRunStatus::Failed);
-    ov.newer_info.count == 0
-        && !failed(ov.summary.as_ref().map(|s| s.status))
-        && !failed(ov.plan.as_ref().map(|p| p.status))
+pub fn part_newer(ov: &CaseAiOverview, part: AiPart) -> &NewerInfo {
+    match part {
+        AiPart::Summary => &ov.summary_newer,
+        AiPart::Plan => &ov.plan_newer,
+    }
+}
+
+pub fn nothing_new(ov: &CaseAiOverview, part: AiPart) -> bool {
+    let status = match part {
+        AiPart::Summary => ov.summary.as_ref().map(|s| s.status),
+        AiPart::Plan => ov.plan.as_ref().map(|p| p.status),
+    };
+    part_newer(ov, part).count == 0 && status != Some(AiRunStatus::Failed)
 }
 
 pub fn covering(ov: &CaseAiOverview) -> String {
@@ -588,8 +596,17 @@ pub fn covering(ov: &CaseAiOverview) -> String {
     }
 }
 
-pub fn refresh_label(ov: &CaseAiOverview) -> String {
-    if nothing_new(ov) {
+pub fn budget_line(ov: &CaseAiOverview) -> Option<AnyView> {
+    let budget = ov.budget.as_ref()?;
+    let text = format!(
+        "AI spending this month (estimated, admins only): ${:.2} of ${:.0}",
+        budget.spent_usd, budget.limit_usd
+    );
+    Some(view! { <p class="text-[13px] text-slate-500">{text}</p> }.into_any())
+}
+
+pub fn refresh_label(ov: &CaseAiOverview, part: AiPart) -> String {
+    if nothing_new(ov, part) {
         "Refresh (nothing new)".to_string()
     } else {
         "Refresh".to_string()
@@ -844,7 +861,7 @@ impl AiOverview {
         });
     }
 
-    pub fn start(self, refresh: bool) {
+    pub fn start(self, part: AiPart, refresh: bool) {
         if self.starting.get_untracked() {
             return;
         }
@@ -852,7 +869,7 @@ impl AiOverview {
         self.start_error.set(String::new());
         let case_id = self.case_id.get_value();
         spawn_local(async move {
-            let result = start_ai_generation(case_id, refresh).await;
+            let result = start_ai_generation(case_id, part, refresh).await;
             let _ = self.starting.try_set(false);
             match result {
                 Ok(()) => self.reload(),

@@ -11,7 +11,8 @@ use super::{
 };
 use crate::components::design::{icon, Icon, Tone};
 use crate::server_fns::ai_case::{
-    ActionDecision, ActionView, AiRunStatus, CaseAiOverview, PlanView, AI_NOT_CONFIGURED,
+    ActionDecision, ActionView, AiPart, AiRunStatus, CaseAiOverview, PlanView, AI_NOT_CONFIGURED,
+    SUMMARY_FIRST,
 };
 
 pub fn plan_history_href(case_id: &str) -> String {
@@ -355,10 +356,12 @@ fn plan_card(
         .summary
         .as_ref()
         .is_some_and(|s| s.status == AiRunStatus::Generating);
+    let has_summary = ov.summary_shown.is_some();
     let generating = latest.as_ref().is_some_and(|p| p.status == AiRunStatus::Generating);
     let failed = latest.as_ref().is_some_and(|p| p.status == AiRunStatus::Failed);
     let can_start = ov.can_edit && ov.ai_configured;
-    let out_of_date = ov.newer_info.count > 0 && !generating;
+    let newer = ov.plan_newer.clone();
+    let out_of_date = newer.count > 0 && !generating;
     let restricted = shown.as_ref().is_some_and(|p| p.restricted);
     let changes = match (&shown, ai.previous_plan.get()) {
         (Some(current), Some(previous)) if !current.restricted && !previous.restricted => {
@@ -379,9 +382,7 @@ fn plan_card(
         (Some(p), false) => plan_badge(p),
         (None, false) => "Not generated yet".to_string(),
     };
-    let state = if generating && summary_generating {
-        ("Waiting for summary".to_string(), Tone::Blue, Some(Icon::Spinner))
-    } else if generating {
+    let state = if generating {
         ("Generating".to_string(), Tone::Blue, Some(Icon::Spinner))
     } else if failed {
         let label = if shown.is_some() { "Refresh failed" } else { "Generation failed" };
@@ -435,7 +436,7 @@ fn plan_card(
                     ),
                 ),
                 ("Review", review),
-                ("Newer info", newer_fact(&ov.newer_info)),
+                ("Newer info", newer_fact(&newer)),
             ]
         }
         (None, _) => vec![
@@ -458,9 +459,9 @@ fn plan_card(
                 run: Callback::new(move |_| navigate(&history, Default::default())),
             },
             MenuItem {
-                label: super::refresh_label(&ov),
-                disabled: !can_start || super::nothing_new(&ov),
-                run: Callback::new(move |_| ai.start(true)),
+                label: super::refresh_label(&ov, AiPart::Plan),
+                disabled: !can_start || summary_generating || super::nothing_new(&ov, AiPart::Plan),
+                run: Callback::new(move |_| ai.start(AiPart::Plan, true)),
             },
         ];
         if !p.restricted {
@@ -509,8 +510,8 @@ fn plan_card(
             <button
                 type="button"
                 class=BTN_BLUE
-                prop:disabled=move || ai.starting.get()
-                on:click=move |_| ai.start(refresh)
+                prop:disabled=move || ai.starting.get() || summary_generating
+                on:click=move |_| ai.start(AiPart::Plan, refresh)
             >
                 {move || if ai.starting.get() { "Starting\u{2026}" } else { label }}
             </button>
@@ -518,11 +519,8 @@ fn plan_card(
     };
 
     let notice = if generating {
-        let text = if summary_generating {
-            "The plan starts once the summary is ready. Existing decisions on earlier actions are kept.".to_string()
-        } else {
-            format!("Proposing actions from {records}. Existing decisions on earlier actions are kept.")
-        };
+        let text =
+            format!("Proposing actions from {records}. Existing decisions on earlier actions are kept.");
         Some(
             view! {
                 <div role="status" class="flex flex-col gap-2.5">
@@ -558,8 +556,8 @@ fn plan_card(
         let since = shown.as_ref().map(|p| month_day(&p.finished_at)).unwrap_or_default();
         let message = format!(
             "This plan doesn't include {} made since {since}: {}.",
-            super::plural(ov.newer_info.count, "update", "updates"),
-            newer_breakdown(&ov.newer_info)
+            super::plural(newer.count, "update", "updates"),
+            newer_breakdown(&newer)
         );
         Some(
             view! {
@@ -581,6 +579,8 @@ fn plan_card(
     let empty_body = never.then(|| {
         let action = if !ov.ai_configured {
             view! { <p class="text-slate-500">{AI_NOT_CONFIGURED}</p> }.into_any()
+        } else if !has_summary {
+            view! { <p class="text-slate-500">{SUMMARY_FIRST}</p> }.into_any()
         } else if ov.can_edit {
             view! { <p>{start_button("Generate action plan", false)}</p> }.into_any()
         } else {

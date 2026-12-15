@@ -21,21 +21,10 @@ const CMP: &str = "mt-3 grid overflow-hidden rounded-2xl border border-slate-800
 const CMP_CELL: &str = "border-t border-slate-800 px-4 py-3.5 first:border-t-0 sm:[&:nth-child(2)]:border-t-0 sm:odd:border-r odd:bg-sand-50";
 const CMP_HEAD: &str = "hidden border-slate-800 bg-white px-4 py-3 text-[13px] font-bold uppercase tracking-[.05em] text-slate-500 sm:block sm:odd:border-r";
 
-fn trigger_text(trigger: AiTrigger, note: &str, by: &str) -> String {
+fn trigger_text(trigger: AiTrigger, by: &str) -> String {
     match trigger {
         AiTrigger::Manual => format!("First generation, started manually by {by}"),
         AiTrigger::Refresh => format!("Refresh by {by}"),
-        AiTrigger::Auto if note.is_empty() => "Automatic update".to_string(),
-        AiTrigger::Auto => format!("Automatic update ({note})"),
-    }
-}
-
-fn triggered(trigger: AiTrigger, note: &str, by: &str) -> String {
-    match trigger {
-        AiTrigger::Manual => trigger_text(trigger, note, by),
-        AiTrigger::Refresh => format!("Triggered by a refresh by {by}"),
-        AiTrigger::Auto if note.is_empty() => "Triggered by an automatic update".to_string(),
-        AiTrigger::Auto => format!("Triggered by an automatic update ({note})"),
     }
 }
 
@@ -249,7 +238,7 @@ fn summary_details(case_id: &str, s: &SummaryView, current: &SummaryView) -> Any
         view! {
             <dl class=KV>
                 {kv("Generated", when_long(&s.finished_at))}
-                {kv("Triggered by", trigger_text(s.trigger, &s.trigger_note, &s.started_by_name))}
+                {kv("Triggered by", trigger_text(s.trigger, &s.started_by_name))}
                 {kv("Prompt version", s.prompt_version.clone())}
                 {kv("Model version", s.model.clone())}
                 {kv("Reviewer", if reviewed { with_role(&s.reviewed_by_name, &s.reviewed_by_role) } else { "Not reviewed yet".to_string() })}
@@ -345,13 +334,13 @@ pub fn SummaryHistoryPage() -> impl IntoView {
         let current = versions[0].clone();
         let nav = version_nav("Summary versions", versions.clone(), selected, move |i, s: &SummaryView| {
             let meta = if s.review_status == SummaryReviewStatus::NotReviewed {
-                format!("{} source records \u{b7} {}", s.source_count, triggered(s.trigger, &s.trigger_note, &s.started_by_name))
+                format!("{} source records \u{b7} {}", s.source_count, trigger_text(s.trigger, &s.started_by_name))
             } else {
                 format!(
                     "{}, {} \u{b7} {}",
                     with_role(&s.reviewed_by_name, &s.reviewed_by_role),
                     month_day(&s.reviewed_at),
-                    trigger_text(s.trigger, &s.trigger_note, &s.started_by_name)
+                    trigger_text(s.trigger, &s.started_by_name)
                 )
             };
             view! {
@@ -547,7 +536,7 @@ fn plan_details(case_id: &str, p: &PlanView, current: &PlanView) -> AnyView {
         view! {
             <dl class=KV>
                 {kv("Generated", when_long(&p.finished_at))}
-                {kv("Triggered by", trigger_text(p.trigger, &p.trigger_note, &p.started_by_name))}
+                {kv("Triggered by", trigger_text(p.trigger, &p.started_by_name))}
                 {kv("Prompt version", p.prompt_version.clone())}
                 {kv("Model version", p.model.clone())}
                 {kv("Reviewer", if p.restricted { "Not shown".to_string() } else if reviewers.is_empty() { "No decisions yet".to_string() } else { reviewers.join(", ") })}
@@ -625,14 +614,14 @@ pub fn PlanHistoryPage() -> impl IntoView {
                     "{}, {} \u{b7} {}",
                     with_role(&d.decided_by_name, &d.decided_by_role),
                     month_day(&d.decided_at),
-                    trigger_text(p.trigger, &p.trigger_note, &p.started_by_name)
+                    trigger_text(p.trigger, &p.started_by_name)
                 ),
                 _ if i > 0 && !p.restricted => format!(
                     "{}, none decided \u{b7} {}",
                     crate::components::ai_case::plural(p.actions.len() as i64, "action", "actions"),
-                    triggered(p.trigger, &p.trigger_note, &p.started_by_name)
+                    trigger_text(p.trigger, &p.started_by_name)
                 ),
-                _ => format!("{} source records \u{b7} {}", p.source_count, triggered(p.trigger, &p.trigger_note, &p.started_by_name)),
+                _ => format!("{} source records \u{b7} {}", p.source_count, trigger_text(p.trigger, &p.started_by_name)),
             };
             view! {
                 {tile_head(p.version_no, i, selected, &p.finished_at)}

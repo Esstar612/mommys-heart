@@ -8,6 +8,7 @@
 pub mod admin_requests;
 pub mod ai_case;
 pub mod ai_inputs;
+pub mod ai_usage;
 pub mod audit;
 pub mod bulk_properties;
 pub mod capabilities;

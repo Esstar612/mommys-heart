@@ -25,6 +25,16 @@ struct ChatResponse {
     #[serde(default)]
     model: Option<String>,
     choices: Vec<ChatChoice>,
+    #[serde(default)]
+    usage: Option<TokenUsage>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct TokenUsage {
+    #[serde(default, rename = "prompt_tokens")]
+    pub input: i64,
+    #[serde(default, rename = "completion_tokens")]
+    pub output: i64,
 }
 
 #[derive(Deserialize)]
@@ -200,8 +210,16 @@ pub async fn chat_json_reply(
     deployment: &str,
     messages: &[ChatTurn],
     max_tokens: u32,
-) -> Result<ChatReply, ChatError> {
-    let response = send_chat(cfg, deployment, messages, max_tokens).await?;
+) -> (Result<ChatReply, ChatError>, TokenUsage) {
+    let response = match send_chat(cfg, deployment, messages, max_tokens).await {
+        Ok(response) => response,
+        Err(error) => return (Err(error), TokenUsage::default()),
+    };
+    let usage = response.usage.unwrap_or_default();
+    (reply_from(response), usage)
+}
+
+fn reply_from(response: ChatResponse) -> Result<ChatReply, ChatError> {
     let model = response.model.unwrap_or_default();
     let choice = response.choices.into_iter().next().ok_or(ChatError::Empty)?;
     let finish_reason = choice.finish_reason.unwrap_or_default();

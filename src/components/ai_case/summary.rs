@@ -11,7 +11,7 @@ use super::{
 };
 use crate::components::design::{icon, Icon, Tone, BTN, ERRMSG, FIELD, HINT, INPUT, LBL, LINK};
 use crate::server_fns::ai_case::{
-    review_summary, AiRunStatus, AiStatement, CaseAiOverview, SummaryEditInput,
+    review_summary, AiPart, AiRunStatus, AiStatement, CaseAiOverview, SummaryEditInput,
     SummaryReviewStatus, SummarySection, SummaryView, AI_NOT_CONFIGURED,
 };
 use crate::server_fns::err_text;
@@ -262,7 +262,8 @@ fn summary_card(
     let generating = latest.as_ref().is_some_and(|s| s.status == AiRunStatus::Generating);
     let failed = latest.as_ref().is_some_and(|s| s.status == AiRunStatus::Failed);
     let can_start = ov.can_edit && ov.ai_configured;
-    let out_of_date = ov.newer_info.count > 0 && !generating;
+    let newer = ov.summary_newer.clone();
+    let out_of_date = newer.count > 0 && !generating;
     let restricted = shown.as_ref().is_some_and(|s| s.restricted);
 
     let badge = match (&shown, generating) {
@@ -311,7 +312,7 @@ fn summary_card(
                 ),
             ),
             ("Review", review_fact(s)),
-            ("Newer info", newer_fact(&ov.newer_info)),
+            ("Newer info", newer_fact(&newer)),
         ],
         (None, _) => vec![
             ("Generated", "Never".to_string()),
@@ -332,9 +333,9 @@ fn summary_card(
                 run: Callback::new(move |_| navigate(&history, Default::default())),
             },
             MenuItem {
-                label: super::refresh_label(&ov),
-                disabled: !can_start || super::nothing_new(&ov),
-                run: Callback::new(move |_| ai.start(true)),
+                label: super::refresh_label(&ov, AiPart::Summary),
+                disabled: !can_start || super::nothing_new(&ov, AiPart::Summary),
+                run: Callback::new(move |_| ai.start(AiPart::Summary, true)),
             },
         ];
         if !s.restricted {
@@ -368,7 +369,7 @@ fn summary_card(
                 type="button"
                 class=BTN_BLUE
                 prop:disabled=move || ai.starting.get()
-                on:click=move |_| ai.start(refresh)
+                on:click=move |_| ai.start(AiPart::Summary, refresh)
             >
                 {move || if ai.starting.get() { "Starting\u{2026}" } else { label }}
             </button>
@@ -422,10 +423,10 @@ fn summary_card(
         )
     } else if out_of_date && shown.is_some() {
         let since = shown.as_ref().map(|s| month_day(&s.finished_at)).unwrap_or_default();
-        let count = super::plural(ov.newer_info.count, "update", "updates");
+        let count = super::plural(newer.count, "update", "updates");
         let message = format!(
             "This summary doesn't include {count} made since {since}: {}.",
-            newer_breakdown(&ov.newer_info)
+            newer_breakdown(&newer)
         );
         Some(
             view! {
@@ -581,6 +582,7 @@ fn summary_card(
                 {status_notice}
                 {empty_body}
                 {content}
+                {super::budget_line(&ov)}
             </div>
             {footer}
         </section>

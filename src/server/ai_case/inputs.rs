@@ -19,8 +19,8 @@ use crate::server_fns::case_contacts::CaseContactRole;
 use crate::server_fns::case_notes::{CaseNoteInteractionType, InformationSource};
 use crate::server_fns::cases::CaseStatus;
 
-const MAX_INPUT_CHARS: usize = 60_000;
-const MAX_RECORD_CHARS: usize = 12_000;
+const MAX_INPUT_CHARS: usize = 30_000;
+const MAX_RECORD_CHARS: usize = 6_000;
 const MAX_MEMO_CHARS: usize = 8_000;
 const MAX_TASK_CHARS: usize = 1_500;
 const MEMO_SHARE: usize = 4;

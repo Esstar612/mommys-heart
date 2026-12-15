@@ -13,7 +13,11 @@ coded_enum!(AiRunStatus {
 coded_enum!(AiTrigger {
     Manual => ("manual", "First generation, started manually"),
     Refresh => ("refresh", "Refresh"),
-    Auto => ("auto", "Automatic update"),
+});
+
+coded_enum!(AiPart {
+    Summary => ("summary", "Case summary"),
+    Plan => ("plan", "Action plan"),
 });
 
 coded_enum!(SummaryReviewStatus {
@@ -80,9 +84,10 @@ coded_enum!(EligibilityStatus {
 });
 
 pub const AI_NOT_CONFIGURED: &str = "AI isn't configured on this server.";
-pub const NOTHING_NEW: &str = "Nothing new since the last summary.";
-pub const CASE_DAILY_LIMIT: i32 = 6;
-pub const USER_DAILY_LIMIT: i32 = 20;
+pub const NOTHING_NEW: &str = "Nothing new since the last version.";
+pub const SUMMARY_FIRST: &str = "Generate the case summary first. The action plan is built from it.";
+pub const CASE_DAILY_LIMIT: i32 = 2;
+pub const USER_DAILY_LIMIT: i32 = 6;
 pub const LEGAL_MEMO_RESTRICTED: &str =
     "This version draws on legal memos you don't have access to.";
 pub const PRIVACY_NOTE: &str = "Free text staff and the client typed is sent to the AI service: note and legacy note text with addenda, the signup message and stated priorities, task titles and outcome notes, legal memo titles and sections, case fields such as the court and outcome, and staff's reasons for earlier decisions. Before it is sent, the names of the client, family members and other people on the case are replaced with their role, and email addresses, phone numbers and docket numbers are masked. Other details staff typed, such as addresses or places, may still reach the service. Staff names and professional contacts' names and organizations are sent as written. The service also receives intake answers picked from lists, dates and the case status. It does not receive birth dates or the case name.";
@@ -164,7 +169,6 @@ pub struct SummaryView {
     pub version_no: Option<i32>,
     pub status: AiRunStatus,
     pub trigger: AiTrigger,
-    pub trigger_note: String,
     pub started_by_name: String,
     pub started_at: String,
     pub finished_at: String,
@@ -281,7 +285,6 @@ pub struct PlanView {
     pub version_no: Option<i32>,
     pub status: AiRunStatus,
     pub trigger: AiTrigger,
-    pub trigger_note: String,
     pub started_by_name: String,
     pub started_at: String,
     pub finished_at: String,
@@ -316,9 +319,17 @@ pub struct CaseAiOverview {
     pub plan_shown: Option<PlanView>,
     pub records_available: i64,
     pub records_available_through: String,
-    pub newer_info: NewerInfo,
+    pub summary_newer: NewerInfo,
+    pub plan_newer: NewerInfo,
     pub ai_configured: bool,
     pub can_edit: bool,
+    pub budget: Option<AiBudgetView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AiBudgetView {
+    pub spent_usd: f64,
+    pub limit_usd: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -413,7 +424,7 @@ pub const MAX_APPROVAL_TASKS: usize = 10;
 pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnError> {
     use crate::server::ai_case::inputs;
     use crate::server::config::AzureConfig;
-    use crate::server::db::ai_case;
+    use crate::server::db::{ai_case, ai_usage};
 
     let user = authorize(&case_id).await?;
     let can_edit = can_edit(&user, &case_id).await;
@@ -430,11 +441,22 @@ pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnErro
     };
     let (records_available, records_through) =
         inputs::availability(&case_id).await.map_err(db_error)?;
-    let newer_info = match ai_case::newer_info_since(&case_id).await.map_err(db_error)? {
-        Some(since) => ai_case::newer_info(&case_id, since)
+    let mut part_newer = [NewerInfo::default(), NewerInfo::default()];
+    for (slot, part) in part_newer.iter_mut().zip([AiPart::Summary, AiPart::Plan]) {
+        if let Some(since) = ai_case::part_records_through(&case_id, part)
             .await
-            .map_err(db_error)?,
-        None => NewerInfo::default(),
+            .map_err(db_error)?
+        {
+            *slot = ai_case::newer_info(&case_id, since).await.map_err(db_error)?;
+        }
+    }
+    let [summary_newer, plan_newer] = part_newer;
+    let budget = if user.role.has_operations_admin_permissions() {
+        let limit_usd = crate::server::config::AiBudget::from_env().monthly_usd;
+        let spent_usd = ai_usage::spent_this_month().await.map_err(db_error)?;
+        Some(AiBudgetView { spent_usd, limit_usd })
+    } else {
+        None
     };
     Ok(CaseAiOverview {
         summary: summary.map(|v| restrict_summary(v, evidence)),
@@ -445,35 +467,53 @@ pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnErro
         records_available_through: records_through
             .map(crate::server::db::local_stamp)
             .unwrap_or_default(),
-        newer_info,
+        summary_newer,
+        plan_newer,
         ai_configured: AzureConfig::from_env().is_configured(),
         can_edit,
+        budget,
     })
 }
 
 #[server(prefix = "/api")]
-pub async fn start_ai_generation(case_id: String, refresh: bool) -> Result<(), ServerFnError> {
+pub async fn start_ai_generation(
+    case_id: String,
+    part: AiPart,
+    refresh: bool,
+) -> Result<(), ServerFnError> {
     use crate::server::ai_case::{start_generation, Starter};
-    use crate::server::db::ai_case;
+    use crate::server::config::AiBudget;
     use crate::server::db::throttle::{self, Action};
+    use crate::server::db::{ai_case, ai_usage};
 
     let user = authorize_edit(&case_id).await?;
-    if let Some(since) = ai_case::newer_info_since(&case_id).await.map_err(db_error)? {
-        let (summary, plan) = ai_case::latest_runs(&case_id).await.map_err(db_error)?;
-        let failed = [&summary, &plan]
-            .iter()
-            .any(|run| run.as_ref().is_some_and(|r| r.status == AiRunStatus::Failed));
+    if let Some(since) = ai_case::part_records_through(&case_id, part)
+        .await
+        .map_err(db_error)?
+    {
+        let failed = ai_case::latest_part_run(&case_id, part)
+            .await
+            .map_err(db_error)?
+            .is_some_and(|r| r.status == AiRunStatus::Failed);
         let newer = ai_case::newer_info(&case_id, since).await.map_err(db_error)?;
         if !failed && newer.count == 0 {
             return Err(ServerFnError::new(NOTHING_NEW));
         }
     }
-    let case_used = throttle::used_in_last_day(Action::AiCaseGeneration, &case_id)
+    let budget = AiBudget::from_env();
+    if ai_usage::spent_this_month().await.map_err(db_error)? >= budget.monthly_usd {
+        return Err(ServerFnError::new(
+            "This month's AI budget has been used up. AI summaries and plans start again on the 1st.",
+        ));
+    }
+    let case_key = format!("{case_id}:{}", part.slug());
+    let case_used = throttle::used_in_last_day(Action::AiCaseGeneration, &case_key)
         .await
         .map_err(db_error)?;
     if case_used >= CASE_DAILY_LIMIT {
         return Err(ServerFnError::new(format!(
-            "This case has had {CASE_DAILY_LIMIT} AI refreshes in the last day. Try again tomorrow."
+            "This case's {} has been generated {CASE_DAILY_LIMIT} times in the last day. Try again tomorrow.",
+            part.label().to_lowercase()
         )));
     }
     let user_used = throttle::used_in_last_day(Action::AiUserGeneration, &user.id)
@@ -481,31 +521,31 @@ pub async fn start_ai_generation(case_id: String, refresh: bool) -> Result<(), S
         .map_err(db_error)?;
     if user_used >= USER_DAILY_LIMIT {
         return Err(ServerFnError::new(format!(
-            "You've started {USER_DAILY_LIMIT} AI refreshes in the last day. Try again tomorrow."
+            "You've started {USER_DAILY_LIMIT} AI runs in the last day. Try again tomorrow."
         )));
     }
     let actor = user.full_name();
     start_generation(
         &case_id,
+        part,
         Starter {
             trigger: if refresh {
                 AiTrigger::Refresh
             } else {
                 AiTrigger::Manual
             },
-            trigger_note: "",
-            actor_user_id: Some(&user.id),
+            actor_user_id: &user.id,
             actor: &actor,
         },
     )
     .await
     .map_err(ServerFnError::new)?;
     for (action, identifier) in [
-        (Action::AiCaseGeneration, case_id.as_str()),
+        (Action::AiCaseGeneration, case_key.as_str()),
         (Action::AiUserGeneration, user.id.as_str()),
     ] {
         if let Err(e) = throttle::count_use(action, identifier).await {
-            tracing::warn!("counting an AI refresh failed: {e}");
+            tracing::warn!("counting an AI run failed: {e}");
         }
     }
     Ok(())

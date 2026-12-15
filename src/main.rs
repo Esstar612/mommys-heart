@@ -94,7 +94,6 @@ async fn main() {
     mommys_heart_app::server::db::email_failures::start_retention_task();
 
     mommys_heart_app::server::ai_case::start_stale_generation_sweep();
-    mommys_heart_app::server::ai_case::start_auto_refresh_sweep();
 
     // Initialize the process-local contact-mail task service and close any
     // history row left active by an earlier process stop.

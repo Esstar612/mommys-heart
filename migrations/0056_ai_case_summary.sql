@@ -4,7 +4,6 @@ CREATE TABLE ai_case_summaries (
     version_no      INTEGER,
     status          TEXT NOT NULL DEFAULT 'generating',
     trigger_kind    TEXT NOT NULL,
-    trigger_note    TEXT NOT NULL DEFAULT '',
     started_by_id   TEXT REFERENCES users(id) ON DELETE RESTRICT,
     started_by_name TEXT NOT NULL,
     started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -25,7 +24,7 @@ CREATE TABLE ai_case_summaries (
     CONSTRAINT ai_case_summaries_status_check
         CHECK (status IN ('generating', 'ready', 'failed')),
     CONSTRAINT ai_case_summaries_trigger_check
-        CHECK (trigger_kind IN ('manual', 'refresh', 'auto')),
+        CHECK (trigger_kind IN ('manual', 'refresh')),
     CONSTRAINT ai_case_summaries_review_check
         CHECK (review_status IN ('not_reviewed', 'reviewed', 'reviewed_with_edits')),
     CONSTRAINT ai_case_summaries_ready_check
@@ -67,7 +66,6 @@ CREATE TABLE ai_action_plans (
     version_no      INTEGER,
     status          TEXT NOT NULL DEFAULT 'generating',
     trigger_kind    TEXT NOT NULL,
-    trigger_note    TEXT NOT NULL DEFAULT '',
     started_by_id   TEXT REFERENCES users(id) ON DELETE RESTRICT,
     started_by_name TEXT NOT NULL,
     started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -82,7 +80,7 @@ CREATE TABLE ai_action_plans (
     CONSTRAINT ai_action_plans_status_check
         CHECK (status IN ('generating', 'ready', 'failed')),
     CONSTRAINT ai_action_plans_trigger_check
-        CHECK (trigger_kind IN ('manual', 'refresh', 'auto')),
+        CHECK (trigger_kind IN ('manual', 'refresh')),
     CONSTRAINT ai_action_plans_ready_check
         CHECK ((status = 'ready') = (version_no IS NOT NULL)),
     CONSTRAINT ai_action_plans_version_unique UNIQUE (case_id, version_no)
@@ -275,3 +273,18 @@ CREATE TRIGGER ai_plan_actions_parent_generating
 CREATE TRIGGER ai_source_records_parent_generating
     BEFORE INSERT ON ai_source_records
     FOR EACH ROW EXECUTE FUNCTION prevent_finished_ai_version_child();
+
+CREATE TABLE ai_usage (
+    id            BIGSERIAL PRIMARY KEY,
+    case_id       TEXT NOT NULL REFERENCES cases(id) ON DELETE RESTRICT,
+    part          TEXT NOT NULL,
+    model         TEXT NOT NULL DEFAULT '',
+    input_tokens  BIGINT NOT NULL,
+    output_tokens BIGINT NOT NULL,
+    cost_usd      DOUBLE PRECISION NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ai_usage_part_check CHECK (part IN ('summary', 'plan')),
+    CONSTRAINT ai_usage_tokens_check CHECK (input_tokens >= 0 AND output_tokens >= 0 AND cost_usd >= 0)
+);
+
+CREATE INDEX ai_usage_created_idx ON ai_usage (created_at);
