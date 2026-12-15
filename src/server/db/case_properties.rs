@@ -96,6 +96,7 @@ pub async fn add_for_new_case(
     extra: impl IntoIterator<Item = CaseProperty>,
 ) -> Result<(), sqlx::Error> {
     let mut starting = for_new_case();
+    // Each extra fills at most one blank standing property; a repeated key is appended.
     for property in extra {
         let standing = starting.iter_mut().find(|standing| {
             standing.key == property.key

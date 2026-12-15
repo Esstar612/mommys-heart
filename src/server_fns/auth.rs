@@ -608,10 +608,11 @@ pub async fn verify_registration(code: String) -> Result<User, ServerFnError> {
                 section: crate::helpers::sections::INTAKE.to_string(),
                 visibility: crate::helpers::visibility::Visibility::VolunteerOnly,
             };
-        let mut summary = vec![
-            volunteer_only(SIGNUP_SUMMARY_KEY, signup.intake_json.clone()),
-            volunteer_only(SIGNUP_SERVICES_KEY, agreement.services_line()),
-        ];
+        let mut summary = vec![volunteer_only(SIGNUP_SERVICES_KEY, agreement.services_line())];
+        // The message is optional, so only record it when given.
+        if !signup.intake_json.is_empty() {
+            summary.insert(0, volunteer_only(SIGNUP_SUMMARY_KEY, signup.intake_json.clone()));
+        }
         let referral = agreement.referral_source();
         if !referral.is_empty() {
             summary.push(volunteer_only(

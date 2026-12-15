@@ -170,6 +170,14 @@ impl Brand {
     }
 }
 
+impl Brand {
+    /// The brand settings, read from the environment once.
+    pub fn get() -> &'static Brand {
+        static BRAND: std::sync::OnceLock<Brand> = std::sync::OnceLock::new();
+        BRAND.get_or_init(Brand::from_env)
+    }
+}
+
 fn env(key: &str, default: &str) -> String {
     std::env::var(key)
         .ok()

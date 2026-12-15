@@ -15,6 +15,7 @@ use crate::helpers::volunteer_details::format_phone;
 /// than a person.
 const EARLIEST_BIRTH_YEAR: i32 = 1900;
 
+/// A service a client can ask for, with a short description.
 pub struct ServiceOption {
     pub label: &'static str,
     pub description: &'static str,
@@ -89,6 +90,7 @@ pub const MAX_PHONE_CHARS: usize = 40;
 pub const MAX_REFERRAL_DETAIL_CHARS: usize = 500;
 pub const MAX_MESSAGE_CHARS: usize = 2000;
 
+/// A field of the details form, ordered as it appears on the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DetailsField {
     Consent,
@@ -203,6 +205,7 @@ impl ClientAgreementDetails {
         }
     }
 
+    /// The first field error's message, for the server to return.
     pub fn validate(&self) -> Result<(), String> {
         match self.field_errors().into_iter().next() {
             Some(error) => Err(error.message),
@@ -210,6 +213,7 @@ impl ClientAgreementDetails {
         }
     }
 
+    /// Every problem with the details, in page order; shared by client and server.
     pub fn field_errors(&self) -> Vec<FieldError<DetailsField>> {
         use DetailsField::*;
         let mut errors = Vec::new();
@@ -373,6 +377,7 @@ impl ClientAgreementDetails {
         errors
     }
 
+    /// Whether any minor field is filled, which makes the whole section required.
     pub fn has_minor_section(&self) -> bool {
         [
             &self.minor_name,
@@ -385,12 +390,17 @@ impl ClientAgreementDetails {
         .any(|value| !value.trim().is_empty())
     }
 
+    /// Splits the legal name into (first, last); a one-word name is all first name.
     pub fn account_names(&self) -> (String, String) {
         let mut words: Vec<&str> = self.legal_name.split_whitespace().collect();
+        if words.len() == 1 {
+            return (words.remove(0).to_string(), String::new());
+        }
         let last = words.pop().unwrap_or_default().to_string();
         (words.join(" "), last)
     }
 
+    /// The heard-about choice and detail joined for the Referral source property.
     pub fn referral_source(&self) -> String {
         match (self.heard_about.trim(), self.heard_about_detail.trim()) {
             ("", detail) => detail.to_string(),
