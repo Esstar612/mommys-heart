@@ -85,6 +85,13 @@ impl CaseStatus {
         !matches!(self, CaseStatus::Declined | CaseStatus::Withdrawn)
     }
 
+    pub fn is_active(self) -> bool {
+        !matches!(
+            self,
+            CaseStatus::Closed | CaseStatus::Declined | CaseStatus::Withdrawn
+        )
+    }
+
     /// Whether the owner may still take this case back. A declined case is
     /// already finished, and a withdrawn one cannot be withdrawn twice.
     pub fn can_be_withdrawn(self) -> bool {
@@ -221,6 +228,56 @@ pub struct CaseSummary {
     pub inactive: bool,
     #[serde(default)]
     pub capabilities: Vec<CaseCapability>,
+    #[serde(default)]
+    pub last_activity: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PendingCaseRequest {
+    pub case: CaseSummary,
+    pub from_signup: bool,
+    pub requested_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PossibleMatch {
+    pub contact_id: String,
+    pub name: String,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaseRequestInfo {
+    pub case: CaseSummary,
+    pub from_signup: bool,
+    pub requested_at: Option<String>,
+    pub client_first_name: String,
+    pub phone: String,
+    pub email: String,
+    pub services: Vec<String>,
+    pub summary: String,
+    #[serde(skip)]
+    pub client_contact_id: Option<String>,
+    pub possible_match: Option<PossibleMatch>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Caseworker {
+    pub id: String,
+    pub name: String,
+    pub open_cases: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CaseCounts {
+    pub mine: i64,
+    pub all: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InactiveCases {
+    pub count: i64,
+    pub oldest: Option<(String, String)>,
 }
 
 impl CaseSummary {
@@ -245,17 +302,6 @@ impl Case {
     }
 }
 
-/// One page of summarized cases the caller owns or is assigned to, ordered by
-/// id, with an optional case-insensitive search over id/name. Owner names and
-/// message counts are resolved server-side. Paginated ("Load more") so the
-/// browser never pulls every case at once; the full detail for one case is
-/// loaded on demand via [`load_case`].
-///
-/// A withdrawn case is omitted for everyone, including admins. This is a
-/// personal "my cases" list, and withdrawing is how someone clears a case from
-/// it — an admin who withdraws their own case expects the same result a client
-/// gets. Admins still reach and restore withdrawn cases through the admin case
-/// directory (`/admin/cases`), which deliberately filters nothing.
 #[server(prefix = "/api")]
 pub async fn load_case_summaries_for_user(
     offset: i64,
@@ -376,7 +422,7 @@ pub async fn create_case(name: String, status: CaseStatus) -> Result<String, Ser
 
 /// The cases waiting for an admin decision. Header fields only, never contents.
 #[server(prefix = "/api")]
-pub async fn list_pending_case_requests() -> Result<Vec<CaseSummary>, ServerFnError> {
+pub async fn list_pending_case_requests() -> Result<Vec<PendingCaseRequest>, ServerFnError> {
     use crate::server::db::cases;
     use crate::server::permissions::{require_operations_admin, require_user};
 
@@ -385,6 +431,152 @@ pub async fn list_pending_case_requests() -> Result<Vec<CaseSummary>, ServerFnEr
     cases::pending_review_cases()
         .await
         .map_err(ServerFnError::new)
+}
+
+#[server(prefix = "/api")]
+pub async fn case_request_details(
+    case_id: String,
+) -> Result<Option<CaseRequestInfo>, ServerFnError> {
+    use crate::server::db::{cases, duplicates};
+    use crate::server::permissions::{require_operations_admin, require_user};
+    use crate::server_fns::duplicates::DuplicateKind;
+
+    let user = require_user().await?;
+    require_operations_admin(&user)?;
+    let Some(mut details) = cases::request_details(case_id.trim(), &user)
+        .await
+        .map_err(ServerFnError::new)?
+    else {
+        return Ok(None);
+    };
+    if let Some(contact_id) = details.client_contact_id.clone() {
+        let dismissed = duplicates::dismissed_sets(DuplicateKind::Contact.slug())
+            .await
+            .map_err(ServerFnError::new)?;
+        details.possible_match = duplicates::direct_matches(&contact_id)
+            .await
+            .map_err(ServerFnError::new)?
+            .into_iter()
+            .find(|(contact, _)| {
+                !dismissed
+                    .iter()
+                    .any(|set| set.contains(&contact.id) && set.contains(&contact_id))
+            })
+            .map(|(contact, reasons)| PossibleMatch {
+                contact_id: contact.id,
+                name: contact.name,
+                reasons: reasons.iter().map(|r| r.label().to_string()).collect(),
+            });
+    }
+    Ok(Some(details))
+}
+
+#[server(prefix = "/api")]
+pub async fn accept_case_request(
+    case_id: String,
+    name: String,
+    caseworker_id: String,
+) -> Result<String, ServerFnError> {
+    use crate::server::db::{admin_requests, cases};
+    use crate::server::permissions::{require_operations_admin, require_user};
+    use crate::server_fns::capabilities::CasePreset;
+
+    let user = require_user().await?;
+    require_operations_admin(&user)?;
+    let case_id = case_id.trim().to_string();
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(ServerFnError::new("Give the case a name."));
+    }
+    let caseworker = Some(caseworker_id.trim().to_string()).filter(|id| !id.is_empty());
+    let caseworker_name = match &caseworker {
+        Some(id) => crate::server::db::users::get(id)
+            .await
+            .map_err(ServerFnError::new)?
+            .map(|worker| worker.full_name())
+            .ok_or_else(|| ServerFnError::new("That caseworker no longer exists."))?,
+        None => String::new(),
+    };
+    let assign_directly = user.role.is_site_admin();
+    let direct = caseworker.as_deref().filter(|_| assign_directly);
+    let newly_assigned = cases::accept_request(&case_id, &name, direct, &user.full_name())
+        .await
+        .map_err(|error| match error {
+            cases::AcceptError::Refused(message) => ServerFnError::new(message),
+            cases::AcceptError::Database(error) => ServerFnError::new(error),
+        })?;
+
+    crate::server::notifications::notify_case_decision(
+        case_id.clone(),
+        user.id.clone(),
+        user.full_name(),
+        true,
+        String::new(),
+    );
+    for user_id in newly_assigned {
+        crate::server::notifications::notify_assignment(user_id, user.full_name(), case_id.clone());
+    }
+
+    let mut message = format!("Accepted \u{201c}{name}\u{201d}.");
+    match (caseworker, assign_directly) {
+        (None, _) => {}
+        (Some(_), true) => {
+            crate::server::sharepoint::sync_case_access(case_id.clone());
+            message.push_str(&format!(" {caseworker_name} is assigned as manager."));
+        }
+        (Some(worker_id), false) => {
+            let change = [(
+                worker_id,
+                case_id.clone(),
+                Some(CasePreset::Manager.capabilities()),
+            )];
+            match admin_requests::create_case_capability_requests(&user.id, &change, "").await {
+                Ok(filed) => {
+                    for request in filed {
+                        crate::server::notifications::notify_admin_request_filed(request);
+                    }
+                    message.push_str(&format!(
+                        " Requested access for {caseworker_name}; a site admin approves it."
+                    ));
+                }
+                Err(error) => message.push_str(&format!(
+                    " The access request for {caseworker_name} could not be filed: {error}"
+                )),
+            }
+        }
+    }
+    Ok(message)
+}
+
+#[server(prefix = "/api")]
+pub async fn load_case_counts() -> Result<CaseCounts, ServerFnError> {
+    use crate::server::db::cases;
+    use crate::server::permissions::require_user;
+
+    let user = require_user().await?;
+    cases::counts(&user, user.role.has_operations_admin_permissions())
+        .await
+        .map_err(ServerFnError::new)
+}
+
+#[server(prefix = "/api")]
+pub async fn list_caseworkers() -> Result<Vec<Caseworker>, ServerFnError> {
+    use crate::server::db::cases;
+    use crate::server::permissions::{require_operations_admin, require_user};
+
+    let user = require_user().await?;
+    require_operations_admin(&user)?;
+    cases::caseworkers().await.map_err(ServerFnError::new)
+}
+
+#[server(prefix = "/api")]
+pub async fn admin_inactive_cases() -> Result<InactiveCases, ServerFnError> {
+    use crate::server::db::cases;
+    use crate::server::permissions::{require_operations_admin, require_user};
+
+    let user = require_user().await?;
+    require_operations_admin(&user)?;
+    cases::inactive_summary().await.map_err(ServerFnError::new)
 }
 
 /// How many cases are waiting for an admin decision; drives the count badge.

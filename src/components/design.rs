@@ -41,6 +41,7 @@ pub enum Icon {
     Clock,
     Mail,
     ChevronRight,
+    Search,
 }
 
 pub fn icon(kind: Icon, class: &'static str) -> AnyView {
@@ -58,6 +59,7 @@ pub fn icon(kind: Icon, class: &'static str) -> AnyView {
         Icon::Clock => view! { <circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path> }.into_any(),
         Icon::Mail => view! { <rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 7l9 6 9-6"></path> }.into_any(),
         Icon::ChevronRight => view! { <path d="M9 6l6 6-6 6"></path> }.into_any(),
+        Icon::Search => view! { <circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path> }.into_any(),
     };
     view! {
         <svg
