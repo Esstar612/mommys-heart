@@ -12,7 +12,7 @@ use crate::components::case_questionnaires::{intake_status, CaseIntakeTaskSummar
 use crate::components::case_tabs::{CaseTab, CaseTabBar};
 use crate::components::change_log::ChangeLog;
 use crate::components::closing_notes::ClosingTab;
-use crate::components::design::{icon, Icon, BTN, BTN_SM};
+use crate::components::design::{icon, Icon, VolunteersOnlyBadge, BTN, BTN_PRIMARY, BTN_SM, CARD};
 use crate::components::guard::require_login;
 use crate::components::layout::Layout;
 use crate::components::legal_memos::LegalTab;
@@ -22,7 +22,7 @@ use crate::helpers::format::{access_label, encode_query, human_size};
 use crate::helpers::new_case_folders::STRATEGY_NOTES;
 use crate::helpers::sections;
 use crate::helpers::visibility::Visibility;
-use crate::pages::case_notes::CaseNotesPanel;
+use crate::pages::case_notes::{CaseNotesPanel, CASE_PLAN_ANCHOR};
 use crate::server_fns::audit::AuditScope;
 use crate::server_fns::capabilities::CaseCapability;
 use crate::server_fns::case_properties::{self, CaseProperty};
@@ -256,6 +256,39 @@ impl CaseScope {
     }
 }
 
+fn scroll_to_anchor_when_ready(anchor: &'static str, attempt: u32) {
+    #[cfg(feature = "hydrate")]
+    {
+        const MAX_ATTEMPTS: u32 = 40;
+        if attempt > MAX_ATTEMPTS {
+            return;
+        }
+        let wanted = window().location().hash().ok().is_some_and(|hash| hash == format!("#{anchor}"));
+        match document().get_element_by_id(anchor).filter(|_| wanted) {
+            Some(element) => {
+                const HEADER_CLEARANCE: f64 = 96.0;
+                const SETTLE_PASSES: [u64; 3] = [0, 600, 1500];
+                for delay in SETTLE_PASSES {
+                    let element = element.clone();
+                    set_timeout(
+                        move || {
+                            element.scroll_into_view();
+                            window().scroll_by_with_x_and_y(0.0, -HEADER_CLEARANCE);
+                        },
+                        std::time::Duration::from_millis(delay),
+                    );
+                }
+            }
+            None => set_timeout(
+                move || scroll_to_anchor_when_ready(anchor, attempt + 1),
+                std::time::Duration::from_millis(150),
+            ),
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = (anchor, attempt);
+}
+
 #[component]
 pub fn CaseHomePage() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -354,6 +387,7 @@ pub fn CaseWorkspace(
     if let Some(folder) = tab.get_untracked().folder() {
         open_folder.set(folder.to_string());
     }
+    scroll_to_anchor_when_ready(CASE_PLAN_ANCHOR, 0);
     let full_view = RwSignal::new(None::<String>);
     Effect::new(move |previous: Option<Option<String>>| {
         let current = selected.get();
@@ -2253,7 +2287,18 @@ pub fn CaseDetail(
                                 </p>
                             })}
                         </div>
-                        {edit_controls}
+                        <div class="flex flex-wrap gap-2">
+                            {can_note.then(|| view! {
+                                <A
+                                    href=format!("/cases/{}/notes/new", c.id)
+                                    attr:class=format!("{BTN_PRIMARY} shrink-0")
+                                >
+                                    {icon(Icon::Pencil, "h-4 w-4 flex-none")}
+                                    "Add case note"
+                                </A>
+                            })}
+                            {edit_controls}
+                        </div>
                     </div>
                     {client_banner}
                     {withdraw_panel}
@@ -2590,10 +2635,41 @@ pub fn CaseDetail(
         let shows_legal = tabs.contains(&CaseTab::Legal);
         let documents_ref = NodeRef::<leptos::html::Div>::new();
         let shows_closing = tabs.contains(&CaseTab::Closing);
+        let has_other_documents = tabs.contains(&CaseTab::OtherDocuments);
         let select_tab = Callback::new(move |t: CaseTab| {
             tab.set(t);
             if let Some(folder) = t.folder() {
                 open_folder.set(folder.to_string());
+            }
+        });
+        let folder_card = has_other_documents.then(|| {
+            let open_case_notes_folder = move |_| {
+                select_tab.run(CaseTab::OtherDocuments);
+                open_folder.set(CaseTab::CaseNotes.folder().unwrap_or_default().to_string());
+            };
+            view! {
+                <section
+                    aria-labelledby="folder-h"
+                    class=move || if tab.get() == CaseTab::CaseNotes {
+                        format!("{CARD} flex flex-wrap items-center justify-between gap-x-5 gap-y-3 px-[22px] py-5")
+                    } else {
+                        "hidden".to_string()
+                    }
+                >
+                    <div class="flex min-w-0 items-center gap-3.5">
+                        <span class="inline-flex h-[42px] w-[42px] flex-none items-center justify-center rounded-xl bg-peach-100 text-[#b45309]">
+                            {icon(Icon::Folder, "h-5 w-5 flex-none")}
+                        </span>
+                        <div>
+                            <h3 id="folder-h" class="font-serif text-[18px] font-semibold text-slate-200">"Case Notes folder"</h3>
+                            <p class="text-[13.5px] text-slate-500">"SharePoint · files outside the structured notes above"</p>
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2.5">
+                        <VolunteersOnlyBadge />
+                        <button type="button" class=BTN_SM on:click=open_case_notes_folder>"Open folder"</button>
+                    </div>
+                </section>
             }
         });
         // Every section stays mounted and is hidden off its tab, so switching
@@ -2700,7 +2776,11 @@ pub fn CaseDetail(
                     </div>
                 })}
                 {tab_note_view}
-                <div node_ref=documents_ref class=move || if tab.get().folder().is_some() { "" } else { "hidden" }>
+                {folder_card}
+                <div node_ref=documents_ref class=move || {
+                    let compact = has_other_documents && tab.get() == CaseTab::CaseNotes;
+                    if tab.get().folder().is_some() && !compact { "" } else { "hidden" }
+                }>
                     {documents_panel}
                 </div>
             </div>
