@@ -408,11 +408,11 @@ pub async fn create_case(name: String, status: CaseStatus) -> Result<String, Ser
     // A new case starts with only its standing paperwork; everything else is
     // recorded through the intake questionnaires.
     let properties = Vec::new();
-    if !CaseStatus::STAFF_SELECTABLE.contains(&status) {
-        return Err(ServerFnError::new("A new case starts as Open or Monitor."));
-    }
     // Staff creating a case *is* the acceptance; a client's still needs a decision.
     let status = if has_volunteer_access(&user) {
+        if !CaseStatus::STAFF_SELECTABLE.contains(&status) {
+            return Err(ServerFnError::new("A new case starts as Open or Monitor."));
+        }
         status
     } else {
         CaseStatus::PendingReview

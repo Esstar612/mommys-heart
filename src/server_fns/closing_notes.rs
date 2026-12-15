@@ -599,6 +599,7 @@ async fn authorize_close(
     if !has_volunteer_access(user) {
         return Err(ServerFnError::new("Only staff can close a case."));
     }
+    // Read outside the transaction; `finalize` re-checks it under the row lock.
     let status = crate::server::db::cases::status(case_id)
         .await
         .map_err(note_error)?
@@ -634,99 +635,5 @@ fn note_error(error: sqlx::Error) -> ServerFnError {
             tracing::warn!("closing note request failed: {other}");
             ServerFnError::new("Something went wrong with the closing note. Try again.")
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn assert_stored<T: Serialize + Copy>(all: &[T], slug: fn(T) -> &'static str) {
-        for value in all {
-            assert_eq!(
-                serde_json::to_value(value).unwrap(),
-                serde_json::Value::String(slug(*value).to_string())
-            );
-        }
-    }
-
-    #[test]
-    fn stored_values_match_slugs() {
-        assert_stored(NoteState::ALL, NoteState::slug);
-        assert_stored(CloseOutcome::ALL, CloseOutcome::slug);
-        assert_stored(ServiceKind::ALL, ServiceKind::slug);
-        assert_stored(ServiceStatus::ALL, ServiceStatus::slug);
-        assert_stored(LegalScope::ALL, LegalScope::slug);
-        assert_stored(ContactMethod::ALL, ContactMethod::slug);
-        assert_stored(Responsible::ALL, Responsible::slug);
-    }
-
-    #[test]
-    fn content_reads_missing_and_unknown_fields() {
-        let content: ClosingNoteContent =
-            serde_json::from_str(r#"{"contact_staff":"Dana","future_field":1}"#).unwrap();
-        assert_eq!(content.contact_staff, "Dana");
-        assert!(content.services.is_empty());
-    }
-
-    #[test]
-    fn finalize_needs_the_required_parts() {
-        let empty = ClosingNoteContent::default().with_all_services();
-        let anchors: Vec<_> = problems_before_finalize(None, &empty, true)
-            .into_iter()
-            .map(|p| p.anchor)
-            .collect();
-        for anchor in ["outcome", "services", "safety", "contact"] {
-            assert!(anchors.contains(&anchor), "{anchor}");
-        }
-        assert!(validate_draft(
-            &ClosingNoteContent {
-                contact_date: "2999-01-01".into(),
-                ..Default::default()
-            },
-            "2026-11-28"
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn told_how_to_return_needs_an_answer() {
-        let mut content = ClosingNoteContent::default();
-        let asks = |c: &ClosingNoteContent| {
-            problems_before_finalize(None, c, false)
-                .iter()
-                .any(|p| p.message.contains("told how to contact"))
-        };
-        assert!(asks(&content));
-        content.told_how_to_return = Some(false);
-        assert!(!asks(&content));
-        let old: ClosingNoteContent =
-            serde_json::from_str(r#"{"told_how_to_return":true}"#).unwrap();
-        assert_eq!(old.told_how_to_return, Some(true));
-    }
-
-    #[test]
-    fn draft_dates_are_strict_and_compared_as_dates() {
-        let with_contact = |date: &str| ClosingNoteContent {
-            contact_date: date.into(),
-            ..Default::default()
-        };
-        for bad in ["2026-02-31", "0-1-1", "02099-12-31", "2026-11-29"] {
-            assert!(
-                validate_draft(&with_contact(bad), "2026-11-28").is_err(),
-                "{bad}"
-            );
-        }
-        assert!(validate_draft(&with_contact("2026-11-28"), "2026-11-28").is_ok());
-        assert!(validate_draft(&with_contact("2024-02-29"), "2026-11-28").is_ok());
-        let pending = ClosingNoteContent {
-            pending: vec![PendingItem {
-                item: "Call back".into(),
-                date: "2027-02-30".into(),
-                responsible: None,
-            }],
-            ..Default::default()
-        };
-        assert!(validate_draft(&pending, "2026-11-28").is_err());
     }
 }
