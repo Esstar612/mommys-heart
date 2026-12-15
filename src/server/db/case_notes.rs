@@ -1071,18 +1071,10 @@ async fn case_assignee_in(
     case_id: &str,
     user_id: &str,
 ) -> Result<Option<PlanAssignee>, sqlx::Error> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT btrim(u.first_name || ' ' || u.last_name)
-         FROM users u
-         JOIN case_assignments v
-           ON v.case_id = $1 AND v.user_id = u.id AND v.capability = 'view_case'
-         JOIN case_assignments n
-           ON n.case_id = $1 AND n.user_id = u.id AND n.capability = 'add_notes'
-         WHERE u.id = $2
-           AND u.role IN ('volunteer', 'operations_admin', 'site_admin')
-         LIMIT 1
-         FOR SHARE OF u, v, n",
-    )
+    sqlx::query_scalar::<_, String>(&format!(
+        "SELECT name FROM ({} AND u.id = $2 LIMIT 1 FOR SHARE OF u, v, n) AS a(id, name)",
+        case_plan::ASSIGNEE_QUERY
+    ))
     .bind(case_id)
     .bind(user_id)
     .fetch_optional(&mut **tx)

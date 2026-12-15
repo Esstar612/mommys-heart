@@ -115,19 +115,18 @@ pub async fn list(case_id: &str) -> Result<Vec<CasePlanAction>, sqlx::Error> {
     Ok(actions)
 }
 
+/// Shared eligibility rule for case-plan assignees ($1 = case id).
+pub const ASSIGNEE_QUERY: &str = "SELECT u.id, btrim(u.first_name || ' ' || u.last_name)
+         FROM users u
+         JOIN case_assignments v
+           ON v.case_id = $1 AND v.user_id = u.id AND v.capability = 'view_case'
+         JOIN case_assignments n
+           ON n.case_id = $1 AND n.user_id = u.id AND n.capability = 'add_notes'
+         WHERE u.role IN ('volunteer', 'operations_admin', 'site_admin')";
+
 pub async fn assignees(case_id: &str) -> Result<Vec<PlanAssignee>, sqlx::Error> {
     sqlx::query_as::<_, (String, String)>(
-        "SELECT u.id, btrim(u.first_name || ' ' || u.last_name)
-         FROM users u
-         JOIN case_assignments ca ON ca.user_id = u.id
-         WHERE ca.case_id = $1 AND ca.capability = 'view_case'
-           AND EXISTS (
-               SELECT 1 FROM case_assignments n
-               WHERE n.case_id = ca.case_id AND n.user_id = ca.user_id
-                 AND n.capability = 'add_notes'
-           )
-           AND u.role IN ('volunteer', 'operations_admin', 'site_admin')
-         ORDER BY u.first_name, u.last_name",
+        &format!("{ASSIGNEE_QUERY} ORDER BY u.first_name, u.last_name"),
     )
     .bind(case_id)
     .fetch_all(pool())
