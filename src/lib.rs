@@ -23,7 +23,6 @@ pub mod components {
     pub mod case_contacts;
     pub mod case_number;
     pub mod case_overview;
-    pub mod case_team_card;
     pub mod case_plan;
     pub mod case_questionnaires;
     pub mod case_tabs;
@@ -45,6 +44,7 @@ pub mod components {
     pub mod profile_link;
     pub mod property_filters;
     pub mod property_rows;
+    pub mod service_agreement;
     pub mod volunteer_details;
     pub mod volunteer_hours;
     pub mod volunteer_resume;
