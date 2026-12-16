@@ -80,6 +80,7 @@ async fn main() {
     // filing of note records at all.
     mommys_heart_app::server::case_note_records::start_filing_backfill();
     mommys_heart_app::server::case_records::start_filing_backfill();
+    mommys_heart_app::server::intake_contacts::start_client_catch_up();
 
     // Give volunteers approved before approval created contacts their contact.
     mommys_heart_app::server::db::volunteer_applicants::start_contact_backfill();
