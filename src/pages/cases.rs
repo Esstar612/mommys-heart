@@ -2269,7 +2269,7 @@ pub fn CaseDetail(
                 .map(|p| p.value.clone());
             return view! {
                 <section>
-                    <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
+                    <div class="flex flex-col items-start gap-4">
                         <div class="min-w-0">
                             <p class="flex flex-wrap items-center gap-2">
                                 {status_pill(status)}
