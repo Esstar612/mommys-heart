@@ -80,6 +80,7 @@ async fn main() {
     // filing of note records at all.
     mommys_heart_app::server::case_note_records::start_filing_backfill();
     mommys_heart_app::server::case_records::start_filing_backfill();
+    mommys_heart_app::server::intake_contacts::start_client_catch_up();
 
     // Kick off document ingestion in the background so the server starts
     // serving immediately; the RAG store fills in once embeddings complete.
