@@ -402,12 +402,23 @@ fn AccountLink(contact: Contact, can_manage: bool, on_changed: Callback<()>) -> 
 #[component]
 fn ClientSafetyNotice(contact_id: String) -> impl IntoView {
     let safety = RwSignal::new(None::<crate::helpers::client_safety::ClientSafety>);
+    let failed = RwSignal::new(false);
     spawn_local(async move {
-        if let Ok(found) = contact_safety(contact_id).await {
-            let _ = safety.try_set(Some(found));
+        match contact_safety(contact_id).await {
+            Ok(found) => {
+                let _ = safety.try_set(Some(found));
+            }
+            Err(_) => {
+                let _ = failed.try_set(true);
+            }
         }
     });
     move || {
+        if failed.get() {
+            return Some(view! {
+                <div class="mt-3 text-sm text-slate-400">"Couldn't load safety info for this client."</div>
+            }.into_any());
+        }
         safety.get().and_then(|safety| {
             let warnings = safety.warnings();
             let safe_line = safety.safe_line();
@@ -421,7 +432,7 @@ fn ClientSafetyNotice(contact_id: String) -> impl IntoView {
                         .collect_view()}
                     {safe_line.map(|line| view! { <span class="text-slate-400">{line}</span> })}
                 </div>
-            })
+            }.into_any())
         })
     }
 }

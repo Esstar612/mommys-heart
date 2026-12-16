@@ -110,7 +110,7 @@ pub async fn list_case_contacts(case_id: String) -> Result<Vec<CaseContact>, Ser
     let user = require_user().await?;
     crate::server::permissions::require_information_management_access(&user)?;
     crate::server_fns::crm::require_staff(&user)?;
-    require_cap(&user, &case_id, CaseCapability::ViewCase).await?;
+    require_cap(&user, &case_id, CaseCapability::ViewEvidence).await?;
     case_contacts::list(&case_id)
         .await
         .map_err(ServerFnError::new)
@@ -127,7 +127,7 @@ pub async fn case_client_signup(case_id: String) -> Result<Option<ClientSignup>,
     let user = require_user().await?;
     crate::server::permissions::require_information_management_access(&user)?;
     crate::server_fns::crm::require_staff(&user)?;
-    require_cap(&user, &case_id, CaseCapability::ViewCase).await?;
+    require_cap(&user, &case_id, CaseCapability::ViewEvidence).await?;
     let record = client_agreements::for_case(&case_id)
         .await
         .map_err(ServerFnError::new)?;
@@ -175,12 +175,13 @@ pub async fn contact_safety(
     .fetch_all(pool())
     .await
     .map_err(ServerFnError::new)?;
+    // Same gate as the case page, which only shows intake answers to viewers of evidence.
     let mut allowed: Vec<(String, bool)> = Vec::new();
     for (case_id, key, value) in answers {
         let can_view = match allowed.iter().find(|(id, _)| *id == case_id) {
             Some((_, ok)) => *ok,
             None => {
-                let ok = require_cap(&user, &case_id, CaseCapability::ViewCase).await.is_ok();
+                let ok = require_cap(&user, &case_id, CaseCapability::ViewEvidence).await.is_ok();
                 allowed.push((case_id, ok));
                 ok
             }

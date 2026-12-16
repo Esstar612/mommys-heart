@@ -35,6 +35,7 @@ impl ClientSafety {
             }
             "Safe contact methods" => add_unique(&mut self.safe_methods, choices(value)),
             "Unsafe contact methods" => add_unique(&mut self.unsafe_methods, choices(value)),
+            // First non-empty answer in query order, not necessarily the newest case's.
             "Best time to contact" if self.best_time.is_empty() => {
                 self.best_time = value.to_string()
             }
