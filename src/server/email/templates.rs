@@ -781,12 +781,30 @@ pub fn case_signup(
 
 /// Build one administrator-authored contact message. The body is always treated
 /// as text; escaping happens before line breaks are added for HTML display.
-pub fn contact_mail(brand: &Brand, subject: &str, body: &str) -> RenderedEmail {
+pub fn contact_mail(
+    brand: &Brand,
+    subject: &str,
+    body: &str,
+    images: &[crate::server::email::InlineImage],
+) -> RenderedEmail {
     let theme = Theme {
         accent: palette::color("primary-500"),
         emoji: "\u{2709}\u{FE0F}",
     };
-    let escaped_body = escape(body).replace("\r\n", "\n").replace('\n', "<br />");
+    let mut escaped_body = escape(body).replace("\r\n", "\n").replace('\n', "<br />");
+    for image in images {
+        // A width attribute keeps Outlook, which ignores max-width, from
+        // stretching the image past the card.
+        let width = image_width(&image.data)
+            .filter(|width| *width > 0)
+            .map(|width| format!(" width=\"{}\"", width.min(MAIL_IMAGE_WIDTH)))
+            .unwrap_or_default();
+        escaped_body.push_str(&format!(
+            "<br /><br /><img src=\"cid:{}\" alt=\"{}\"{width} style=\"display:block;max-width:100%;height:auto;border:0;\" />",
+            escape(&image.content_id),
+            escape(&image.file_name),
+        ));
+    }
     let footer = if brand.support_email.is_empty() {
         format!("This message was sent by {}.", escape(&brand.name))
     } else {
@@ -810,11 +828,50 @@ pub fn contact_mail(brand: &Brand, subject: &str, body: &str) -> RenderedEmail {
             footer_html: &footer,
         },
     );
+    let plain_text = match images.len() {
+        0 => body.to_string(),
+        1 => format!("{body}\n\n(This email includes an image.)"),
+        count => format!("{body}\n\n(This email includes {count} images.)"),
+    };
     RenderedEmail {
         subject: subject.to_string(),
         html,
-        plain_text: body.to_string(),
+        plain_text,
     }
+}
+
+/// The widest an image is shown in a group email, in pixels.
+const MAIL_IMAGE_WIDTH: u32 = 520;
+
+/// An image's width in pixels, read from its PNG, GIF or JPEG header.
+fn image_width(data: &[u8]) -> Option<u32> {
+    image_width_raw(data).filter(|w| *w > 0)
+}
+
+fn image_width_raw(data: &[u8]) -> Option<u32> {
+    if data.starts_with(b"\x89PNG") && data.len() >= 24 {
+        return Some(u32::from_be_bytes([data[16], data[17], data[18], data[19]]));
+    }
+    if data.starts_with(b"GIF8") && data.len() >= 10 {
+        return Some(u32::from(u16::from_le_bytes([data[6], data[7]])));
+    }
+    if !data.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    // JPEG: walk the segments to the frame header, which holds the size.
+    let mut at = 2;
+    while at + 9 < data.len() {
+        if data[at] != 0xFF {
+            return None;
+        }
+        let marker = data[at + 1];
+        let length = usize::from(u16::from_be_bytes([data[at + 2], data[at + 3]]));
+        if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+            return Some(u32::from(u16::from_be_bytes([data[at + 7], data[at + 8]])));
+        }
+        at += 2 + length;
+    }
+    None
 }
 
 /// Build the periodic admin activity digest: everything recorded since the last
@@ -1475,6 +1532,7 @@ pub fn samples(brand: &Brand) -> Vec<Sample> {
             brand,
             "Community resource update",
             "Hello,\n\nWe are sharing an update about services available this month.\n\nThank you,\nMommy's Heart",
+            &[],
         ),
     });
 
@@ -1589,5 +1647,23 @@ fn sample_detail(kind: NotificationKind) -> &'static str {
         NotificationKind::AccountPermissionsChanged => "changed your account permissions",
         NotificationKind::AdminRequests => "filed an administrative request",
         NotificationKind::AdminActivity => "was recorded in the activity feed",
+    }
+}
+
+#[cfg(test)]
+mod repro_width_zero {
+    use super::*;
+    #[test]
+    fn zero_width_image_has_no_width_attribute() {
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&[0, 0, 5, 0, 0, 0]);
+        let img = crate::server::email::InlineImage {
+            content_id: "c".into(),
+            file_name: "a.gif".into(),
+            content_type: "image/gif".into(),
+            data: gif,
+        };
+        let m = contact_mail(&Brand::from_env(), "s", "b", &[img]);
+        assert!(!m.html.contains("width=\"0\""), "emitted width=0");
     }
 }
