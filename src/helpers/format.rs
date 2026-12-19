@@ -138,3 +138,60 @@ pub fn readable_stamp(stamp: &str) -> String {
         format!("{}, {clock}", date_long(stamp))
     }
 }
+
+/// Whether a case answer is long enough to show under its name rather than
+/// beside it: several lines, or more than fits on one.
+pub fn is_long_answer(value: &str) -> bool {
+    let value = value.trim();
+    value.contains('\n') || value.chars().count() > 80
+}
+
+/// Rejoins the lines of a pasted answer that were only broken to fit the page
+/// it was copied from, such as an intake summary copied out of a PDF. A break
+/// is kept after a short line, after a sentence end, before a blank line, and before a line that
+/// starts a new item ("Intake Date: …", "- …", "2. …"), so the answer's own
+/// structure stays.
+pub fn reflow_pasted_text(value: &str) -> String {
+    let lines: Vec<&str> = value.lines().map(str::trim_end).collect();
+    if lines.len() < 2 {
+        return value.to_string();
+    }
+    let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let mut out = String::with_capacity(value.len());
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            let prev = lines[i - 1];
+            let next = line.trim_start();
+            // A line that runs close to the longest one was wrapped to fit.
+            let wrapped = longest >= 40 && prev.chars().count() * 10 >= longest * 7;
+            let ended = prev.ends_with(['.', '!', '?', ':']);
+            if wrapped && !ended && !next.is_empty() && !starts_new_item(next) {
+                out.push(' ');
+                out.push_str(next);
+                continue;
+            }
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// A list item, or a line that opens with a short "Label:".
+fn starts_new_item(line: &str) -> bool {
+    if line.starts_with(['-', '*', '\u{2022}', '\u{2013}']) {
+        return true;
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 && matches!(line.chars().nth(digits), Some('.' | ')')) {
+        return true;
+    }
+    let Some((label, _)) = line.split_once(':') else {
+        return false;
+    };
+    label.chars().next().is_some_and(char::is_uppercase)
+        && label.chars().count() <= 40
+        && label
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '(' | ')' | '/' | '-' | '&' | '\'' | '\u{2019}'))
+}
