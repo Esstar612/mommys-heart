@@ -114,11 +114,8 @@ pub async fn save_case_questionnaire(
     questionnaire_slug: String,
     answers: BTreeMap<String, String>,
 ) -> Result<(), ServerFnError> {
-    use crate::helpers::case_questionnaires::{
-        answer_properties, questionnaire, required_followups, validate_answers,
-        GENERAL_QUESTIONNAIRE,
-    };
-    use crate::server::db::case_properties;
+    use crate::helpers::case_questionnaires::{questionnaire, GENERAL_QUESTIONNAIRE};
+    use crate::server::db::case_intakes;
     use crate::server::permissions::{require_cap, require_user, require_visibility};
     use crate::server_fns::capabilities::CaseCapability;
 
@@ -130,10 +127,72 @@ pub async fn save_case_questionnaire(
 
     let questionnaire = questionnaire(&questionnaire_slug)
         .ok_or_else(|| ServerFnError::new("Questionnaire not found."))?;
-    validate_answers(questionnaire, &answers).map_err(ServerFnError::new)?;
+    let mut tx = crate::server::db::pool().begin().await.map_err(ServerFnError::new)?;
+    sqlx::query("SELECT id FROM cases WHERE id = $1 FOR UPDATE")
+        .bind(&case_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(ServerFnError::new)?;
+    let markers = if questionnaire.slug == GENERAL_QUESTIONNAIRE.slug {
+        match case_intakes::get_with(&mut *tx, &case_id).await.map_err(ServerFnError::new)? {
+            Some(intake) if intake.sent_to_triage_at.is_none() => {
+                return Err(ServerFnError::new(
+                    "This intake is in progress. Send it to triage from the guided intake.",
+                ));
+            }
+            Some(intake) => intake.markers,
+            None => BTreeMap::new(),
+        }
+    } else {
+        BTreeMap::new()
+    };
+    let actor = user.full_name();
+    let outcome =
+        submit_questionnaire_in(&mut tx, &case_id, questionnaire, &answers, &markers, &actor)
+            .await?;
+    tx.commit().await.map_err(ServerFnError::new)?;
+    if let Err(error) = record_submission(&case_id, questionnaire, &actor, outcome).await {
+        tracing::error!("questionnaire submission audit failed for {case_id}: {error}");
+    }
+    if questionnaire.slug == GENERAL_QUESTIONNAIRE.slug {
+        sync_intake_client(&case_id, &answers, &user.id, &actor).await;
+    }
+    crate::server::notifications::notify_case(
+        case_id,
+        user.id.clone(),
+        actor,
+        crate::server_fns::settings::NotificationKind::CaseData,
+        format!("completed the {}", questionnaire.title.to_lowercase()),
+        crate::server::notifications::audience_for(Visibility::VolunteerOnly),
+    );
+    Ok(())
+}
+
+#[cfg(feature = "ssr")]
+const SUBMITTED: crate::server::db::case_properties::SectionWrite<'static> =
+    crate::server::db::case_properties::SectionWrite::Submit {
+        audit_event: crate::server::db::case_properties::QUESTIONNAIRE_SUBMITTED,
+        restored_from: None,
+    };
+
+#[cfg(feature = "ssr")]
+pub(crate) async fn submit_questionnaire_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
+    questionnaire: &'static crate::helpers::case_questionnaires::CaseQuestionnaire,
+    answers: &BTreeMap<String, String>,
+    markers: &BTreeMap<String, String>,
+    actor: &str,
+) -> Result<crate::server::db::case_properties::SectionOutcome, ServerFnError> {
+    use crate::helpers::case_questionnaires::{
+        answer_properties, first_answer_error, required_followups, GENERAL_QUESTIONNAIRE,
+    };
+    use crate::server::db::case_properties;
+
+    first_answer_error(questionnaire, answers, markers).map_err(ServerFnError::new)?;
 
     if questionnaire.slug != GENERAL_QUESTIONNAIRE.slug {
-        let properties = case_properties::get_case_properties(&case_id, true)
+        let properties = case_properties::get_case_properties_with(&mut **tx, case_id, true)
             .await
             .map_err(ServerFnError::new)?;
         let is_required = required_followups(&properties)
@@ -146,37 +205,54 @@ pub async fn save_case_questionnaire(
         }
     }
 
-    case_properties::replace_section(
-        &case_id,
+    case_properties::replace_section_in(
+        tx,
+        case_id,
         Visibility::VolunteerOnly,
         questionnaire.section,
-        answer_properties(questionnaire, &answers),
-        &user.full_name(),
-        case_properties::SectionWrite::Submit {
-            audit_event: case_properties::QUESTIONNAIRE_SUBMITTED,
-            restored_from: None,
-        },
+        answer_properties(questionnaire, answers),
+        actor,
+        &SUBMITTED,
     )
     .await
-    .map_err(ServerFnError::new)?;
-    // The client's details are entered once, here, and copied to the directory.
-    if questionnaire.slug == GENERAL_QUESTIONNAIRE.slug {
-        use crate::server::db::case_contacts::{sync_client_from_intake, IntakeContact};
-        let intake = IntakeContact::from_answers(&answers);
-        if let Err(error) =
-            sync_client_from_intake(&case_id, &intake, &user.id, &user.full_name()).await
-        {
-            tracing::warn!("failed to copy intake contact details for case {case_id}: {error}");
-        }
+    .map_err(ServerFnError::new)
+}
+
+#[cfg(feature = "ssr")]
+pub(crate) async fn sync_intake_client(
+    case_id: &str,
+    answers: &BTreeMap<String, String>,
+    user_id: &str,
+    actor: &str,
+) {
+    use crate::server::db::case_contacts::{sync_client_from_intake, IntakeContact};
+
+    let intake = IntakeContact::from_answers(answers);
+    if let Err(error) = sync_client_from_intake(case_id, &intake, user_id, actor).await {
+        tracing::warn!("failed to copy intake contact details for case {case_id}: {error}");
     }
-    crate::server::notifications::notify_case(
-        case_id,
-        user.id.clone(),
-        user.full_name(),
-        crate::server_fns::settings::NotificationKind::CaseData,
-        format!("completed the {}", questionnaire.title.to_lowercase()),
-        crate::server::notifications::audience_for(Visibility::VolunteerOnly),
-    );
+}
+
+#[cfg(feature = "ssr")]
+pub(crate) async fn record_submission(
+    case_id: &str,
+    questionnaire: &crate::helpers::case_questionnaires::CaseQuestionnaire,
+    actor: &str,
+    outcome: crate::server::db::case_properties::SectionOutcome,
+) -> Result<(), ServerFnError> {
+    use crate::server::db::case_properties::{record_section_write, SectionOutcome};
+
+    if outcome == SectionOutcome::Written {
+        record_section_write(
+            case_id,
+            Visibility::VolunteerOnly,
+            questionnaire.section,
+            actor,
+            &SUBMITTED,
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+    }
     Ok(())
 }
 
@@ -234,7 +310,7 @@ pub async fn restore_questionnaire_version(
     version_id: i64,
 ) -> Result<(), ServerFnError> {
     use crate::helpers::case_questionnaires::{
-        answer_properties, questionnaire, required_followups, validate_answers,
+        answer_properties, first_answer_error, questionnaire, required_followups,
         GENERAL_QUESTIONNAIRE,
     };
     use crate::server::db::case_properties;
@@ -271,7 +347,7 @@ pub async fn restore_questionnaire_version(
         .iter()
         .cloned()
         .collect::<BTreeMap<_, _>>();
-    validate_answers(questionnaire, &answers).map_err(ServerFnError::new)?;
+    first_answer_error(questionnaire, &answers, &BTreeMap::new()).map_err(ServerFnError::new)?;
     let properties = answer_properties(questionnaire, &answers);
     let changed = case_properties::replace_section(
         &case_id,
@@ -361,11 +437,15 @@ pub async fn save_questionnaire_draft(
     )
     .await
     .map_err(ServerFnError::new)?;
-    if saved {
-        Ok(())
-    } else {
-        Err(ServerFnError::new(ALREADY_SUBMITTED))
+    if !saved {
+        return Err(ServerFnError::new(ALREADY_SUBMITTED));
     }
+    if questionnaire.slug == GENERAL_QUESTIONNAIRE.slug {
+        if let Err(error) = crate::server::db::case_intakes::touch_unsent(&case_id).await {
+            tracing::error!("intake saved time update failed for {case_id}: {error}");
+        }
+    }
+    Ok(())
 }
 
 #[server(prefix = "/api")]
