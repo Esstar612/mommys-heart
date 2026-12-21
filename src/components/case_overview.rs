@@ -5,9 +5,13 @@ use leptos_router::components::A;
 use crate::components::admin_case_team::CaseTeam;
 use crate::components::ai_case::{AiNeedsYouItem, AiOverview, AiPlanCard, AiSummaryCard};
 use crate::components::case_contacts::CaseContactsPanel;
+use crate::components::case_needs_you::{
+    load_my_tasks, Due, MyTask, PlanRefresh, YourTasks, TILE, TILE_BUTTON, TILE_ICON, TILE_TEXT,
+    TILE_TITLE,
+};
 use crate::components::case_plan::CasePlanCard;
 use crate::components::case_questionnaires::intake_status;
-use crate::components::design::{icon, Icon};
+use crate::components::design::{icon, Icon, BTN, BTN_PRIMARY};
 use crate::helpers::format::{
     access_label, badge_pill, initials, is_long_answer, reflow_pasted_text,
 };
@@ -73,6 +77,15 @@ pub fn CaseOverview(
     let contacts_error = RwSignal::new(String::new());
     let managing_people = RwSignal::new(false);
     let ai = show_plan.then(|| AiOverview::new(case_id.clone()));
+    let plan_refresh = PlanRefresh(RwSignal::new(0));
+    provide_context(plan_refresh);
+    let my_tasks = RwSignal::new(Vec::<MyTask>::new());
+    if show_plan {
+        Effect::new(move |_| {
+            plan_refresh.0.track();
+            load_my_tasks(case_sv.get_value(), viewer_id.get_value(), my_tasks);
+        });
+    }
 
     {
         let case_id = case_id.clone();
@@ -278,23 +291,24 @@ pub fn CaseOverview(
         let (intake_active, intake_summary) = intake.get();
         (show_intake && intake_active > 0).then(|| {
             view! {
-                <li class="flex flex-wrap items-center justify-between gap-3 py-3">
-                    <div class="min-w-0">
-                        <p class="flex flex-wrap items-center gap-2 font-semibold">
-                            "Case intake"
-                            <span class="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-300">
-                                {format!("{intake_active} active")}
-                            </span>
-                        </p>
-                        <p class="mt-0.5 text-sm text-slate-500">{intake_summary.clone()}</p>
-                    </div>
+                <div class=format!("{TILE} border-[#fcd34d] bg-[#fffdf5]")>
+                    <span class=format!("{TILE_ICON} bg-[#fef3c7] text-[#b45309]")>
+                        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="12" height="17" rx="2"></rect><path d="M9 4h6v3H9z"></path><path d="M9 12h6M9 16h4"></path></svg>
+                    </span>
+                    <p class=format!("{TILE_TITLE} flex flex-wrap items-center gap-1")>
+                        "Case intake"
+                        <span class="rounded-full bg-[#fef3c7] px-2 text-xs font-semibold leading-5 text-[#7a4a06]">
+                            {format!("{intake_active} active")}
+                        </span>
+                    </p>
+                    <p class=format!("{TILE_TEXT} text-slate-500")>{intake_summary.clone()}</p>
                     <A
                         href=format!("/cases/{}/intake", case_sv.get_value())
-                        attr:class="shrink-0 rounded-full bg-primary-600 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-700"
+                        attr:class=format!("{TILE_BUTTON} {BTN_PRIMARY}")
                     >
                         "Open intake"
                     </A>
-                </li>
+                </div>
             }
         })
     };
@@ -307,28 +321,27 @@ pub fn CaseOverview(
             .map(|n| {
                 let href = format!("/cases/{}/notes/{}", case_sv.get_value(), n.id);
                 view! {
-                    <li class="flex flex-wrap items-center justify-between gap-3 py-3">
-                        <div class="min-w-0">
-                            <p class="font-semibold">
-                                {format!("Your note from {} is still a draft", month_day(&n.activity_date))}
-                            </p>
-                            <p class="mt-0.5 text-sm text-slate-500">
-                                "Only you and admins can see it until it's finalized."
-                            </p>
-                        </div>
+                    <div class=format!("{TILE} border-[#efe6d8] bg-white")>
+                        <span class=format!("{TILE_ICON} bg-[#f3ece1] text-[#5b4f43]")>
+                            {icon(Icon::Pencil, "h-[19px] w-[19px]")}
+                        </span>
+                        <p class=TILE_TITLE>
+                            {format!("Your note from {} is still a draft", month_day(&n.activity_date))}
+                        </p>
+                        <p class=format!("{TILE_TEXT} text-slate-500")>"Only you and admins can see it until it's finalized."</p>
                         <A
                             href=href
-                            attr:class="shrink-0 rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-950"
+                            attr:class=format!("{TILE_BUTTON} {BTN}")
                         >
                             "Open draft"
                         </A>
-                    </li>
+                    </div>
                 }
             })
             .collect::<Vec<_>>()
     };
 
-    let needs_count = move || {
+    let other_count = move || {
         let own_drafts = drafts.with(|all| {
             all.iter()
                 .filter(|n| viewer_id.with_value(|v| n.author_user_id == *v))
@@ -338,18 +351,34 @@ pub fn CaseOverview(
             + usize::from(show_intake && intake.with(|(active, _)| *active > 0))
             + usize::from(ai.is_some_and(|ai| ai.undecided() > 0))
     };
+    let overdue_count =
+        move || my_tasks.with(|t| t.iter().filter(|t| matches!(t.due, Due::Overdue(_))).count());
+    let today_count = move || my_tasks.with(|t| t.iter().filter(|t| t.due == Due::Today).count());
+    let needs_count = move || other_count() + my_tasks.with(Vec::len);
+    let needs_summary = move || {
+        let mut parts = Vec::new();
+        let overdue = overdue_count();
+        if overdue > 0 {
+            parts.push(format!("{overdue} overdue"));
+        }
+        let today = today_count();
+        if today > 0 {
+            parts.push(format!("{today} due today"));
+        }
+        let rest = needs_count() - overdue - today;
+        if rest > 0 {
+            let word = if parts.is_empty() { "" } else { "other " };
+            parts.push(match rest {
+                1 => format!("1 {word}item"),
+                n => format!("{n} {word}items"),
+            });
+        }
+        parts.join(" \u{b7} ")
+    };
 
     let needs_you = view! {
-        <section class=CARD aria-labelledby="needs-you-heading">
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <h2 id="needs-you-heading" class="text-xl font-semibold">"What needs you today"</h2>
-                <span class="whitespace-nowrap rounded-full bg-slate-950 px-2.5 py-0.5 text-xs font-semibold text-slate-400">
-                    {move || match needs_count() {
-                        1 => "1 item".to_string(),
-                        n => format!("{n} items"),
-                    }}
-                </span>
-            </div>
+        <section aria-labelledby="needs-you-heading">
+            <h2 id="needs-you-heading" class="font-serif text-2xl font-semibold text-slate-200">"What needs you today"</h2>
             <Show
                 when=move || { needs_count() > 0 }
                 fallback=move || {
@@ -360,14 +389,22 @@ pub fn CaseOverview(
                     } else {
                         "Nothing needs you on this case right now.".to_string()
                     };
-                    view! { <p class="mt-3 text-sm text-slate-500">{message}</p> }
+                    view! { <p class="mt-1 text-sm text-slate-500">{message}</p> }
                 }
             >
-                <ul class="mt-1 divide-y divide-slate-800">
-                    {intake_item}
-                    {ai.map(|ai| view! { <AiNeedsYouItem ai=ai /> })}
-                    {draft_items}
-                </ul>
+                <p class="mt-0.5 text-slate-500">{needs_summary}</p>
+                <div class="mt-3.5 space-y-3.5">
+                    <Show when=move || my_tasks.with(|t| !t.is_empty())>
+                        <YourTasks tasks=my_tasks refresh=plan_refresh />
+                    </Show>
+                    <Show when=move || { other_count() > 0 }>
+                        <div class="grid grid-cols-[repeat(auto-fit,minmax(min(220px,100%),1fr))] gap-3.5">
+                            {intake_item}
+                            {ai.map(|ai| view! { <AiNeedsYouItem ai=ai /> })}
+                            {draft_items}
+                        </div>
+                    </Show>
+                </div>
             </Show>
         </section>
     };

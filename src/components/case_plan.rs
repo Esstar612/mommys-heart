@@ -1,6 +1,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use crate::components::case_needs_you::PlanRefresh;
 use crate::components::case_overview::month_day;
 use crate::server_fns::case_plan::{
     add_plan_action, list_case_plan, list_plan_assignees, log_task_attempt, record_task_outcome,
@@ -70,7 +71,20 @@ pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl Int
             }
         })
     };
-    reload();
+    let refresh = use_context::<PlanRefresh>();
+    let changed = move || match refresh {
+        Some(refresh) => refresh.bump(),
+        None => reload(),
+    };
+    match refresh {
+        Some(refresh) => {
+            Effect::new(move |_| {
+                refresh.0.track();
+                reload();
+            });
+        }
+        None => reload(),
+    }
     if can_edit {
         let case_id = case_sv.get_value();
         spawn_local(async move {
@@ -144,7 +158,7 @@ pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl Int
                     let _ = follow_up.try_set(String::new());
                     let _ = error.try_set(String::new());
                     let _ = adding.try_set(false);
-                    reload();
+                    changed();
                 }
                 Err(e) => {
                     let _ = error.try_set(err_text(e));
@@ -191,7 +205,7 @@ pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl Int
 
     // One callback for every row, so a save that finishes after another
     // save rebuilt the list still reloads it.
-    let on_saved = Callback::new(move |_| reload());
+    let on_saved = Callback::new(move |_| changed());
     let item = move |row: PlanRow| {
         let can_update =
             can_edit || (can_note && viewer_id.with_value(|v| *v == row.task.assignee_id));

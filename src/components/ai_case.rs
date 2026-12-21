@@ -8,6 +8,7 @@ use leptos::task::spawn_local;
 use leptos_router::components::A;
 
 pub(crate) use crate::components::case_overview::month_day;
+use crate::components::case_needs_you::{TILE, TILE_BUTTON, TILE_TEXT, TILE_TITLE};
 use crate::components::design::{icon, Icon, Tone, VolunteersOnlyBadge};
 use crate::helpers::format::date_parts;
 use crate::server_fns::ai_case::{
@@ -907,26 +908,16 @@ pub fn AiNeedsYouItem(ai: AiOverview) -> impl IntoView {
                 format!("{count} proposed actions waiting for review")
             };
             view! {
-                <li class="py-3">
-                    <a
-                        href="#ai-plan"
-                        class="flex min-h-12 items-center gap-3 rounded-2xl border border-[#8fc1ea] bg-[#f4f9fe] px-4 py-3 font-semibold text-slate-200 no-underline hover:bg-info-25 sm:hidden"
-                    >
-                        <span aria-hidden="true" class="inline-flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full bg-info-600 text-[10.5px] font-bold text-white">"AI"</span>
-                        <span class="min-w-0 flex-1">{title.clone()}</span>
-                        {icon(Icon::ChevronRight, "h-5 w-5 flex-none text-info-600")}
-                    </a>
-                    <div class="hidden flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#8fc1ea] bg-[#f4f9fe] px-4 py-3.5 sm:flex">
-                        <div class="min-w-0">
-                            <AiBadge label="Proposed" />
-                            <p class="mt-1.5 font-semibold">{title}</p>
-                            <p class="mt-0.5 text-sm text-[#3c5470]">
-                                "Nothing becomes a task until a reviewer approves it."
-                            </p>
-                        </div>
-                        <a href="#ai-plan" class=format!("shrink-0 {BTN_SOFT} min-h-10 px-4 text-sm")>"Review plan"</a>
+                <div class=format!("{TILE} border-[#8fc1ea] bg-[#f4f9fe]")>
+                    <div class="self-start">
+                        <AiBadge label="Proposed" />
                     </div>
-                </li>
+                    <p class=TILE_TITLE>{title}</p>
+                    <p class=format!("{TILE_TEXT} text-[#3c5470]")>
+                        "Nothing becomes a task until a reviewer approves it."
+                    </p>
+                    <a href="#ai-plan" class=format!("{TILE_BUTTON} {BTN_SOFT} min-h-10 px-[18px] text-[14.5px]")>"Review plan"</a>
+                </div>
             }
         })
     }
