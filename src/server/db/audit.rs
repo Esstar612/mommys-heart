@@ -677,3 +677,42 @@ pub async fn set_activity_watermark(next: DigestWatermark) -> Result<(), sqlx::E
     .await?;
     Ok(())
 }
+
+pub struct StatusChange {
+    pub by_client: bool,
+    pub old_value: String,
+    pub new_value: String,
+    pub at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn case_status_history(
+    conn: &mut sqlx::PgConnection,
+    case_id: &str,
+) -> Result<Vec<StatusChange>, sqlx::Error> {
+    sqlx::query_as::<_, (bool, String, String, chrono::DateTime<chrono::Utc>)>(
+        "SELECT EXISTS (SELECT 1 FROM users u
+                        WHERE u.role = 'client'
+                          AND (u.id = a.actor_user_id
+                               OR btrim(u.first_name || ' ' || u.last_name) = a.actor)
+                          AND (u.id = (SELECT owner_id FROM cases WHERE id = $1)
+                               OR u.id IN (SELECT user_id FROM case_assignments
+                                           WHERE case_id = $1))),
+                a.old_value, a.new_value, a.created_at
+         FROM audit_log a
+         WHERE a.entity_type = 'case' AND a.entity_id = $1 AND a.field = 'status'
+         ORDER BY a.seq",
+    )
+    .bind(case_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map(|rows| {
+        rows.into_iter()
+            .map(|(by_client, old_value, new_value, at)| StatusChange {
+                by_client,
+                old_value,
+                new_value,
+                at,
+            })
+            .collect()
+    })
+}

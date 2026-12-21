@@ -13,6 +13,7 @@ pub struct AzureConfig {
     /// [`Self::chat_deployment`] because writing SQL against an unfamiliar
     /// schema wants a stronger, slower model than the document chatbot does.
     pub report_deployment: String,
+    pub case_ai_deployment: String,
     pub embedding_deployment: String,
     pub api_version: String,
     pub docs_dir: String,
@@ -27,6 +28,10 @@ impl AzureConfig {
             api_key: env("AZURE_OPENAI_API_KEY", ""),
             chat_deployment: env("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-4o"),
             report_deployment: env("AZURE_OPENAI_REPORT_DEPLOYMENT", "gpt-5.6-sol"),
+            case_ai_deployment: env(
+                "AZURE_OPENAI_CASE_AI_DEPLOYMENT",
+                &env("AZURE_OPENAI_REPORT_DEPLOYMENT", "gpt-5.6-sol"),
+            ),
             embedding_deployment: env(
                 "AZURE_OPENAI_EMBEDDING_DEPLOYMENT",
                 "text-embedding-ada-002",
@@ -40,6 +45,29 @@ impl AzureConfig {
     /// pipeline is disabled and `/api/chat` returns a graceful fallback.
     pub fn is_configured(&self) -> bool {
         !self.endpoint.is_empty() && !self.api_key.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AiBudget {
+    pub monthly_usd: f64,
+    pub input_usd_per_million: f64,
+    pub output_usd_per_million: f64,
+}
+
+impl AiBudget {
+    pub fn from_env() -> Self {
+        Self {
+            monthly_usd: env_f64("AI_CASE_MONTHLY_BUDGET_USD", 50.0),
+            input_usd_per_million: env_f64("AI_CASE_INPUT_USD_PER_MILLION", 10.0),
+            output_usd_per_million: env_f64("AI_CASE_OUTPUT_USD_PER_MILLION", 40.0),
+        }
+    }
+
+    pub fn cost_usd(&self, input_tokens: i64, output_tokens: i64) -> f64 {
+        (input_tokens as f64 * self.input_usd_per_million
+            + output_tokens as f64 * self.output_usd_per_million)
+            / 1_000_000.0
     }
 }
 
@@ -185,6 +213,14 @@ fn env(key: &str, default: &str) -> String {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default.to_string())
+}
+
+fn env_f64(key: &str, default: f64) -> f64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+        .unwrap_or(default)
 }
 
 /// Read a boolean environment flag. Truthy values (case-insensitive) are

@@ -4,6 +4,7 @@ use leptos_router::components::{Redirect, Route, Router, Routes, A};
 use leptos_router::path;
 
 use crate::pages::{
+    ai_case::{AiActionPage, AiSourcesPage, PlanHistoryPage, SummaryHistoryPage},
     admin::{
         AdminActivityPage, AdminCasesPage, AdminDashboardPage, AdminUserDetailPage, AdminUsersPage,
     },
@@ -148,6 +149,10 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/cases/:case_id/notes/:note_id") view=CaseNotePage />
                 <Route path=path!("/cases/:case_id/legal-memos/:memo_id") view=LegalMemoPage />
                 <Route path=path!("/cases/:case_id/closing-notes/:note_id") view=ClosingNotePage />
+                <Route path=path!("/cases/:case_id/ai/summary-history") view=SummaryHistoryPage />
+                <Route path=path!("/cases/:case_id/ai/plan-history") view=PlanHistoryPage />
+                <Route path=path!("/cases/:case_id/ai/sources") view=AiSourcesPage />
+                <Route path=path!("/cases/:case_id/ai/actions/:action_id") view=AiActionPage />
                 <Route path=path!("/contacts") view=ContactsPage />
                 <Route path=path!("/contacts/mail") view=ContactMailPage />
                 // Declared before `/contacts/:id`, which would otherwise match

@@ -22,12 +22,52 @@ struct EmbeddingItem {
 
 #[derive(Deserialize)]
 struct ChatResponse {
+    #[serde(default)]
+    model: Option<String>,
     choices: Vec<ChatChoice>,
+    #[serde(default)]
+    usage: Option<TokenUsage>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct TokenUsage {
+    #[serde(default, rename = "prompt_tokens")]
+    pub input: i64,
+    #[serde(default, rename = "completion_tokens")]
+    pub output: i64,
 }
 
 #[derive(Deserialize)]
 struct ChatChoice {
     message: ChatMessage,
+    #[serde(default)]
+    finish_reason: Option<String>,
+}
+
+pub struct ChatReply {
+    pub content: String,
+    pub finish_reason: String,
+    pub model: String,
+}
+
+pub enum ChatError {
+    Refused(String),
+    TooLong(String),
+    Truncated,
+    Empty,
+    Failed(String),
+}
+
+impl ChatError {
+    pub fn into_message(self) -> String {
+        match self {
+            ChatError::Refused(message)
+            | ChatError::TooLong(message)
+            | ChatError::Failed(message) => message,
+            ChatError::Truncated => "chat reply was cut off".into(),
+            ChatError::Empty => "chat reply was empty".into(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -154,6 +194,62 @@ pub async fn chat_json(
     messages: &[ChatTurn],
     max_tokens: u32,
 ) -> Result<String, String> {
+    match send_chat(cfg, deployment, messages, max_tokens).await {
+        Ok(response) => Ok(response
+            .choices
+            .into_iter()
+            .next()
+            .and_then(|c| c.message.content)
+            .unwrap_or_else(|| "{}".to_string())),
+        Err(error) => Err(error.into_message()),
+    }
+}
+
+pub async fn chat_json_reply(
+    cfg: &AzureConfig,
+    deployment: &str,
+    messages: &[ChatTurn],
+    max_tokens: u32,
+) -> (Result<ChatReply, ChatError>, TokenUsage) {
+    let response = match send_chat(cfg, deployment, messages, max_tokens).await {
+        Ok(response) => response,
+        Err(error) => return (Err(error), TokenUsage::default()),
+    };
+    let usage = response.usage.unwrap_or_default();
+    (reply_from(response), usage)
+}
+
+fn reply_from(response: ChatResponse) -> Result<ChatReply, ChatError> {
+    let model = response.model.unwrap_or_default();
+    let choice = response.choices.into_iter().next().ok_or(ChatError::Empty)?;
+    let finish_reason = choice.finish_reason.unwrap_or_default();
+    match finish_reason.as_str() {
+        "length" => return Err(ChatError::Truncated),
+        "content_filter" => {
+            return Err(ChatError::Refused(
+                "The AI service declined to process these records. Try again later or contact an admin."
+                    .into(),
+            ))
+        }
+        _ => {}
+    }
+    let content = choice.message.content.unwrap_or_default();
+    if content.trim().is_empty() {
+        return Err(ChatError::Empty);
+    }
+    Ok(ChatReply {
+        content,
+        finish_reason,
+        model,
+    })
+}
+
+async fn send_chat(
+    cfg: &AzureConfig,
+    deployment: &str,
+    messages: &[ChatTurn],
+    max_tokens: u32,
+) -> Result<ChatResponse, ChatError> {
     let client = reqwest::Client::new();
     let url = format!(
         "{}/openai/deployments/{}/chat/completions?api-version={}",
@@ -181,7 +277,7 @@ pub async fn chat_json(
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("chat request failed: {e}"))?;
+        .map_err(|e| ChatError::Failed(format!("chat request failed: {e}")))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -189,22 +285,17 @@ pub async fn chat_json(
         // A content-filter refusal is something the person asking can act on;
         // the raw JSON envelope around it is not.
         if let Some(message) = filtered_message(&body) {
-            return Err(message);
+            return Err(ChatError::Refused(message));
         }
-        return Err(format!("chat HTTP {status}: {body}"));
+        if body.contains("context_length_exceeded") || body.contains("maximum context length") {
+            return Err(ChatError::TooLong(format!("chat HTTP {status}: {body}")));
+        }
+        return Err(ChatError::Failed(format!("chat HTTP {status}: {body}")));
     }
 
-    let parsed: ChatResponse = resp
-        .json()
+    resp.json()
         .await
-        .map_err(|e| format!("chat decode failed: {e}"))?;
-
-    Ok(parsed
-        .choices
-        .into_iter()
-        .next()
-        .and_then(|c| c.message.content)
-        .unwrap_or_else(|| "{}".to_string()))
+        .map_err(|e| ChatError::Failed(format!("chat decode failed: {e}")))
 }
 
 /// Turn Azure's content-filter and policy rejections into a plain sentence.
