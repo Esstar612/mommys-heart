@@ -79,6 +79,7 @@ fn NavLink(
 pub fn Layout(
     #[prop(into)] title: String,
     #[prop(optional)] hide_heading: bool,
+    #[prop(optional)] wide: bool,
     children: Children,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -222,7 +223,11 @@ pub fn Layout(
                 </div>
             </header>
 
-            <main class="mx-auto max-w-[90rem] px-4 sm:px-6 lg:px-8 py-8">
+            <main class=if wide {
+                "mx-auto max-w-[1440px] px-4 py-[18px] sm:px-8"
+            } else {
+                "mx-auto max-w-[90rem] px-4 sm:px-6 lg:px-8 py-8"
+            }>
                 {(!hide_heading).then(|| view! {
                     <h1 class="text-2xl font-semibold tracking-tight mb-6">{title}</h1>
                 })}

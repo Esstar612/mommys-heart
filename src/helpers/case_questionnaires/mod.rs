@@ -18,7 +18,10 @@ use crate::server_fns::case_properties::CaseProperty;
 mod general;
 mod specialized;
 
-pub use general::GENERAL_QUESTIONNAIRE;
+pub use general::{
+    COURT_CASE_COUNTY, COURT_CASE_STATE, GENERAL_QUESTIONNAIRE, GUIDED_REVIEW_MINUTES, GUIDED_STEPS, NOT_SURE_YET, REFERRAL_SOURCE_KEY,
+    SUPERVISED_VISITATION, SUPPORT_NEEDED_KEY,
+};
 pub use specialized::{
     EMPLOYMENT_QUESTIONNAIRE, FAMILY_QUESTIONNAIRE, IMMIGRATION_QUESTIONNAIRE,
     LEGAL_CONFLICT_QUESTIONNAIRE, MENTAL_HEALTH_QUESTIONNAIRE, RESOURCE_QUESTIONNAIRE,
@@ -30,6 +33,8 @@ pub const COMPLETED_VALUE: &str = "Yes";
 /// The answer a [`QuestionnaireInput::DateOrUnsure`] stores when no date is known.
 pub const UNSURE: &str = "Unsure";
 
+pub const ANSWER_MARKERS: &[&str] = &["Unknown", "Declined", "Not yet assessed"];
+
 /// How one question is answered. The variants map to form controls; every one of
 /// them still stores a single string value per question.
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +45,7 @@ pub enum QuestionnaireInput {
     SelectOther(&'static [&'static str]),
     /// Any number of choices, stored comma-separated.
     MultiSelect(&'static [&'static str]),
+    Checkbox(&'static str),
     Text,
     TextArea,
     Date,
@@ -77,6 +83,9 @@ pub enum ShowWhen {
     CountAbove { key: &'static str, than: i64 },
     /// Shown when any of the nested conditions hold.
     Any(&'static [ShowWhen]),
+    All(&'static [ShowWhen]),
+    AnyAnswered(&'static [&'static str]),
+    NoneAnswered(&'static [&'static str]),
 }
 
 impl ShowWhen {
@@ -116,6 +125,11 @@ impl ShowWhen {
             ShowWhen::Any(conditions) => conditions
                 .iter()
                 .any(|condition| condition.holds_in_entry(answers, entry)),
+            ShowWhen::All(conditions) => conditions
+                .iter()
+                .all(|condition| condition.holds_in_entry(answers, entry)),
+            ShowWhen::AnyAnswered(keys) => keys.iter().any(|key| !answer(key).is_empty()),
+            ShowWhen::NoneAnswered(keys) => keys.iter().all(|key| answer(key).is_empty()),
         }
     }
 }
@@ -137,6 +151,18 @@ pub struct QuestionnaireQuestion {
     pub show_when: ShowWhen,
     /// Optional clarifying text shown under the label.
     pub help: Option<&'static str>,
+    pub script: Option<&'static str>,
+    pub deeper: &'static [&'static str],
+    pub added_because: Option<&'static str>,
+    pub option_help: &'static [OptionHelp],
+    pub inline: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct OptionHelp {
+    pub option: &'static str,
+    pub description: &'static str,
+    pub note: Option<&'static str>,
 }
 
 impl QuestionnaireQuestion {
@@ -153,6 +179,11 @@ impl QuestionnaireQuestion {
             required: true,
             show_when: ShowWhen::Always,
             help: None,
+            script: None,
+            deeper: &[],
+            added_because: None,
+            option_help: &[],
+            inline: false,
         }
     }
 
@@ -168,6 +199,31 @@ impl QuestionnaireQuestion {
 
     pub const fn help(mut self, help: &'static str) -> Self {
         self.help = Some(help);
+        self
+    }
+
+    pub const fn say(mut self, script: &'static str) -> Self {
+        self.script = Some(script);
+        self
+    }
+
+    pub const fn deeper(mut self, prompts: &'static [&'static str]) -> Self {
+        self.deeper = prompts;
+        self
+    }
+
+    pub const fn added_because(mut self, reason: &'static str) -> Self {
+        self.added_because = Some(reason);
+        self
+    }
+
+    pub const fn inline(mut self) -> Self {
+        self.inline = true;
+        self
+    }
+
+    pub const fn option_help(mut self, help: &'static [OptionHelp]) -> Self {
+        self.option_help = help;
         self
     }
 }
@@ -228,6 +284,8 @@ pub struct QuestionnaireBlock {
     /// Repeat groups rendered after this block's questions.
     pub repeats: &'static [RepeatGroup],
     pub show_when: ShowWhen,
+    pub step: u8,
+    pub minutes: u8,
 }
 
 impl QuestionnaireBlock {
@@ -242,7 +300,15 @@ impl QuestionnaireBlock {
             questions,
             repeats: &[],
             show_when: ShowWhen::Always,
+            step: 0,
+            minutes: 0,
         }
+    }
+
+    pub const fn step(mut self, step: u8, minutes: u8) -> Self {
+        self.step = step;
+        self.minutes = minutes;
+        self
     }
 
     pub const fn repeating(mut self, repeats: &'static [RepeatGroup]) -> Self {
@@ -334,6 +400,124 @@ impl CaseQuestionnaire {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct VisibleField {
+    pub key: String,
+    pub label: String,
+    pub step: u8,
+    pub question: &'static QuestionnaireQuestion,
+}
+
+impl CaseQuestionnaire {
+    pub fn visible_fields(&self, answers: &BTreeMap<String, String>) -> Vec<VisibleField> {
+        let mut fields = Vec::new();
+        for block in self.blocks.iter().filter(|b| b.show_when.holds(answers)) {
+            for question in block.questions.iter().filter(|q| q.show_when.holds(answers)) {
+                fields.push(VisibleField {
+                    key: question.key.to_string(),
+                    label: question.label.to_string(),
+                    step: block.step,
+                    question,
+                });
+            }
+            for repeat in block.repeats {
+                for index in 0..repeat.entries(answers) {
+                    for field in repeat
+                        .fields
+                        .iter()
+                        .filter(|f| repeat.field_shown(index, f, answers))
+                    {
+                        fields.push(VisibleField {
+                            key: repeat.field_key(index, field),
+                            label: repeat.field_label(index, field),
+                            step: block.step,
+                            question: field,
+                        });
+                    }
+                }
+            }
+        }
+        fields
+    }
+}
+
+const URGENT_SAFETY_ANSWERS: &[(&str, &[&str])] = &[
+    ("Feels safe where staying today", &["No"]),
+    ("Most recent incident", &["Within 24 hours", "Ongoing"]),
+];
+
+pub fn urgent_safety_concern(answers: &BTreeMap<String, String>) -> bool {
+    let visible = GENERAL_QUESTIONNAIRE.visible_fields(answers);
+    URGENT_SAFETY_ANSWERS.iter().any(|(key, values)| {
+        visible.iter().any(|field| field.key == *key)
+            && answers
+                .get(*key)
+                .is_some_and(|answer| values.contains(&answer.trim()))
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IntakeFlags {
+    pub urgent_safety: bool,
+    pub other: bool,
+}
+
+impl IntakeFlags {
+    pub fn of(answers: &BTreeMap<String, String>) -> Self {
+        Self {
+            urgent_safety: urgent_safety_concern(answers),
+            other: supervised_visitation_conflict(answers),
+        }
+    }
+
+    pub fn sent_detail(self) -> String {
+        let flag = match (self.urgent_safety, self.other) {
+            (true, true) => " with an urgent safety flag and another flag",
+            (true, false) => " with an urgent safety flag",
+            (false, true) => " with a flag for the reviewer",
+            (false, false) => "",
+        };
+        format!("sent the general intake summary{flag} to triage")
+    }
+
+    pub fn note(self) -> Option<&'static str> {
+        match (self.urgent_safety, self.other) {
+            (true, true) => Some("It has an urgent safety flag and another flag for the reviewer."),
+            (true, false) => Some("It has an urgent safety flag for the reviewer."),
+            (false, true) => Some("It has a flag for the reviewer."),
+            (false, false) => None,
+        }
+    }
+}
+
+pub fn supervised_visitation_conflict(answers: &BTreeMap<String, String>) -> bool {
+    let chosen = answers
+        .get(SUPPORT_NEEDED_KEY)
+        .map(|value| {
+            value
+                .split(american_separator())
+                .map(str::trim)
+                .filter(|part| !part.is_empty() && *part != NOT_SURE_YET)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    chosen.contains(&SUPERVISED_VISITATION) && chosen.len() > 1
+}
+
+pub fn is_field_key(questionnaire: &CaseQuestionnaire, key: &str) -> bool {
+    questionnaire.blocks.iter().any(|block| {
+        block.questions.iter().any(|question| question.key == key)
+            || block.repeats.iter().any(|repeat| {
+                (0..repeat.max).any(|index| {
+                    repeat
+                        .fields
+                        .iter()
+                        .any(|field| repeat.field_key(index, field) == key)
+                })
+            })
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RequiredQuestionnaire {
     pub questionnaire: &'static CaseQuestionnaire,
@@ -416,8 +600,10 @@ pub fn followups_for_answers(answers: &BTreeMap<String, String>) -> Vec<Required
         })
     };
 
-    let family = answer_is("Family or matrimonial legal help needed", &["Yes"]);
-    let immigration = answer_is("Immigration help needed", &["Yes"]);
+    let needs = |expected: &[&str]| answer_includes(SUPPORT_NEEDED_KEY, expected);
+    let family = answer_is("Family or matrimonial legal help needed", &["Yes"])
+        || needs(&["Legal", "Post-judgment enforcement"]);
+    let immigration = answer_is("Immigration help needed", &["Yes"]) || needs(&["Immigration"]);
 
     let mut required = Vec::new();
 
@@ -440,19 +626,19 @@ pub fn followups_for_answers(answers: &BTreeMap<String, String>) -> Vec<Required
             reason: "Required because immigration help was requested.",
         });
     }
-    if answer_is("Mental health support wanted", &["Yes"]) {
+    if answer_is("Mental health support wanted", &["Yes"]) || needs(&["Mental health support"]) {
         required.push(RequiredQuestionnaire {
             questionnaire: &MENTAL_HEALTH_QUESTIONNAIRE,
             reason: "Required because counseling support was requested or functioning is affected.",
         });
     }
-    if answer_is("Employment help wanted", &["Yes"]) {
+    if answer_is("Employment help wanted", &["Yes"]) || needs(&["Career development"]) {
         required.push(RequiredQuestionnaire {
             questionnaire: &EMPLOYMENT_QUESTIONNAIRE,
             reason: "Required because employment, career, or training help was requested.",
         });
     }
-    if answer_is("Supervised visitation needed", &["Yes"]) {
+    if answer_is("Supervised visitation needed", &["Yes"]) || needs(&[SUPERVISED_VISITATION]) {
         required.push(RequiredQuestionnaire {
             questionnaire: &SUPERVISED_VISITATION_QUESTIONNAIRE,
             reason: "Required because supervised visitation or safe exchange is involved.",
@@ -473,7 +659,7 @@ pub fn followups_for_answers(answers: &BTreeMap<String, String>) -> Vec<Required
             "Documents",
             "Other",
         ],
-    );
+    ) || needs(&["Social services", "Community referrals"]);
     let out_of_state = answer_is("Is the client located in New York State", &["No"]);
     if wants_resources || out_of_state {
         required.push(RequiredQuestionnaire {
@@ -528,85 +714,105 @@ pub fn answered_but_not_required(properties: &[CaseProperty]) -> Vec<&'static Ca
         .collect()
 }
 
-/// Validate the answers to the questions that are actually *shown*. A hidden
-/// question is never required, which is how the spec's conditionally-mandatory
-/// rows behave, and a stale answer to a now-hidden question is simply ignored.
 pub fn validate_answers(
     questionnaire: &CaseQuestionnaire,
     answers: &BTreeMap<String, String>,
-) -> Result<(), String> {
-    let check = |key: &str, question: &QuestionnaireQuestion| -> Result<(), String> {
-        let answer = answers
-            .get(key)
-            .map(String::as_str)
-            .unwrap_or_default()
-            .trim();
-        if question.required && answer.is_empty() {
-            return Err(format!("Please answer \"{}\".", question.label));
-        }
-        if answer.is_empty() {
-            return Ok(());
-        }
-        match question.input {
-            QuestionnaireInput::Select(options) => {
-                if !options.contains(&answer) {
-                    return Err(format!("Choose a valid answer for \"{}\".", question.label));
-                }
-            }
-            // "Other" allows free text, so only the listed options are checked
-            // when the answer happens to match one of them.
-            QuestionnaireInput::SelectOther(_) => {}
-            QuestionnaireInput::MultiSelect(options) => {
-                for part in answer.split(american_separator()).map(str::trim) {
-                    if !part.is_empty() && !options.contains(&part) {
-                        return Err(format!(
-                            "\"{part}\" is not a valid choice for \"{}\".",
-                            question.label
-                        ));
-                    }
-                }
-            }
-            QuestionnaireInput::Number => {
-                if answer.parse::<i64>().is_err() {
-                    return Err(format!("\"{}\" needs a whole number.", question.label));
-                }
-            }
-            QuestionnaireInput::Currency => {
-                let cleaned = answer.replace(['$', ','], "");
-                if cleaned.parse::<f64>().is_err() {
-                    return Err(format!("\"{}\" needs an amount.", question.label));
-                }
-            }
-            QuestionnaireInput::DateOrUnsure => {
-                let is_date = answer.len() == 10
-                    && answer.chars().enumerate().all(|(i, c)| {
-                        if i == 4 || i == 7 {
-                            c == '-'
-                        } else {
-                            c.is_ascii_digit()
-                        }
-                    });
-                if answer != UNSURE && !is_date {
-                    return Err(format!("\"{}\" needs a date, or Unsure.", question.label));
-                }
-            }
-            QuestionnaireInput::Email => {
-                if !answer.contains('@') {
-                    return Err(format!("\"{}\" needs a valid email.", question.label));
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    };
+    markers: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    ordered_errors(questionnaire, answers, markers)
+        .into_iter()
+        .collect()
+}
 
-    for question in questionnaire.visible_questions(answers) {
-        check(question.key, question)?;
+pub fn first_answer_error(
+    questionnaire: &CaseQuestionnaire,
+    answers: &BTreeMap<String, String>,
+    markers: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    match ordered_errors(questionnaire, answers, markers).into_iter().next() {
+        Some((_, message)) => Err(message),
+        None => Ok(()),
     }
-    for (key, field) in questionnaire.visible_repeat_fields(answers) {
-        check(&key, field)?;
+}
+
+fn ordered_errors(
+    questionnaire: &CaseQuestionnaire,
+    answers: &BTreeMap<String, String>,
+    markers: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    questionnaire
+        .visible_fields(answers)
+        .into_iter()
+        .filter_map(|field| {
+            let answer = answer_of(answers, &field.key);
+            if answer.is_empty() && markers.contains_key(&field.key) {
+                return None;
+            }
+            answer_error(field.question, answer).map(|message| (field.key, message))
+        })
+        .collect()
+}
+
+fn answer_of<'a>(answers: &'a BTreeMap<String, String>, key: &str) -> &'a str {
+    answers.get(key).map(String::as_str).unwrap_or_default().trim()
+}
+
+pub fn open_markers(
+    questionnaire: &CaseQuestionnaire,
+    answers: &BTreeMap<String, String>,
+    markers: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    questionnaire
+        .visible_fields(answers)
+        .into_iter()
+        .filter(|field| answer_of(answers, &field.key).is_empty())
+        .filter_map(|field| markers.get(&field.key).map(|marker| (field.key, marker.clone())))
+        .collect()
+}
+
+fn is_iso_date(answer: &str) -> bool {
+    answer.len() == 10
+        && answer.chars().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                c == '-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+}
+
+fn answer_error(question: &QuestionnaireQuestion, answer: &str) -> Option<String> {
+    if answer.is_empty() {
+        return question
+            .required
+            .then(|| format!("Please answer \"{}\".", question.label));
     }
-    Ok(())
+    match question.input {
+        QuestionnaireInput::Select(options) if !options.contains(&answer) => {
+            Some(format!("Choose a valid answer for \"{}\".", question.label))
+        }
+        QuestionnaireInput::MultiSelect(options) => answer
+            .split(american_separator())
+            .map(str::trim)
+            .find(|part| !part.is_empty() && !options.contains(part))
+            .map(|part| format!("\"{part}\" is not a valid choice for \"{}\".", question.label)),
+        QuestionnaireInput::Checkbox(_) if answer != "Yes" && answer != "No" => {
+            Some(format!("Choose a valid answer for \"{}\".", question.label))
+        }
+        QuestionnaireInput::Number if answer.parse::<i64>().is_err() => {
+            Some(format!("\"{}\" needs a whole number.", question.label))
+        }
+        QuestionnaireInput::Currency if answer.replace(['$', ','], "").parse::<f64>().is_err() => {
+            Some(format!("\"{}\" needs an amount.", question.label))
+        }
+        QuestionnaireInput::DateOrUnsure if answer != UNSURE && !is_iso_date(answer) => {
+            Some(format!("\"{}\" needs a date, or Unsure.", question.label))
+        }
+        QuestionnaireInput::Email if !answer.contains('@') => {
+            Some(format!("\"{}\" needs a valid email.", question.label))
+        }
+        _ => None,
+    }
 }
 
 /// The properties to store for a completed questionnaire: one per visible
