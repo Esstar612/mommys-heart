@@ -227,6 +227,7 @@ pub struct LegalMemoSummary {
     pub title: String,
     pub status: MemoStatus,
     pub version: i32,
+    pub author_id: String,
     pub author_name: String,
     pub updated_on: String,
 }

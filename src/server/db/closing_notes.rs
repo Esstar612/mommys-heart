@@ -53,6 +53,7 @@ struct SummaryRow {
     id: String,
     state: String,
     outcome: Option<String>,
+    author_id: String,
     author_name: String,
     finalized_by_name: String,
     finalized_at: Option<Stamp>,
@@ -61,7 +62,7 @@ struct SummaryRow {
 
 pub async fn list(case_id: &str) -> Result<Vec<ClosingNoteSummary>, sqlx::Error> {
     let rows = sqlx::query_as::<_, SummaryRow>(
-        "SELECT id, state, outcome, author_name, finalized_by_name, finalized_at, updated_at
+        "SELECT id, state, outcome, author_id, author_name, finalized_by_name, finalized_at, updated_at
          FROM closing_notes WHERE case_id = $1 ORDER BY seq DESC",
     )
     .bind(case_id)
@@ -73,6 +74,7 @@ pub async fn list(case_id: &str) -> Result<Vec<ClosingNoteSummary>, sqlx::Error>
             id: r.id,
             state: state_of(&r.state),
             outcome: outcome_of(r.outcome),
+            author_id: r.author_id,
             author_name: r.author_name,
             finalized_by_name: r.finalized_by_name,
             finalized_at: r.finalized_at.map(local_stamp).unwrap_or_default(),

@@ -22,6 +22,8 @@ use crate::server_fns::case_notes::{
     list_case_notes, CaseNoteListFilters, CaseNoteListItem, CaseNoteState,
 };
 use crate::server_fns::case_properties::CaseProperty;
+use crate::server_fns::closing_notes::{list_closing_notes, ClosingNoteSummary, NoteState};
+use crate::server_fns::legal_memos::{list_legal_memos, LegalMemoSummary, MemoStatus};
 use crate::server_fns::case_team::load_case_team;
 use crate::server_fns::cases::list_case_team;
 use crate::server_fns::users::AccountRole;
@@ -35,6 +37,16 @@ const CARD_HEAD: &str =
 const SMALL_BUTTON: &str = "rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-semibold text-slate-200 hover:bg-slate-950";
 const LINK: &str = "text-sm font-semibold text-primary-300 underline-offset-2 hover:underline";
 const RECENT_LIMIT: usize = 4;
+const MAX_TILES: usize = 3;
+
+#[derive(Clone, PartialEq)]
+struct DraftItem {
+    href: String,
+    line: String,
+    title: String,
+    text: &'static str,
+    at: String,
+}
 
 /// One row of the Overview's team card; `role` is only known to admins.
 #[derive(Clone)]
@@ -80,6 +92,19 @@ pub fn CaseOverview(
     let plan_refresh = PlanRefresh(RwSignal::new(0));
     provide_context(plan_refresh);
     let my_tasks = RwSignal::new(Vec::<MyTask>::new());
+    let memo_drafts = RwSignal::new(Vec::<LegalMemoSummary>::new());
+    let closing_drafts = RwSignal::new(Vec::<ClosingNoteSummary>::new());
+    if show_plan {
+        let case_id = case_id.clone();
+        spawn_local(async move {
+            if let Ok(found) = list_legal_memos(case_id.clone()).await {
+                let _ = memo_drafts.try_set(found);
+            }
+            if let Ok(found) = list_closing_notes(case_id).await {
+                let _ = closing_drafts.try_set(found.notes);
+            }
+        });
+    }
     if show_plan {
         Effect::new(move |_| {
             plan_refresh.0.track();
@@ -313,43 +338,109 @@ pub fn CaseOverview(
         })
     };
 
-    let draft_items = move || {
-        drafts
+    let my_drafts = Memo::new(move |_| {
+        let case_id = case_sv.get_value();
+        let viewer = viewer_id.get_value();
+        let mut items: Vec<DraftItem> = drafts
             .get()
             .into_iter()
-            .filter(|n| viewer_id.with_value(|v| n.author_user_id == *v))
-            .map(|n| {
-                let href = format!("/cases/{}/notes/{}", case_sv.get_value(), n.id);
-                view! {
-                    <div class=format!("{TILE} border-[#efe6d8] bg-white")>
-                        <span class=format!("{TILE_ICON} bg-[#f3ece1] text-[#5b4f43]")>
-                            {icon(Icon::Pencil, "h-[19px] w-[19px]")}
-                        </span>
-                        <p class=TILE_TITLE>
-                            {format!("Your note from {} is still a draft", month_day(&n.activity_date))}
-                        </p>
-                        <p class=format!("{TILE_TEXT} text-slate-500")>"Only you and admins can see it until it's finalized."</p>
-                        <A
-                            href=href
-                            attr:class=format!("{TILE_BUTTON} {BTN}")
-                        >
-                            "Open draft"
-                        </A>
-                    </div>
-                }
+            .filter(|n| n.author_user_id == viewer)
+            .map(|n| DraftItem {
+                href: format!("/cases/{case_id}/notes/{}", n.id),
+                line: format!("Case note from {}", month_day(&n.activity_date)),
+                title: format!("Your note from {} is still a draft", month_day(&n.activity_date)),
+                text: "Only you and admins can see it until it's finalized.",
+                at: n.activity_date.get(..10).unwrap_or_default().to_string(),
             })
-            .collect::<Vec<_>>()
+            .collect();
+        items.extend(
+            memo_drafts
+                .get()
+                .into_iter()
+                .filter(|m| {
+                    m.author_id == viewer
+                        && matches!(m.status, MemoStatus::Draft | MemoStatus::RevisionsRequested)
+                })
+                .map(|m| {
+                    let revise = m.status == MemoStatus::RevisionsRequested;
+                    DraftItem {
+                        href: format!("/cases/{case_id}/legal-memos/{}", m.id),
+                        line: format!("Legal memo: {}", m.title),
+                        title: if revise {
+                            format!("Your legal memo \u{201c}{}\u{201d} needs revisions", m.title)
+                        } else {
+                            format!("Your legal memo \u{201c}{}\u{201d} is still a draft", m.title)
+                        },
+                        text: if revise {
+                            "The attorney asked for changes before approving it."
+                        } else {
+                            "Finish it and send it for attorney review."
+                        },
+                        at: m.updated_on.clone(),
+                    }
+                }),
+        );
+        items.extend(
+            closing_drafts
+                .get()
+                .into_iter()
+                .filter(|c| c.author_id == viewer && c.state == NoteState::Draft)
+                .map(|c| DraftItem {
+                    href: format!("/cases/{case_id}/closing-notes/{}", c.id),
+                    line: "Closing note".to_string(),
+                    title: "Your closing note is still a draft".to_string(),
+                    text: "Finish it to close or decline the case.",
+                    at: c.updated_at.get(..10).unwrap_or_default().to_string(),
+                }),
+        );
+        items.sort_by(|a, b| a.at.cmp(&b.at));
+        items
+    });
+
+    let draft_tile = |body: AnyView| {
+        view! {
+            <div class=format!("{TILE} border-[#efe6d8] bg-white")>
+                <span class=format!("{TILE_ICON} bg-[#f3ece1] text-[#5b4f43]")>
+                    {icon(Icon::Pencil, "h-[19px] w-[19px]")}
+                </span>
+                {body}
+            </div>
+        }
+    };
+    let ai_waiting = move || ai.is_some_and(|ai| ai.undecided() > 0);
+    let intake_waiting = move || show_intake && intake.with(|(active, _)| *active > 0);
+    let drafts_tile = move || {
+        let items = my_drafts.get();
+        let free = MAX_TILES - usize::from(intake_waiting()) - usize::from(ai_waiting());
+        if items.len() <= free {
+            return items
+                .into_iter()
+                .map(|d| draft_tile(view! {
+                    <p class=TILE_TITLE>{d.title}</p>
+                    <p class=format!("{TILE_TEXT} text-slate-500")>{d.text}</p>
+                    <A href=d.href attr:class=format!("{TILE_BUTTON} {BTN}")>"Open draft"</A>
+                }.into_any()))
+                .collect_view()
+                .into_any();
+        }
+        let oldest = items[0].href.clone();
+        draft_tile(view! {
+            <p class=TILE_TITLE>{format!("You have {} drafts on this case", items.len())}</p>
+            <ul class=format!("{TILE_TEXT} space-y-1")>
+                {items
+                    .into_iter()
+                    .map(|d| view! {
+                        <li><A href=d.href attr:class=LINK>{d.line}</A></li>
+                    })
+                    .collect_view()}
+            </ul>
+            <A href=oldest attr:class=format!("{TILE_BUTTON} {BTN}")>"Open oldest draft"</A>
+        }.into_any())
+        .into_any()
     };
 
     let other_count = move || {
-        let own_drafts = drafts.with(|all| {
-            all.iter()
-                .filter(|n| viewer_id.with_value(|v| n.author_user_id == *v))
-                .count()
-        });
-        own_drafts
-            + usize::from(show_intake && intake.with(|(active, _)| *active > 0))
-            + usize::from(ai.is_some_and(|ai| ai.undecided() > 0))
+        my_drafts.with(Vec::len) + usize::from(intake_waiting()) + usize::from(ai_waiting())
     };
     let overdue_count =
         move || my_tasks.with(|t| t.iter().filter(|t| matches!(t.due, Due::Overdue(_))).count());
@@ -401,7 +492,7 @@ pub fn CaseOverview(
                         <div class="grid grid-cols-[repeat(auto-fit,minmax(min(220px,100%),1fr))] gap-3.5">
                             {intake_item}
                             {ai.map(|ai| view! { <AiNeedsYouItem ai=ai /> })}
-                            {draft_items}
+                            {drafts_tile}
                         </div>
                     </Show>
                 </div>

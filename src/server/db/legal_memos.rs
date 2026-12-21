@@ -72,13 +72,14 @@ struct SummaryRow {
     title: String,
     status: String,
     version: i32,
+    author_id: String,
     author_name: String,
     updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 pub async fn list(case_id: &str) -> Result<Vec<LegalMemoSummary>, sqlx::Error> {
     let rows = sqlx::query_as::<_, SummaryRow>(
-        "SELECT id, title, status, version, author_name, updated_at
+        "SELECT id, title, status, version, author_id, author_name, updated_at
          FROM legal_memos WHERE case_id = $1 ORDER BY seq DESC",
     )
     .bind(case_id)
@@ -91,6 +92,7 @@ pub async fn list(case_id: &str) -> Result<Vec<LegalMemoSummary>, sqlx::Error> {
             title: r.title,
             status: MemoStatus::from_slug(&r.status).unwrap_or(MemoStatus::Draft),
             version: r.version,
+            author_id: r.author_id,
             author_name: r.author_name,
             updated_on: local_stamp(r.updated_at)[..10].to_string(),
         })

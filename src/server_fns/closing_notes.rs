@@ -135,6 +135,7 @@ pub struct ClosingNoteSummary {
     pub id: String,
     pub state: NoteState,
     pub outcome: Option<CloseOutcome>,
+    pub author_id: String,
     pub author_name: String,
     pub finalized_by_name: String,
     pub finalized_at: String,
