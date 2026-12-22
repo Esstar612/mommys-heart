@@ -63,8 +63,8 @@ impl Redactor {
     }
 
     pub fn apply(&self, text: &str) -> String {
-        let text = map_tokens(text, |core, _| is_email(core).then_some(EMAIL));
-        let text = map_tokens(&text, |core, before| is_docket(core, before).then_some(DOCKET));
+        let text = map_tokens(text, |core, _, _| is_email(core).then(|| EMAIL.to_string()));
+        let text = map_tokens(&text, mask_docket);
         self.mask_names(&mask_phones(&text))
     }
 
@@ -116,7 +116,7 @@ fn sentence_case(mask: &str, before: &str) -> String {
     }
 }
 
-fn map_tokens(text: &str, mask: impl Fn(&str, &[String]) -> Option<&'static str>) -> String {
+fn map_tokens(text: &str, mask: impl Fn(&str, &str, &[String]) -> Option<String>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut before: Vec<String> = Vec::new();
     for piece in text.split_inclusive(char::is_whitespace) {
@@ -124,12 +124,12 @@ fn map_tokens(text: &str, mask: impl Fn(&str, &[String]) -> Option<&'static str>
         let core = token
             .trim_start_matches(LEADING_PUNCTUATION)
             .trim_end_matches(TRAILING_PUNCTUATION);
-        let masked = (!core.is_empty()).then(|| mask(core, &before)).flatten();
+        let start = token.len() - token.trim_start_matches(LEADING_PUNCTUATION).len();
+        let masked = (!core.is_empty()).then(|| mask(core, &token[..start], &before)).flatten();
         match masked {
             Some(replacement) => {
-                let start = token.len() - token.trim_start_matches(LEADING_PUNCTUATION).len();
                 out.push_str(&token[..start]);
-                out.push_str(replacement);
+                out.push_str(&replacement);
                 out.push_str(&piece[start + core.len()..]);
             }
             None => out.push_str(piece),
@@ -152,6 +152,44 @@ fn is_email(core: &str) -> bool {
         && domain
             .rsplit_once('.')
             .is_some_and(|(host, tld)| !host.is_empty() && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+fn mask_docket(core: &str, lead: &str, before: &[String]) -> Option<String> {
+    let (label, id, case_word, numbered) = split_label(core);
+    let numbered = numbered || lead.contains('#');
+    let labelled = match case_word {
+        Some(word) => DOCKET_WORDS.contains(&word.as_str()) || numbered,
+        None => numbered && before.last().is_some_and(|w| CASE_WORDS.contains(&w.trim_end_matches(':'))),
+    };
+    let docket = id.chars().any(|c| c.is_ascii_digit()) && (labelled || is_docket(id, before));
+    docket.then(|| format!("{label}{DOCKET}"))
+}
+
+fn split_label(core: &str) -> (&str, &str, Option<String>, bool) {
+    let alpha_run = |s: &str| s.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(s.len());
+    let first = core[..alpha_run(core)].to_lowercase();
+    let case_word = CASE_WORDS.contains(&first.as_str()).then_some(first);
+    let mut end = case_word.as_ref().map_or(0, String::len);
+    let mut numbered = false;
+    loop {
+        let rest = &core[end..];
+        let separators = &rest[..rest.len() - rest.trim_start_matches([':', '#', '.']).len()];
+        numbered |= separators.contains('#');
+        end += separators.len();
+        let rest = &core[end..];
+        let run = alpha_run(rest);
+        let is_number_word = NUMBER_WORDS.contains(&rest[..run].to_lowercase().as_str())
+            && rest[run..].starts_with(|c: char| c.is_ascii_digit() || matches!(c, ':' | '#' | '.'));
+        if run == 0 || !is_number_word {
+            break;
+        }
+        numbered = true;
+        end += run;
+    }
+    if case_word.is_none() && !numbered {
+        return ("", core, None, false);
+    }
+    (&core[..end], &core[end..], case_word, numbered)
 }
 
 fn is_docket(core: &str, before: &[String]) -> bool {
@@ -209,7 +247,11 @@ fn phone_end(chars: &[char], start: usize) -> Option<usize> {
     if !(chars[start].is_ascii_digit() || matches!(chars[start], '(' | '+')) {
         return None;
     }
-    if start > 0 && (chars[start - 1].is_alphanumeric() || matches!(chars[start - 1], '-' | '/' | '.' | '+' | '(' | '$')) {
+    let after_abbreviation = start > 1 && chars[start - 1] == '.' && chars[start - 2].is_alphabetic();
+    if start > 0
+        && !after_abbreviation
+        && (chars[start - 1].is_alphanumeric() || matches!(chars[start - 1], '-' | '/' | '.' | '+' | '(' | '$'))
+    {
         return None;
     }
     let mut groups: Vec<usize> = Vec::new();
