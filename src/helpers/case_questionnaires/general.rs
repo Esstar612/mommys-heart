@@ -1197,6 +1197,8 @@ pub const GUIDED_STEPS: &[&str] = &[
 
 pub const GUIDED_REVIEW_MINUTES: u8 = 5;
 
+pub const SAFETY_SCREEN_TITLE: &str = "Domestic violence and safety screen";
+
 pub const GENERAL_QUESTIONNAIRE: CaseQuestionnaire = CaseQuestionnaire {
     slug: "general-intake",
     title: "General intake",
@@ -1261,7 +1263,7 @@ pub const GENERAL_QUESTIONNAIRE: CaseQuestionnaire = CaseQuestionnaire {
         )
         .step(4, 2),
         QuestionnaireBlock::new(
-            "Domestic violence and safety screen",
+            SAFETY_SCREEN_TITLE,
             "The first three questions are asked of everyone; the rest appear if any of them indicates a concern.",
             SECTION_9,
         )

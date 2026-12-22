@@ -3,6 +3,7 @@ use leptos::task::spawn_local;
 use leptos_router::components::A;
 
 use crate::components::admin_case_team::CaseTeam;
+use crate::components::ai_case::{AiNeedsYouItem, AiOverview, AiPlanCard, AiSummaryCard};
 use crate::components::case_contacts::CaseContactsPanel;
 use crate::components::case_plan::CasePlanCard;
 use crate::components::case_questionnaires::intake_status;
@@ -10,6 +11,7 @@ use crate::components::design::{icon, Icon};
 use crate::helpers::format::{
     access_label, badge_pill, initials, is_long_answer, reflow_pasted_text,
 };
+pub(crate) use crate::helpers::format::month_day;
 use crate::helpers::visibility::Visibility;
 use crate::server_fns::case_contacts::{list_case_contacts, CaseContact, CaseContactRole};
 use crate::server_fns::case_notes::{
@@ -70,6 +72,7 @@ pub fn CaseOverview(
     let contacts = RwSignal::new(Vec::<CaseContact>::new());
     let contacts_error = RwSignal::new(String::new());
     let managing_people = RwSignal::new(false);
+    let ai = show_plan.then(|| AiOverview::new(case_id.clone()));
 
     {
         let case_id = case_id.clone();
@@ -331,7 +334,9 @@ pub fn CaseOverview(
                 .filter(|n| viewer_id.with_value(|v| n.author_user_id == *v))
                 .count()
         });
-        own_drafts + usize::from(show_intake && intake.with(|(active, _)| *active > 0))
+        own_drafts
+            + usize::from(show_intake && intake.with(|(active, _)| *active > 0))
+            + usize::from(ai.is_some_and(|ai| ai.undecided() > 0))
     };
 
     let needs_you = view! {
@@ -360,6 +365,7 @@ pub fn CaseOverview(
             >
                 <ul class="mt-1 divide-y divide-slate-800">
                     {intake_item}
+                    {ai.map(|ai| view! { <AiNeedsYouItem ai=ai /> })}
                     {draft_items}
                 </ul>
             </Show>
@@ -587,7 +593,7 @@ pub fn CaseOverview(
                 <h2 id="activity-heading" class="text-[19px] font-semibold">"Recent activity"</h2>
             </div>
             {move || {
-                let items: Vec<_> = notes
+                let mut entries: Vec<(String, String, &'static str)> = notes
                     .get()
                     .into_iter()
                     .filter(|n| n.state != CaseNoteState::Discarded)
@@ -604,13 +610,22 @@ pub fn CaseOverview(
                         } else {
                             (format!("{kind} finalized by {}", n.author), "bg-slate-700")
                         };
-                        view! {
-                            <li class="relative">
-                                <span class=format!("absolute -left-[25px] top-1.5 h-3 w-3 rounded-full border-2 border-slate-900 {dot}")></span>
-                                <p class="text-sm text-slate-500">{month_day(&n.activity_date)}</p>
-                                <p>{what}</p>
-                            </li>
-                        }
+                        (n.activity_date, what, dot)
+                    })
+                    .collect();
+                if let Some((at, what)) = ai.and_then(|ai| ai.activity()) {
+                    entries.push((at, what, "bg-[#8fc1ea]"));
+                    entries.sort_by(|a, b| b.0.get(..10).cmp(&a.0.get(..10)));
+                    entries.truncate(RECENT_LIMIT);
+                }
+                let items: Vec<_> = entries
+                    .into_iter()
+                    .map(|(at, what, dot)| view! {
+                        <li class="relative">
+                            <span class=format!("absolute -left-[25px] top-1.5 h-3 w-3 rounded-full border-2 border-slate-900 {dot}")></span>
+                            <p class="text-sm text-slate-500">{month_day(&at)}</p>
+                            <p>{what}</p>
+                        </li>
                     })
                     .collect();
                 if items.is_empty() {
@@ -640,7 +655,10 @@ pub fn CaseOverview(
             <div class="min-w-0 space-y-6">
                 {needs_you}
                 {show_plan.then(|| view! { <CasePlanCard case_id=case_sv.get_value() can_edit=can_edit_plan can_note=can_note_plan /> })}
-                {show_case_info.then_some(case_info)}
+                {ai.map(|ai| view! {
+                    <AiSummaryCard ai=ai />
+                    <AiPlanCard ai=ai />
+                })}
                 <Show when=move || managing_people.get()>
                     <CaseContactsPanel case_id=case_sv.get_value() can_edit=can_edit_people />
                 </Show>
@@ -652,6 +670,7 @@ pub fn CaseOverview(
                         on_close=close_team_editor
                     />
                 </Show>
+                {show_case_info.then_some(case_info)}
             </div>
             <aside class="space-y-6" aria-label="Case at a glance">
                 {people_summary}
@@ -659,17 +678,6 @@ pub fn CaseOverview(
                 {recent_activity}
             </aside>
         </div>
-    }
-}
-
-fn short_date(raw: &str) -> String {
-    raw.get(..10).unwrap_or(raw).to_string()
-}
-
-pub(crate) fn month_day(raw: &str) -> String {
-    match crate::helpers::format::date_parts(raw) {
-        Some((month, day, _)) => format!("{month} {day}"),
-        None => short_date(raw),
     }
 }
 
