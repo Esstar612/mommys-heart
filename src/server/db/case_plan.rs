@@ -360,6 +360,6 @@ async fn lock_open_task(
     .ok_or_else(|| sqlx::Error::Protocol("This task already has a final outcome.".into()))
 }
 
-fn today() -> String {
+pub(super) fn today() -> String {
     now_stamp()[..10].to_string()
 }

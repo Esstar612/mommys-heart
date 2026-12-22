@@ -10,7 +10,7 @@ use crate::server_fns::ai_case::{
     SourceKind, SourceRecordView, SummaryContent, SummaryEditInput, SummaryEditView,
     SummaryReviewStatus, SummarySection, SummaryView, TeamAssignment, WhyFact, SUMMARY_FIRST,
 };
-use crate::server_fns::case_plan::PlanSource;
+use crate::server_fns::case_plan::{PlanSource, TaskOutcome};
 use crate::server_fns::users::AccountRole;
 
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -1061,8 +1061,19 @@ pub async fn decide(decision: NewDecision<'_>) -> Result<(), sqlx::Error> {
         let existing = approved_plan_entry(&mut tx, decision.case_id, decision.action_id).await?;
         Some(match existing {
             Some(entry_id) => {
-                update_plan_entry(&mut tx, &entry_id, &title, decision.action_id, &source_label, &tasks)
-                    .await?;
+                update_plan_entry(
+                    &mut tx,
+                    PlanEntryUpdate {
+                        case_id: decision.case_id,
+                        entry_id: &entry_id,
+                        title: &title,
+                        source_id: decision.action_id,
+                        source_label: &source_label,
+                        actor: decision.actor,
+                    },
+                    &tasks,
+                )
+                .await?;
                 audit::record_in_transaction_with_visibility(
                     &mut tx,
                     audit::Entity::Case,
@@ -1178,33 +1189,93 @@ async fn approved_plan_entry(
     .await
 }
 
+struct PlanEntryUpdate<'a> {
+    case_id: &'a str,
+    entry_id: &'a str,
+    title: &'a str,
+    source_id: &'a str,
+    source_label: &'a str,
+    actor: &'a str,
+}
+
 async fn update_plan_entry(
     tx: &mut Tx<'_>,
-    entry_id: &str,
-    title: &str,
-    source_id: &str,
-    source_label: &str,
+    entry: PlanEntryUpdate<'_>,
     tasks: &[NewPlanTask],
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE case_plan_actions SET title = $2, source_id = $3, source_label = $4 WHERE id = $1",
     )
-    .bind(entry_id)
-    .bind(title)
-    .bind(source_id)
-    .bind(source_label)
+    .bind(entry.entry_id)
+    .bind(entry.title)
+    .bind(entry.source_id)
+    .bind(entry.source_label)
     .execute(&mut **tx)
     .await?;
+    let open: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT id, assignee_id FROM case_tasks
+         WHERE action_id = $1 AND outcome = '' ORDER BY seq FOR UPDATE",
+    )
+    .bind(entry.entry_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (task_id, assignee_id) in &open {
+        let kept = tasks
+            .iter()
+            .find(|task| assignee_id.as_deref() == Some(task.assignee.id.as_str()));
+        match kept {
+            Some(task) => {
+                sqlx::query(
+                    "UPDATE case_tasks SET assignee_name = $2, follow_up_on = NULLIF($3, '')::date
+                     WHERE id = $1",
+                )
+                .bind(task_id)
+                .bind(&task.assignee.name)
+                .bind(&task.follow_up_on)
+                .execute(&mut **tx)
+                .await?;
+            }
+            None => {
+                sqlx::query(
+                    "UPDATE case_tasks SET
+                         outcome = $2,
+                         outcome_recorded_by = $3,
+                         outcome_recorded_on = $4::date
+                     WHERE id = $1",
+                )
+                .bind(task_id)
+                .bind(TaskOutcome::NoLongerNeeded.slug())
+                .bind(entry.actor)
+                .bind(case_plan::today())
+                .execute(&mut **tx)
+                .await?;
+                audit::record_in_transaction_with_visibility(
+                    tx,
+                    audit::Entity::Case,
+                    entry.case_id,
+                    entry.actor,
+                    &format!("task: {}", entry.title),
+                    "Active",
+                    TaskOutcome::NoLongerNeeded.label(),
+                    Visibility::VolunteerOnly,
+                )
+                .await?;
+            }
+        }
+    }
+    let mut assigned: Vec<&str> = open.iter().filter_map(|(_, id)| id.as_deref()).collect();
     for task in tasks {
+        if assigned.contains(&task.assignee.id.as_str()) {
+            continue;
+        }
+        assigned.push(&task.assignee.id);
         let task_id = ids::next(&mut **tx, "pt").await?;
         sqlx::query(
             "INSERT INTO case_tasks (id, action_id, assignee_id, assignee_name, follow_up_on)
-             SELECT $1, $2, $3, $4, NULLIF($5, '')::date
-             WHERE NOT EXISTS (SELECT 1 FROM case_tasks
-                               WHERE action_id = $2 AND assignee_id = $3 AND outcome = '')",
+             VALUES ($1, $2, $3, $4, NULLIF($5, '')::date)",
         )
         .bind(&task_id)
-        .bind(entry_id)
+        .bind(entry.entry_id)
         .bind(&task.assignee.id)
         .bind(&task.assignee.name)
         .bind(&task.follow_up_on)
