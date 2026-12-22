@@ -192,6 +192,61 @@ pub struct SummaryView {
     pub sources: Vec<SourceRecordView>,
 }
 
+pub type ShownStatement = (AiStatement, Option<String>);
+
+pub const DATE_SEPARATOR: &str = " \u{b7} ";
+
+pub fn statement_line(section: SummarySection, statement: &AiStatement) -> String {
+    let text = statement.text.trim();
+    if section == SummarySection::RecentDevelopments && !statement.date.is_empty() {
+        format!("{}{DATE_SEPARATOR}{text}", crate::helpers::format::month_day(&statement.date))
+    } else {
+        text.to_string()
+    }
+}
+
+impl SummaryView {
+    pub fn reviewed_statements(&self, section: SummarySection) -> Vec<ShownStatement> {
+        let mut shown: Vec<ShownStatement> = self
+            .content
+            .as_ref()
+            .map(|c| c.section(section).iter().cloned().map(|s| (s, None)).collect())
+            .unwrap_or_default();
+        for edit in self.edits.iter().filter(|e| e.section == section) {
+            let lines = |text: &str| -> Vec<String> {
+                text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+            };
+            let removed = lines(&edit.removed);
+            let mut added = lines(&edit.added).into_iter();
+            let editor = Some(edit.edited_by_name.clone());
+            let mut next = Vec::new();
+            let reviewer_line = |text: String| {
+                (AiStatement { date: String::new(), text, sources: Vec::new() }, editor.clone())
+            };
+            for (statement, by) in shown {
+                let dated = statement_line(section, &statement);
+                if by.is_none() && removed.iter().any(|r| r == statement.text.trim() || *r == dated) {
+                    next.extend(added.next().map(reviewer_line));
+                } else {
+                    next.push((statement, by));
+                }
+            }
+            next.extend(added.map(reviewer_line));
+            shown = next;
+        }
+        shown
+    }
+
+    pub fn reviewed_content(&self) -> SummaryContent {
+        let mut content = SummaryContent::default();
+        for section in SummarySection::ALL {
+            *content.section_mut(*section) =
+                self.reviewed_statements(*section).into_iter().map(|(s, _)| s).collect();
+        }
+        content
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WhyFact {
     pub fact: String,

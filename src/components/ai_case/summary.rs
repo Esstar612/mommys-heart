@@ -11,9 +11,11 @@ use super::{
 };
 use crate::components::design::{icon, Icon, Tone, BTN, ERRMSG, FIELD, HINT, INPUT, LBL, LINK};
 use crate::server_fns::ai_case::{
-    review_summary, AiPart, AiRunStatus, AiStatement, CaseAiOverview, SummaryEditInput,
-    SummaryReviewStatus, SummarySection, SummaryView, AI_NOT_CONFIGURED,
+    statement_line, review_summary, AiPart, AiRunStatus, AiStatement, CaseAiOverview, ShownStatement,
+    SummaryEditInput, SummaryReviewStatus, SummarySection, SummaryView, AI_NOT_CONFIGURED,
+    DATE_SEPARATOR,
 };
+use crate::helpers::format::MONTHS;
 use crate::server_fns::err_text;
 
 const UP_FRONT: [SummarySection; 2] = [SummarySection::StillNeeded, SummarySection::ProfessionalEye];
@@ -41,13 +43,10 @@ fn section_box(section: SummarySection) -> &'static str {
     }
 }
 
-type ShownStatement = (AiStatement, Option<String>);
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const FULL_MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
     "November", "December",
 ];
-const DATE_SEPARATOR: &str = " \u{b7} ";
 
 fn split_dated(line: &str) -> Option<(&str, &str)> {
     let (head, rest) = line.split_once(DATE_SEPARATOR)?;
@@ -60,46 +59,6 @@ fn split_dated(line: &str) -> Option<(&str, &str)> {
     let valid_day = day.parse::<u8>().is_ok_and(|d| (1..=31).contains(&d));
     let valid_year = year.is_none_or(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit()));
     (known_month && valid_day && valid_year).then_some((head, rest))
-}
-
-fn statement_line(section: SummarySection, statement: &AiStatement) -> String {
-    let text = statement.text.trim();
-    if section == SummarySection::RecentDevelopments && !statement.date.is_empty() {
-        format!("{}{DATE_SEPARATOR}{text}", month_day(&statement.date))
-    } else {
-        text.to_string()
-    }
-}
-
-fn reviewed_statements(summary: &SummaryView, section: SummarySection) -> Vec<ShownStatement> {
-    let mut shown: Vec<ShownStatement> = summary
-        .content
-        .as_ref()
-        .map(|c| c.section(section).iter().cloned().map(|s| (s, None)).collect())
-        .unwrap_or_default();
-    for edit in summary.edits.iter().filter(|e| e.section == section) {
-        let lines = |text: &str| -> Vec<String> {
-            text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
-        };
-        let removed = lines(&edit.removed);
-        let mut added = lines(&edit.added).into_iter();
-        let editor = Some(edit.edited_by_name.clone());
-        let mut next = Vec::new();
-        let reviewer_line = |text: String| {
-            (AiStatement { date: String::new(), text, sources: Vec::new() }, editor.clone())
-        };
-        for (statement, by) in shown {
-            let dated = statement_line(section, &statement);
-            if by.is_none() && removed.iter().any(|r| r == statement.text.trim() || *r == dated) {
-                next.extend(added.next().map(reviewer_line));
-            } else {
-                next.push((statement, by));
-            }
-        }
-        next.extend(added.map(reviewer_line));
-        shown = next;
-    }
-    shown
 }
 
 fn edited_marker(history: &str, by: Option<&str>) -> Option<AnyView> {
@@ -177,7 +136,7 @@ fn section_body(
 }
 
 fn section_view(case_id: &str, section: SummarySection, summary: &SummaryView) -> AnyView {
-    let statements = reviewed_statements(summary, section);
+    let statements = summary.reviewed_statements(section);
     view! {
         <div class=section_box(section)>
             <h3 class="mb-1 font-sans text-[15px] font-bold text-slate-200">{section.label()}</h3>
@@ -196,7 +155,7 @@ pub fn summary_text(summary: &SummaryView) -> String {
     );
     for section in UP_FRONT.iter().chain(EXPANDED.iter()) {
         out.push_str(&format!("\n{}\n", section.label()));
-        let statements = reviewed_statements(summary, *section);
+        let statements = summary.reviewed_statements(*section);
         if statements.is_empty() {
             out.push_str("- Nothing recorded.\n");
         }

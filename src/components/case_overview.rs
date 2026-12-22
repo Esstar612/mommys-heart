@@ -11,6 +11,7 @@ use crate::components::design::{icon, Icon};
 use crate::helpers::format::{
     access_label, badge_pill, initials, is_long_answer, reflow_pasted_text,
 };
+pub(crate) use crate::helpers::format::month_day;
 use crate::helpers::visibility::Visibility;
 use crate::server_fns::case_contacts::{list_case_contacts, CaseContact, CaseContactRole};
 use crate::server_fns::case_notes::{
@@ -677,17 +678,6 @@ pub fn CaseOverview(
                 {recent_activity}
             </aside>
         </div>
-    }
-}
-
-fn short_date(raw: &str) -> String {
-    raw.get(..10).unwrap_or(raw).to_string()
-}
-
-pub(crate) fn month_day(raw: &str) -> String {
-    match crate::helpers::format::date_parts(raw) {
-        Some((month, day, _)) => format!("{month} {day}"),
-        None => short_date(raw),
     }
 }
 

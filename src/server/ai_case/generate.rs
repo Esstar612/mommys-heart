@@ -73,7 +73,7 @@ pub async fn start_generation(case_id: &str, part: AiPart, starter: Starter<'_>)
         AiPart::Summary => ai_case::start_summary(generation).await.map(Job::Summary),
         AiPart::Plan => ai_case::start_plan(generation).await.map(|p| Job::Plan {
             plan_id: p.plan_id,
-            summary: p.summary.content.unwrap_or_default(),
+            summary: p.summary.reviewed_content(),
         }),
     };
     let job = started.map_err(|error| match error {

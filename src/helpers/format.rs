@@ -102,6 +102,13 @@ pub fn date_parts(stamp: &str) -> Option<(&'static str, u32, &str)> {
     Some((MONTHS[month - 1], day, stamp.get(..4)?))
 }
 
+pub fn month_day(raw: &str) -> String {
+    match date_parts(raw) {
+        Some((month, day, _)) => format!("{month} {day}"),
+        None => raw.get(..10).unwrap_or(raw).to_string(),
+    }
+}
+
 pub fn date_long(stamp: &str) -> String {
     date_parts(stamp)
         .map(|(m, d, y)| format!("{m} {d}, {y}"))
