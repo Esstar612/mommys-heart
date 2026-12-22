@@ -1,9 +1,10 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::components::case_overview::month_day;
+use crate::components::change_log::days_from_civil;
 use crate::components::design::{icon, Icon};
 use crate::helpers::dates::parse_iso;
+use crate::helpers::format::month_day;
 use crate::server_fns::case_plan::{list_case_plan, record_task_outcome, TaskOutcome};
 use crate::server_fns::err_text;
 use crate::state::now_stamp;
@@ -43,11 +44,7 @@ pub struct MyTask {
 
 fn day_number(date: &str) -> Option<i64> {
     let (y, m, d) = parse_iso(date)?;
-    let (y, m) = if m <= 2 { (y as i64 - 1, m as i64 + 9) } else { (y as i64, m as i64 - 3) };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * m + 2) / 5 + d as i64 - 1;
-    Some(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy)
+    Some(days_from_civil(i64::from(y), i64::from(m), i64::from(d)))
 }
 
 fn due_of(date: &str, today: &str) -> Due {
