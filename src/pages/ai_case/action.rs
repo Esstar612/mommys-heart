@@ -567,7 +567,10 @@ fn review_panel(
     });
     let facts = view! {
         <dl class="mt-3.5 grid grid-cols-2 gap-x-4 gap-y-3 lg:flex lg:flex-col">
-            {kv("Required reviewer", view! { {if a.required_reviewer_role.is_empty() { "Not stated".to_string() } else { a.required_reviewer_role.clone() }} }.into_any(), false)}
+            {kv("Suggested reviewer", view! {
+                {if a.required_reviewer_role.is_empty() { "Not stated".to_string() } else { a.required_reviewer_role.clone() }}
+                <span class="mt-1 block text-[13px] text-slate-500">"Advisory. Anyone who can edit this case can approve."</span>
+            }.into_any(), false)}
             {kv("Approval status", approval, false)}
             {kv("Documented deadline", view! { {deadline} }.into_any(), false)}
             {kv("Suggested follow-up", view! { {if a.suggested_follow_up.is_empty() { "None suggested".to_string() } else { a.suggested_follow_up.clone() }} }.into_any(), false)}

@@ -88,14 +88,6 @@ pub fn join_and(parts: &[String]) -> String {
     }
 }
 
-pub fn lower_first(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_lowercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
 pub fn newer_breakdown(newer: &NewerInfo) -> String {
     let mut parts = Vec::new();
     if newer.notes > 0 {
@@ -697,12 +689,7 @@ impl ActionStatus {
 pub fn status_pill(action: &ActionView) -> AnyView {
     let status = ActionStatus::of(action);
     if status == ActionStatus::Pending {
-        let role = if action.required_reviewer_role.is_empty() {
-            "a reviewer".to_string()
-        } else {
-            lower_first(&action.required_reviewer_role)
-        };
-        return pill(format!("Approval pending: {role}"), Tone::Yellow, Some(Icon::Clock));
+        return pill("Approval pending".to_string(), Tone::Yellow, Some(Icon::Clock));
     }
     let kind = match status {
         ActionStatus::Approved | ActionStatus::Completed => Some(Icon::Check),

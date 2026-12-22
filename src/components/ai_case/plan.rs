@@ -190,7 +190,8 @@ pub fn plan_text(plan: &PlanView) -> String {
     );
     for action in &plan.actions {
         let status = match ActionStatus::of(action) {
-            ActionStatus::Pending => format!("Approval pending: {}", action.required_reviewer_role),
+            ActionStatus::Pending if action.required_reviewer_role.is_empty() => "Approval pending".to_string(),
+            ActionStatus::Pending => format!("Approval pending (suggested reviewer: {})", action.required_reviewer_role),
             other => other.label().to_string(),
         };
         out.push_str(&format!(
