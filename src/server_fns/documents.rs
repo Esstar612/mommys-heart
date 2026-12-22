@@ -17,11 +17,7 @@
 //!
 //! Never by library id. The browser sends the case id and a **path relative to
 //! the case folder** — `Intake/Service Agreement` — which the server validates
-//! and resolves against the id it has stored for that case. The first segment
-//! names a top-level folder, and that is what decides the audience, so the
-//! existing `require_cap` + `require_visibility` gate applies before the library
-//! is touched at all. There is no id a caller could substitute to reach another
-//! case's files.
+//! and resolves against the id it has stored for that case. Case folders are staff-only.
 
 use leptos::prelude::*;
 use leptos::server_fn::codec::{MultipartData, MultipartFormData};
@@ -51,8 +47,6 @@ pub struct CaseDocumentListing {
     /// The path that was listed, relative to the case folder. Empty at the top.
     pub path: String,
     pub entries: Vec<CaseDocument>,
-    /// Who can see what is in this folder. `None` at the top level, which shows
-    /// only the standing folders the viewer is allowed to see.
     pub visibility: Option<Visibility>,
     /// Whether the case's folder exists yet. `false` means provisioning has not
     /// run or did not succeed.
@@ -110,25 +104,10 @@ async fn resolve_folder(
     let user = require_user().await?;
     require_cap(&user, case_id, cap).await?;
 
-    let segments = sharepoint::clean_relative_path(path).map_err(ServerFnError::new)?;
-    // The top-level folder decides the audience; the root itself belongs to no
-    // single one, and is filtered per entry when listed.
-    //
-    // A folder the caller's audience does not cover gets the same answer as one
-    // that does not exist. Distinguishing them would let a client confirm which
-    // volunteer-only folders a case has — the same reason
-    // [`require_channel`](crate::server::permissions::require_channel) hides the
-    // volunteer-only chat behind "not found".
-    match sharepoint::visibility_of(&segments) {
-        Some(visibility) if require_visibility(&user, visibility).is_err() => {
-            return Err(ServerFnError::new("That folder is not part of this case."));
-        }
-        Some(_) => {}
-        None if !segments.is_empty() => {
-            return Err(ServerFnError::new("That folder is not part of this case."));
-        }
-        None => {}
+    if require_visibility(&user, Visibility::VolunteerOnly).is_err() {
+        return Err(ServerFnError::new("That folder is not part of this case."));
     }
+    let segments = sharepoint::clean_relative_path(path).map_err(ServerFnError::new)?;
 
     // The case's folder, created now if this case has none yet — provisioning
     // may never have reached the library.
@@ -148,27 +127,27 @@ async fn resolve_folder(
 }
 
 /// What is inside a case folder (requires the `ViewEvidence` capability).
-///
-/// At the top level only the standing folders the caller's audience allows are
-/// returned, so a client never learns that the volunteer-only folders exist.
 #[server(prefix = "/api")]
 pub async fn list_case_documents(
     case_id: String,
     path: String,
 ) -> Result<CaseDocumentListing, ServerFnError> {
-    use crate::server::permissions::{has_volunteer_access, require_cap, require_user};
+    use crate::server::permissions::{require_cap, require_user, require_visibility};
     use crate::server::sharepoint;
     use crate::server_fns::capabilities::CaseCapability;
 
     let user = require_user().await?;
     require_cap(&user, &case_id, CaseCapability::ViewEvidence).await?;
+    if require_visibility(&user, Visibility::VolunteerOnly).is_err() {
+        return Err(ServerFnError::new("That folder is not part of this case."));
+    }
 
     let caps = crate::server::permissions::capabilities_on(&user, &case_id).await?;
     let can_upload = caps.contains(&CaseCapability::UploadEvidence);
     let can_delete = caps.contains(&CaseCapability::DeleteEvidence);
 
     let segments = sharepoint::clean_relative_path(&path).map_err(ServerFnError::new)?;
-    let visibility = sharepoint::visibility_of(&segments);
+    let visibility = (!segments.is_empty()).then_some(Visibility::VolunteerOnly);
 
     // Create the folder tree if this case has never had one, so a case that
     // predates the feature simply works when somebody opens it. If the library
@@ -187,20 +166,6 @@ pub async fn list_case_documents(
             });
         }
     };
-
-    // Same audience gate as every other case-information read, and the same
-    // indistinguishable answer for a folder this account may not see as for one
-    // that is not there.
-    match sharepoint::visibility_of(&segments) {
-        Some(v) if crate::server::permissions::require_visibility(&user, v).is_err() => {
-            return Err(ServerFnError::new("That folder is not part of this case."));
-        }
-        Some(_) => {}
-        None if !segments.is_empty() => {
-            return Err(ServerFnError::new("That folder is not part of this case."));
-        }
-        None => {}
-    }
 
     let store = sharepoint::store().map_err(ServerFnError::new)?;
     let relative = segments.join("/");
@@ -222,24 +187,8 @@ pub async fn list_case_documents(
         .await
         .map_err(ServerFnError::new)?;
 
-    let sees_volunteer_only = has_volunteer_access(&user);
     let entries = raw
         .into_iter()
-        .filter(|entry| {
-            // At the top level, hide the folders this account's audience does
-            // not cover. Deeper down the whole subtree shares one audience,
-            // already checked above.
-            if !segments.is_empty() {
-                return true;
-            }
-            match sharepoint::visibility_of(&[entry.name.clone()]) {
-                Some(v) => !v.is_restricted() || sees_volunteer_only,
-                // A folder somebody made directly in SharePoint, outside the
-                // standing tree. It names no audience, so it is treated as
-                // volunteer-only rather than shown to a client by accident.
-                None => sees_volunteer_only,
-            }
-        })
         .map(|entry| CaseDocument {
             path: if relative.is_empty() {
                 entry.name.clone()
@@ -365,17 +314,12 @@ pub async fn upload_case_document(data: MultipartData) -> Result<String, ServerF
     notify_documents_changed(
         &case_id,
         &user,
-        &segments,
         format!("uploaded \"{filename}\" to {where_to}"),
     );
     Ok(filename)
 }
 
 /// Create a sub-folder inside a case folder (requires `UploadEvidence`).
-///
-/// A folder can only be made somewhere the caller can already see, and it
-/// inherits that place's audience: there is no way to create a folder whose
-/// audience disagrees with where it sits.
 #[server(prefix = "/api")]
 pub async fn create_case_document_folder(
     case_id: String,
@@ -402,12 +346,7 @@ pub async fn create_case_document_folder(
         .map_err(|e| ServerFnError::new(format!("Could not create the folder: {e}")))?;
 
     audit_document(&case_id, &user, "folder", "", &name).await;
-    notify_documents_changed(
-        &case_id,
-        &user,
-        &segments,
-        format!("added the folder \"{name}\""),
-    );
+    notify_documents_changed(&case_id, &user, format!("added the folder \"{name}\""));
     Ok(())
 }
 
@@ -432,17 +371,7 @@ pub async fn delete_case_document(case_id: String, path: String) -> Result<(), S
             "The case folder itself cannot be deleted.",
         ));
     };
-    let standing_child = segments.len() == 2
-        && crate::helpers::new_case_folders::NEW_CASE_FOLDERS
-            .iter()
-            .any(|folder| {
-                folder.name.eq_ignore_ascii_case(&segments[0])
-                    && folder
-                        .children
-                        .iter()
-                        .any(|child| child.eq_ignore_ascii_case(&segments[1]))
-            });
-    if (segments.len() == 1 && sharepoint::visibility_of(&segments).is_some()) || standing_child {
+    if crate::helpers::new_case_folders::is_standing_folder(&segments) {
         return Err(ServerFnError::new(
             "The standing folders are part of every case and cannot be deleted.",
         ));
@@ -511,7 +440,7 @@ pub async fn delete_case_document(case_id: String, path: String) -> Result<(), S
         .map_err(|e| ServerFnError::new(format!("Could not delete it: {e}")))?;
 
     audit_document(&case_id, &user, "document", &name, "").await;
-    notify_documents_changed(&case_id, &user, &segments, format!("removed \"{name}\""));
+    notify_documents_changed(&case_id, &user, format!("removed \"{name}\""));
     Ok(())
 }
 
@@ -552,7 +481,11 @@ pub async fn case_folder_choices() -> Result<Vec<String>, ServerFnError> {
         .map_err(ServerFnError::new)?;
     Ok(entries
         .into_iter()
-        .filter(|entry| entry.is_folder && !crate::server::sharepoint::sync::is_volunteer_root(&entry.name))
+        .filter(|entry| {
+            entry.is_folder
+                && !crate::server::sharepoint::sync::is_volunteer_root(&entry.name)
+                && !crate::server::sharepoint::sync::is_template_folder(&entry.name)
+        })
         .map(|entry| entry.name)
         .collect())
 }
@@ -587,7 +520,7 @@ pub async fn link_case_documents_folder(
 /// Record a document change in the case's history, so the Change Log and the
 /// admin activity feed see it exactly as they saw evidence changes before.
 #[cfg(feature = "ssr")]
-async fn audit_document(
+pub(crate) async fn audit_document(
     case_id: &str,
     user: &crate::server_fns::users::User,
     field: &str,
@@ -611,26 +544,20 @@ async fn audit_document(
     }
 }
 
-/// Tell the case's people that its documents changed, honoring each recipient's
-/// notification settings. The audience follows the folder, so a change in a
-/// volunteer-only folder never emails the client.
+/// Tell the case team that its documents changed.
 #[cfg(feature = "ssr")]
-fn notify_documents_changed(
+pub(crate) fn notify_documents_changed(
     case_id: &str,
     user: &crate::server_fns::users::User,
-    segments: &[String],
     detail: String,
 ) {
-    use crate::server::sharepoint;
-
-    let visibility = sharepoint::visibility_of(segments).unwrap_or(Visibility::VolunteerOnly);
     crate::server::notifications::notify_case(
         case_id.to_string(),
         user.id.clone(),
         user.full_name(),
         crate::server_fns::settings::NotificationKind::EvidenceChanged,
         detail,
-        crate::server::notifications::audience_for(visibility),
+        crate::server::notifications::audience_for(Visibility::VolunteerOnly),
     );
 }
 
@@ -671,7 +598,7 @@ pub(crate) fn validate_upload(
 
 /// Validate an upload against the case-document rules.
 #[cfg(feature = "ssr")]
-fn validate_bytes(bytes: &[u8]) -> Result<&'static str, String> {
+pub(crate) fn validate_bytes(bytes: &[u8]) -> Result<&'static str, String> {
     validate_upload(
         bytes,
         MAX_SIZE_BYTES,
@@ -764,18 +691,12 @@ mod download {
             return (StatusCode::FORBIDDEN, e.to_string()).into_response();
         }
 
-        // Same path gate as every other document operation: validate, then let
-        // the top-level folder decide the audience. A file this account's
-        // audience does not cover answers exactly as a missing one does, so the
-        // response never confirms that a volunteer-only folder exists.
         let segments = match sharepoint::clean_relative_path(&query.path) {
             Ok(segments) if !segments.is_empty() => segments,
             Ok(_) => return (StatusCode::BAD_REQUEST, "No file was named.").into_response(),
             Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
         };
-        let permitted = sharepoint::visibility_of(&segments)
-            .is_some_and(|visibility| require_visibility(&user, visibility).is_ok());
-        if !permitted {
+        if require_visibility(&user, super::Visibility::VolunteerOnly).is_err() {
             return (StatusCode::NOT_FOUND, "That file is not part of this case.").into_response();
         }
 

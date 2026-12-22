@@ -129,6 +129,7 @@ pub struct SharePointConfig {
     /// created. A sibling of `root_folder`, never inside it, so a volunteer's
     /// paperwork cannot be reached through a case path.
     pub volunteer_root_folder: String,
+    pub template_folder: String,
     /// Which store backs case documents: `graph` (the real library) or `local`
     /// (a directory tree, for development).
     pub backend: String,
@@ -148,6 +149,12 @@ impl SharePointConfig {
                 .trim_matches('/')
                 .to_string(),
             volunteer_root_folder: env("SHAREPOINT_VOLUNTEER_ROOT_FOLDER", "Volunteers"),
+            template_folder: env(
+                "SHAREPOINT_TEMPLATE_FOLDER",
+                "SAMPLE CLIENT FOLDER- DUPLICATE, DO NOT ALTER",
+            )
+            .trim()
+            .to_string(),
             backend: env("SHAREPOINT_BACKEND", "graph").to_ascii_lowercase(),
         }
     }

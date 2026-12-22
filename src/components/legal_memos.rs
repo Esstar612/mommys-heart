@@ -82,21 +82,18 @@ pub fn LegalTab(
                 <section class=format!("{CARD} px-[22px] pt-5 pb-[22px]") aria-labelledby="legal-folder-h">
                     <div class=CARD_HEAD>
                         <h3 id="legal-folder-h" class=SERIF_H2>"Strategy Notes folder"</h3>
+                        <VolunteersOnlyBadge />
                     </div>
                     <div class="mt-4 flex items-center gap-3.5">
                         <span class="inline-flex h-[42px] w-[42px] flex-none items-center justify-center rounded-xl bg-peach-100 text-primary-600">
                             {icon(Icon::Folder, "h-5 w-5")}
                         </span>
                         <div class="min-w-0 flex-1">
-                            <p class="font-bold">{STRATEGY_NOTES}</p>
+                            <p class="font-bold">{STRATEGY_NOTES.last().copied().unwrap_or_default()}</p>
                             <p class=format!("{MUTED} text-[13.5px]")>"SharePoint folder"</p>
                         </div>
                         <button type="button" class=BTN_SM on:click=move |_| on_open_strategy.run(())>"Open folder"</button>
                     </div>
-                    <p class=format!("{CLIENT_SEES} mt-3.5 whitespace-normal rounded-xl px-3 py-2")>
-                        {eye_icon()}
-                        {format!("{} can see every file in this folder.", client_sees.get_value())}
-                    </p>
                 </section>
                 <section class=format!("{CARD} px-[22px] pt-5 pb-[18px]") aria-labelledby="legal-court-h">
                     <div class=CARD_HEAD>

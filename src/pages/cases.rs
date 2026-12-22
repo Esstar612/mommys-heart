@@ -22,6 +22,7 @@ use crate::components::profile_link::ProfileLink;
 use crate::helpers::format::{
     access_label, encode_query, human_size, is_long_answer, reflow_pasted_text,
 };
+use crate::components::client_uploads::ClientUploads;
 use crate::helpers::new_case_folders::STRATEGY_NOTES;
 use crate::helpers::sections;
 use crate::helpers::visibility::Visibility;
@@ -1599,7 +1600,7 @@ pub fn CaseDetail(
             let path = open_folder.get();
             docs_reload.track();
             reload.track();
-            if !can_view_evidence {
+            if is_client || !can_view_evidence {
                 return;
             }
             let case_id = case_id.clone();
@@ -1750,7 +1751,7 @@ pub fn CaseDetail(
     };
 
     // One row: a folder you can open, or a file you can download.
-    let document_row = move |entry: CaseDocument, can_delete: bool, restricted: bool| {
+    let document_row = move |entry: CaseDocument, can_delete: bool| {
         let path = entry.path.clone();
         let confirm_path = StoredValue::new(path.clone());
         let confirming = move || {
@@ -1854,7 +1855,7 @@ pub fn CaseDetail(
                             class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
                         >
                             <span class="text-base transition-transform group-hover:scale-110">
-                                {if restricted { "\u{1f512}" } else { "\u{1f4c1}" }}
+                                "\u{1f4c1}"
                             </span>
                             <span class="block min-w-0 truncate text-sm font-medium text-slate-200 transition-colors group-hover:text-primary-300">
                                 {entry.name.clone()}
@@ -1909,11 +1910,7 @@ pub fn CaseDetail(
             return ().into_any();
         }
 
-        let blurb = if is_client {
-            "The documents your case team has shared with you."
-        } else {
-            "Everything filed on this case, in its SharePoint folder. A file's folder decides who can see it."
-        };
+        let blurb = "Everything filed on this case, in its SharePoint folder. Clients can't see these folders.";
 
         let body = move || {
             if docs_loading.get() && listing.get().is_none() {
@@ -2008,28 +2005,11 @@ pub fn CaseDetail(
 
             let is_empty = found.entries.is_empty();
             let can_delete = found.can_delete;
-            // At the top level each standing folder names its own audience; below
-            // it the whole subtree shares the one the breadcrumb came from.
-            let at_top = found.path.is_empty();
-            let here_restricted = found.visibility.is_some_and(|v| v.is_restricted());
             let rows = found
                 .entries
                 .clone()
                 .into_iter()
-                .map(move |entry| {
-                    let restricted = if at_top {
-                        crate::helpers::new_case_folders::NEW_CASE_FOLDERS
-                            .iter()
-                            .find(|spec| spec.name.eq_ignore_ascii_case(&entry.name))
-                            .map(|spec| spec.visibility.is_restricted())
-                            // A folder made directly in SharePoint names no
-                            // audience, and the server treats it as staff-only.
-                            .unwrap_or(true)
-                    } else {
-                        here_restricted
-                    };
-                    document_row(entry, can_delete, restricted)
-                })
+                .map(move |entry| document_row(entry, can_delete))
                 .collect_view();
 
             let empty_note = if is_empty {
@@ -2740,7 +2720,7 @@ pub fn CaseDetail(
 
     let sections = if is_client {
         view! {
-            {documents_panel}
+            {can_upload_evidence.then(|| view! { <ClientUploads case_id=case_sv.get_value() /> })}
             {case_information}
             // Notes: clients retain only legacy shared notes.
             <div class=panel>
@@ -2901,7 +2881,7 @@ pub fn CaseDetail(
                             show_contacts=has_information_management_access
                             can_edit_people=can_edit && has_information_management_access
                             on_open_strategy=Callback::new(move |_| {
-                                open_folder.set(STRATEGY_NOTES.to_string());
+                                open_folder.set(STRATEGY_NOTES.join("/"));
                                 if let Some(panel) = documents_ref.get() {
                                     panel.scroll_into_view();
                                 }

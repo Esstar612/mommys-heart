@@ -30,6 +30,7 @@ pub mod components {
     pub mod category_picker;
     pub mod change_log;
     pub mod chart;
+    pub mod client_uploads;
     pub mod closing_notes;
     pub mod contact_cases;
     pub mod contact_form;

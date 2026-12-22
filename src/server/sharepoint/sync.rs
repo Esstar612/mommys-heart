@@ -25,7 +25,7 @@ use std::sync::{Arc, OnceLock};
 
 use tokio::sync::Mutex;
 
-use crate::helpers::new_case_folders::NEW_CASE_FOLDERS;
+use crate::helpers::new_case_folders::{folder_paths, NEW_CASE_FOLDERS};
 use crate::server::db::{case_documents as db, cases};
 use crate::server::sharepoint::{case_folder_name, store, DocumentRole};
 
@@ -70,19 +70,116 @@ pub async fn ensure_case_folder(case_id: &str) -> Result<db::CaseFolderRef, Stri
         folder
     };
 
-    // The standing tree every case starts with. Declared in code, created here,
-    // and never mirrored into a table.
-    for spec in NEW_CASE_FOLDERS {
-        let top = store.ensure_folder(&case_folder.item_id, spec.name).await?;
-        for child in spec.children {
-            store.ensure_folder(&top.item_id, child).await?;
-        }
-    }
+    copy_template(store, &case_folder.item_id).await?;
+    db::mark_template_applied(case_id)
+        .await
+        .map_err(|e| format!("database error: {e}"))?;
 
     Ok(db::CaseFolderRef {
         item_id: case_folder.item_id,
         web_url: case_folder.web_url,
     })
+}
+
+const TEMPLATE_CACHE_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+const MAX_TEMPLATE_FOLDERS: usize = 400;
+
+type TemplatePaths = Vec<Vec<String>>;
+static TEMPLATE: Mutex<Option<(std::time::Instant, TemplatePaths)>> = Mutex::const_new(None);
+
+pub fn is_template_folder(folder_name: &str) -> bool {
+    let cfg = crate::server::config::SharePointConfig::from_env();
+    !cfg.template_folder.is_empty() && cfg.template_folder.eq_ignore_ascii_case(folder_name)
+}
+
+async fn template_paths(store: &dyn super::DocumentStore) -> TemplatePaths {
+    let mut cached = TEMPLATE.lock().await;
+    if let Some((read_at, paths)) = cached.as_ref() {
+        if read_at.elapsed() < TEMPLATE_CACHE_FOR {
+            return paths.clone();
+        }
+    }
+    let paths = match read_live_template(store).await {
+        Ok(paths) if !paths.is_empty() => paths,
+        Ok(_) => built_in_template(),
+        Err(e) => {
+            tracing::warn!(
+                "could not read the client folder template, using the built-in copy: {e}"
+            );
+            built_in_template()
+        }
+    };
+    *cached = Some((std::time::Instant::now(), paths.clone()));
+    paths
+}
+
+fn built_in_template() -> TemplatePaths {
+    folder_paths(NEW_CASE_FOLDERS)
+        .into_iter()
+        .map(|path| path.into_iter().map(str::to_string).collect())
+        .collect()
+}
+
+async fn read_live_template(store: &dyn super::DocumentStore) -> Result<TemplatePaths, String> {
+    let cfg = crate::server::config::SharePointConfig::from_env();
+    if cfg.template_folder.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = store.ensure_root().await?;
+    let Some(template_id) = store
+        .resolve_path(&root.item_id, &cfg.template_folder)
+        .await?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut paths = Vec::new();
+    let mut pending = vec![(template_id, Vec::<String>::new())];
+    while let Some((item_id, prefix)) = pending.pop() {
+        if prefix.len() >= super::MAX_DEPTH - 1 {
+            continue;
+        }
+        for entry in store.list_children(&item_id).await? {
+            if !entry.is_folder || super::clean_name(&entry.name).is_err() {
+                continue;
+            }
+            let mut path = prefix.clone();
+            path.push(entry.name);
+            if paths.len() >= MAX_TEMPLATE_FOLDERS {
+                return Err("the template has too many folders".to_string());
+            }
+            let child_id = store
+                .resolve_path(
+                    &item_id,
+                    path.last().map(String::as_str).unwrap_or_default(),
+                )
+                .await?
+                .ok_or_else(|| "a template folder disappeared while it was read".to_string())?;
+            paths.push(path.clone());
+            pending.push((child_id, path));
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+async fn copy_template(store: &dyn super::DocumentStore, case_item_id: &str) -> Result<(), String> {
+    let mut created: HashMap<Vec<String>, String> = HashMap::new();
+    for path in template_paths(store).await {
+        let Some((name, parent)) = path.split_last() else {
+            continue;
+        };
+        let parent_id = if parent.is_empty() {
+            case_item_id.to_string()
+        } else {
+            match created.get(parent) {
+                Some(id) => id.clone(),
+                None => continue,
+            }
+        };
+        let folder = store.ensure_folder(&parent_id, name).await?;
+        created.insert(path, folder.item_id);
+    }
+    Ok(())
 }
 
 pub async fn link_case_folder(case_id: &str, folder_name: &str) -> Result<String, String> {
@@ -93,6 +190,9 @@ pub async fn link_case_folder(case_id: &str, folder_name: &str) -> Result<String
     };
     if is_volunteer_root(name) {
         return Err("the volunteers folder cannot be linked to a case".to_string());
+    }
+    if is_template_folder(name) {
+        return Err("the client folder template cannot be linked to a case".to_string());
     }
 
     let _link_guard = LINK_LOCK.lock().await;
@@ -242,7 +342,7 @@ pub fn sync_case_access(case_id: String) {
 static CASE_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
 static LINK_LOCK: Mutex<()> = Mutex::const_new(());
 
-async fn lock_for(case_id: &str) -> Arc<Mutex<()>> {
+pub(crate) async fn lock_for(case_id: &str) -> Arc<Mutex<()>> {
     let locks = CASE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut map = locks.lock().await;
     map.entry(case_id.to_string())
@@ -274,19 +374,27 @@ pub async fn reconcile(case_id: &str) -> Result<(), String> {
         .await
         .map_err(|e| format!("database error: {e}"))?;
 
-    // What access *should* exist: one entry per (user, top-level folder) pair
-    // the user's audience allows.
+    let staff: Vec<_> = desired
+        .iter()
+        .filter(|grant| grant.sees_volunteer_only)
+        .collect();
+    let top_folders: Vec<String> = if staff.is_empty() {
+        Vec::new()
+    } else {
+        store
+            .list_children(&folder.item_id)
+            .await?
+            .into_iter()
+            .filter(|entry| entry.is_folder)
+            .map(|entry| entry.name)
+            .collect()
+    };
     let mut wanted: Vec<(String, String, DocumentRole, String)> = Vec::new();
-    for grant in &desired {
-        for spec in NEW_CASE_FOLDERS {
-            // The audience gate. A client is never invited to a volunteer-only
-            // folder, whatever capabilities they hold on the case.
-            if spec.visibility.is_restricted() && !grant.sees_volunteer_only {
-                continue;
-            }
+    for grant in staff {
+        for name in &top_folders {
             wanted.push((
                 grant.user_id.clone(),
-                spec.name.to_string(),
+                name.clone(),
                 grant.role,
                 grant.email.clone(),
             ));
@@ -407,35 +515,64 @@ pub fn start_provisioning_backfill() {
     tokio::spawn(async move {
         // Wait a moment so startup logging is not interleaved with this.
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        provision_missing().await;
+        apply_template_to_existing().await;
+    });
+}
 
-        let case_ids = match db::unprovisioned_case_ids(50).await {
-            Ok(ids) => ids,
-            Err(e) => {
-                tracing::warn!("could not look for unprovisioned case folders: {e}");
-                return;
-            }
-        };
-        if case_ids.is_empty() {
+async fn apply_template_to_existing() {
+    let case_ids = match db::cases_without_template(i64::MAX).await {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!("could not look for case folders missing the template: {e}");
             return;
         }
-        tracing::info!(
-            "creating document folders for {} case(s) that had none",
-            case_ids.len()
-        );
-        for case_id in case_ids {
-            match ensure_case_folder(&case_id).await {
-                Ok(_) => {
-                    if let Err(e) = reconcile(&case_id).await {
-                        tracing::warn!("could not sync access for case {case_id}: {e}");
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!("could not create the document folder for {case_id}: {e}");
-                    // The library is likely unreachable; stop rather than
-                    // hammering it once per case.
-                    return;
+    };
+    if case_ids.is_empty() {
+        return;
+    }
+    tracing::info!(
+        "adding the client folder template to {} case folder(s)",
+        case_ids.len()
+    );
+    for case_id in case_ids {
+        if let Err(e) = ensure_case_folder(&case_id).await {
+            tracing::warn!("could not add the template to the folder for {case_id}: {e}");
+        }
+        if let Err(e) = reconcile(&case_id).await {
+            tracing::warn!("could not sync access for case {case_id}: {e}");
+        }
+    }
+}
+
+async fn provision_missing() {
+    let case_ids = match db::unprovisioned_case_ids(50).await {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!("could not look for unprovisioned case folders: {e}");
+            return;
+        }
+    };
+    if case_ids.is_empty() {
+        return;
+    }
+    tracing::info!(
+        "creating document folders for {} case(s) that had none",
+        case_ids.len()
+    );
+    for case_id in case_ids {
+        match ensure_case_folder(&case_id).await {
+            Ok(_) => {
+                if let Err(e) = reconcile(&case_id).await {
+                    tracing::warn!("could not sync access for case {case_id}: {e}");
                 }
             }
+            Err(e) => {
+                tracing::warn!("could not create the document folder for {case_id}: {e}");
+                // The library is likely unreachable; stop rather than
+                // hammering it once per case.
+                return;
+            }
         }
-    });
+    }
 }

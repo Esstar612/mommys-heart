@@ -751,7 +751,11 @@ pub async fn get(
         owner_id: row.owner_id,
         notes,
         documents_ready: documents.is_ready(),
-        documents_web_url: documents.web_url,
+        documents_web_url: if has_volunteer_access {
+            documents.web_url
+        } else {
+            String::new()
+        },
         properties,
         message_count: 0,
         capabilities: capabilities::get_single_case(user, id).await?,

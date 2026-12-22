@@ -80,6 +80,26 @@ pub async fn set_folder_ref(
     Ok(())
 }
 
+pub async fn mark_template_applied(case_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE cases SET documents_template_applied_at = now() WHERE id = $1")
+        .bind(case_id)
+        .execute(pool())
+        .await?;
+    Ok(())
+}
+
+pub async fn cases_without_template(limit: i64) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT id FROM cases
+         WHERE drive_item_id <> '' AND documents_template_applied_at IS NULL
+         ORDER BY id
+         LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool())
+    .await
+}
+
 pub async fn case_using_folder(item_id: &str) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar("SELECT id FROM cases WHERE drive_item_id = $1 LIMIT 1")
         .bind(item_id)

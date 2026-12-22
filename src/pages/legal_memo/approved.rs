@@ -10,7 +10,7 @@ use crate::helpers::format::encode_query;
 use crate::server_fns::err_text;
 use crate::server_fns::legal_memos::{
     file_legal_memo_document, legal_memo_document, start_new_memo_version, LegalMemo,
-    MemoFiledDocument, MemoReview, MemoVersionEntry, ReviewCheck, VersionEvent,
+    MemoFiledDocument, MemoReview, MemoVersionEntry, ReviewCheck, VersionEvent, MEMO_FOLDER,
 };
 
 const FILING_CHECKS: u32 = 3;
@@ -136,7 +136,7 @@ pub(super) fn LockedCard(memo: LegalMemo, filed: Filed, on_changed: Callback<()>
                     return view! {
                         <p class="mt-3 flex items-center gap-2 text-[13.5px]">
                             <span class="text-ok-700">{icon(Icon::Check, "h-4 w-4 flex-none")}</span>
-                            "Saved to SharePoint: Intake / Legal Memo"
+                            {format!("Saved to SharePoint: {}", MEMO_FOLDER.join(" / "))}
                         </p>
                     }
                     .into_any();
