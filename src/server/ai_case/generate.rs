@@ -606,12 +606,12 @@ fn clean_action(reply: ActionReply, inputs: &CaseInputs) -> Option<NewAiAction> 
     if match_key.is_empty() {
         return None;
     }
-    let need_source = reply
-        .need_source
-        .map(|s| clean_ref(&s))
-        .filter(|s| inputs.has_ref(s))
-        .unwrap_or_default();
-    let why = reply
+    let need_source = reply.need_source.map(|s| clean_ref(&s)).filter(|s| inputs.has_ref(s))?;
+    let client_need_quote = clean(reply.client_need_quote, MAX_STATEMENT_CHARS);
+    if client_need_quote.is_empty() {
+        return None;
+    }
+    let why: Vec<WhyFact> = reply
         .why
         .unwrap_or_default()
         .into_iter()
@@ -635,6 +635,9 @@ fn clean_action(reply: ActionReply, inputs: &CaseInputs) -> Option<NewAiAction> 
         })
         .take(MAX_LIST_ITEMS)
         .collect();
+    if why.is_empty() {
+        return None;
+    }
     let team_assignments = reply
         .team_assignments
         .unwrap_or_default()
@@ -670,7 +673,7 @@ fn clean_action(reply: ActionReply, inputs: &CaseInputs) -> Option<NewAiAction> 
     Some(NewAiAction {
         match_key,
         title,
-        client_need_quote: clean(reply.client_need_quote, MAX_STATEMENT_CHARS),
+        client_need_quote,
         need_source,
         step: clean(reply.step, MAX_FIELD_CHARS),
         why,
