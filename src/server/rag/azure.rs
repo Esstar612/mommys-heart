@@ -56,6 +56,13 @@ pub enum ChatError {
     Truncated,
     Empty,
     Failed(String),
+    NotSent(String),
+}
+
+pub enum ChatUsage {
+    NotSent,
+    Missing,
+    Reported(TokenUsage),
 }
 
 impl ChatError {
@@ -63,7 +70,8 @@ impl ChatError {
         match self {
             ChatError::Refused(message)
             | ChatError::TooLong(message)
-            | ChatError::Failed(message) => message,
+            | ChatError::Failed(message)
+            | ChatError::NotSent(message) => message,
             ChatError::Truncated => "chat reply was cut off".into(),
             ChatError::Empty => "chat reply was empty".into(),
         }
@@ -210,12 +218,13 @@ pub async fn chat_json_reply(
     deployment: &str,
     messages: &[ChatTurn],
     max_tokens: u32,
-) -> (Result<ChatReply, ChatError>, TokenUsage) {
+) -> (Result<ChatReply, ChatError>, ChatUsage) {
     let response = match send_chat(cfg, deployment, messages, max_tokens).await {
         Ok(response) => response,
-        Err(error) => return (Err(error), TokenUsage::default()),
+        Err(error @ ChatError::NotSent(_)) => return (Err(error), ChatUsage::NotSent),
+        Err(error) => return (Err(error), ChatUsage::Missing),
     };
-    let usage = response.usage.unwrap_or_default();
+    let usage = response.usage.map_or(ChatUsage::Missing, ChatUsage::Reported);
     (reply_from(response), usage)
 }
 
@@ -277,7 +286,14 @@ async fn send_chat(
         .json(&body)
         .send()
         .await
-        .map_err(|e| ChatError::Failed(format!("chat request failed: {e}")))?;
+        .map_err(|e| {
+            let message = format!("chat request failed: {e}");
+            if e.is_connect() || e.is_builder() {
+                ChatError::NotSent(message)
+            } else {
+                ChatError::Failed(message)
+            }
+        })?;
 
     if !resp.status().is_success() {
         let status = resp.status();

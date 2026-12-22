@@ -84,6 +84,8 @@ coded_enum!(EligibilityStatus {
 });
 
 pub const AI_NOT_CONFIGURED: &str = "AI isn't configured on this server.";
+pub const AI_BUDGET_USED_UP: &str =
+    "This month's AI budget has been used up. AI summaries and plans start again on the 1st.";
 pub const NOTHING_NEW: &str = "Nothing new since the last version.";
 pub const SUMMARY_FIRST: &str = "Generate the case summary first. The action plan is built from it.";
 pub const CASE_DAILY_LIMIT: i32 = 2;
@@ -502,9 +504,7 @@ pub async fn start_ai_generation(
     }
     let budget = AiBudget::from_env();
     if ai_usage::spent_this_month().await.map_err(db_error)? >= budget.monthly_usd {
-        return Err(ServerFnError::new(
-            "This month's AI budget has been used up. AI summaries and plans start again on the 1st.",
-        ));
+        return Err(ServerFnError::new(AI_BUDGET_USED_UP));
     }
     let case_key = format!("{case_id}:{}", part.slug());
     let case_used = throttle::used_in_last_day(Action::AiCaseGeneration, &case_key)

@@ -282,8 +282,10 @@ CREATE TABLE ai_usage (
     input_tokens  BIGINT NOT NULL,
     output_tokens BIGINT NOT NULL,
     cost_usd      DOUBLE PRECISION NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'reserved',
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT ai_usage_part_check CHECK (part IN ('summary', 'plan')),
+    CONSTRAINT ai_usage_status_check CHECK (status IN ('reserved', 'reported', 'unreported')),
     CONSTRAINT ai_usage_tokens_check CHECK (input_tokens >= 0 AND output_tokens >= 0 AND cost_usd >= 0)
 );
 

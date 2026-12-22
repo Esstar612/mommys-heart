@@ -13,11 +13,11 @@ use crate::server::config::{AiBudget, AzureConfig};
 use crate::server::db::ai_case::{self, Completion, NewAiAction, NewGeneration, PriorDecided};
 use crate::server::db::ai_usage::{self, UsageRecord};
 use crate::server::notifications::{notify_case, Audience};
-use crate::server::rag::azure::{chat_json_reply, ChatError, ChatReply, ChatTurn};
+use crate::server::rag::azure::{chat_json_reply, ChatError, ChatReply, ChatTurn, ChatUsage};
 use crate::server_fns::ai_case::{
     ActionArea, ActionDecision, ActionPriority, AiPart, AiStatement, AiTrigger, EligibilityCriterion,
     EligibilityStatus, FactKind, PlanView, SummaryContent, SummarySection, TeamAssignment, WhyFact,
-    AI_NOT_CONFIGURED, ELIGIBILITY_ESTABLISHED, POTENTIALLY_ELIGIBLE,
+    AI_BUDGET_USED_UP, AI_NOT_CONFIGURED, ELIGIBILITY_ESTABLISHED, POTENTIALLY_ELIGIBLE,
 };
 use crate::server_fns::settings::NotificationKind;
 
@@ -44,6 +44,9 @@ const TOO_LONG: &str =
 
 const READ_FAILED: &str = "The case records couldn't be read. Try again.";
 const SAVE_FAILED: &str = "The AI output couldn't be saved. Try again.";
+const BUDGET_CHECK_FAILED: &str = "The AI budget couldn't be checked. Try again.";
+const TOKENS_PER_TURN: i64 = 16;
+const TOKENS_PER_REQUEST: i64 = 64;
 
 pub struct Starter<'a> {
     pub trigger: AiTrigger,
@@ -235,41 +238,52 @@ async fn call(
 ) -> Result<ChatReply, String> {
     let turns = [ChatTurn::system(system), ChatTurn::user(user)];
     let deployment = &cfg.case_ai_deployment;
+    let budget = AiBudget::from_env();
+    let max_input = max_input_tokens(&turns);
+    let max_output = i64::from(MAX_OUTPUT_TOKENS);
+    let reservation = ai_usage::reserve(
+        UsageRecord {
+            case_id,
+            part,
+            model: deployment,
+            input_tokens: max_input,
+            output_tokens: max_output,
+            cost_usd: budget.cost_usd(max_input, max_output),
+        },
+        budget.monthly_usd,
+    )
+    .await;
+    let reservation = match reservation {
+        Ok(Some(id)) => id,
+        Ok(None) => return Err(AI_BUDGET_USED_UP.into()),
+        Err(e) => {
+            tracing::warn!("reserving AI budget for {case_id} failed: {e}");
+            return Err(BUDGET_CHECK_FAILED.into());
+        }
+    };
     let reply = tokio::time::timeout(
         CALL_TIMEOUT,
         chat_json_reply(cfg, deployment, &turns, MAX_OUTPUT_TOKENS),
     )
-    .await
-    .map(|(reply, usage)| {
-        let model = reply
-            .as_ref()
-            .map(|r| r.model.trim().to_string())
-            .ok()
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| deployment.clone());
-        (reply, usage, model)
-    });
-    let reply = match reply {
-        Err(elapsed) => Err(elapsed),
-        Ok((reply, usage, model)) => {
-            let cost_usd = AiBudget::from_env().cost_usd(usage.input, usage.output);
-            if usage.input + usage.output > 0 {
-                let recorded = ai_usage::record(UsageRecord {
-                    case_id,
-                    part,
-                    model: &model,
-                    input_tokens: usage.input,
-                    output_tokens: usage.output,
-                    cost_usd,
-                })
-                .await;
-                if let Err(e) = recorded {
-                    tracing::warn!("recording AI usage for {case_id} failed: {e}");
-                }
-            }
-            Ok(reply)
+    .await;
+    let reconciled = match &reply {
+        Ok((_, ChatUsage::NotSent)) => ai_usage::release(reservation).await,
+        Ok((result, ChatUsage::Reported(usage))) if usage.input + usage.output > 0 => {
+            let model = result
+                .as_ref()
+                .map(|r| r.model.trim())
+                .ok()
+                .filter(|m| !m.is_empty())
+                .unwrap_or(deployment.as_str());
+            let cost_usd = budget.cost_usd(usage.input, usage.output);
+            ai_usage::settle(reservation, model, usage.input, usage.output, cost_usd).await
         }
+        _ => ai_usage::keep_reservation(reservation).await,
     };
+    if let Err(e) = reconciled {
+        tracing::warn!("reconciling AI usage for {case_id} failed: {e}");
+    }
+    let reply = reply.map(|(result, _)| result);
     match reply {
         Err(_) => Err("The AI service took too long to respond. Try again.".into()),
         Ok(Ok(reply)) => Ok(reply),
@@ -287,11 +301,16 @@ async fn call(
         Ok(Err(ChatError::Empty)) => {
             Err("The AI service returned an empty response. Try again.".into())
         }
-        Ok(Err(ChatError::Failed(detail))) => {
+        Ok(Err(ChatError::Failed(detail) | ChatError::NotSent(detail))) => {
             tracing::warn!("AI case call failed: {detail}");
             Err("The AI service couldn't be reached. Try again later.".into())
         }
     }
+}
+
+fn max_input_tokens(turns: &[ChatTurn]) -> i64 {
+    let bytes: usize = turns.iter().map(|t| t.role.len() + t.content.len()).sum();
+    bytes as i64 + TOKENS_PER_TURN * turns.len() as i64 + TOKENS_PER_REQUEST
 }
 
 fn model_name(cfg: &AzureConfig, reply: &ChatReply) -> String {
