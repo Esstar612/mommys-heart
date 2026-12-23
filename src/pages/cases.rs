@@ -29,7 +29,7 @@ use crate::helpers::visibility::Visibility;
 use crate::pages::case_notes::{CaseNotesPanel, CASE_PLAN_ANCHOR};
 use crate::server_fns::audit::AuditScope;
 use crate::server_fns::capabilities::CaseCapability;
-use crate::server_fns::case_properties::{self, CaseProperty};
+use crate::server_fns::case_properties::{self, CaseProperty, CasePropertyListEdit};
 use crate::server_fns::cases::{self, Case, CaseCounts, CaseStatus, CaseSummary};
 use crate::server_fns::documents::{self, CaseDocument, CaseDocumentListing};
 use crate::server_fns::err_text;
@@ -1263,33 +1263,38 @@ pub fn CaseDetail(
         spawn_local(async move {
             let saved = async {
                 if can_edit {
-                    for visibility in Visibility::ALL.into_iter().rev() {
-                        if visibility.is_restricted() && !can_see_restricted {
-                            continue;
-                        }
-                        let rows = properties
-                            .iter()
-                            .filter(|row| row.visibility == visibility)
-                            .map(|row| CaseProperty {
-                                key: row.key.get_untracked(),
-                                value: row.value.get_untracked(),
-                                section: row.section.get_untracked(),
-                                visibility,
-                            })
-                            .collect();
-                        let loaded = loaded_properties
-                            .iter()
-                            .filter(|p| p.visibility == visibility)
-                            .cloned()
-                            .collect();
-                        if let Err(e) = case_properties::set_case_properties(
-                            case_id.clone(),
+                    let edits = Visibility::ALL
+                        .into_iter()
+                        .filter(|visibility| !visibility.is_restricted() || can_see_restricted)
+                        .map(|visibility| CasePropertyListEdit {
                             visibility,
-                            loaded,
-                            rows,
-                        )
-                        .await
-                        {
+                            loaded: loaded_properties
+                                .iter()
+                                .filter(|p| p.visibility == visibility)
+                                .cloned()
+                                .collect(),
+                            properties: properties
+                                .iter()
+                                .filter(|row| row.visibility == visibility)
+                                .map(|row| CaseProperty {
+                                    key: row.key.get_untracked(),
+                                    value: row.value.get_untracked(),
+                                    section: row.section.get_untracked(),
+                                    visibility,
+                                })
+                                .collect(),
+                        })
+                        .collect();
+                    match case_properties::set_case_properties(case_id.clone(), edits).await {
+                        Ok(saved) => {
+                            edit_loaded_props.set_value(saved.clone());
+                            detail.update(|c| {
+                                if let Some(c) = c {
+                                    c.properties = saved;
+                                }
+                            });
+                        }
+                        Err(e) => {
                             let message = err_text(e);
                             if message == case_properties::CASE_INFO_CHANGED_ERROR {
                                 edit_error.set(message);

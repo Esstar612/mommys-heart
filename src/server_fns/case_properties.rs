@@ -82,36 +82,55 @@ pub async fn list_questionnaire_submissions(
 pub const CASE_INFO_CHANGED_ERROR: &str =
     "Someone changed this case information while you were editing. Copy anything you need, then reload to see the latest version.";
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CasePropertyListEdit {
+    pub visibility: Visibility,
+    #[serde(default)]
+    pub loaded: Vec<CaseProperty>,
+    #[serde(default)]
+    pub properties: Vec<CaseProperty>,
+}
+
 #[server(prefix = "/api")]
 pub async fn set_case_properties(
     case_id: String,
-    visibility: Visibility,
-    loaded: Vec<CaseProperty>,
-    properties: Vec<CaseProperty>,
-) -> Result<(), ServerFnError> {
+    edits: Vec<CasePropertyListEdit>,
+) -> Result<Vec<CaseProperty>, ServerFnError> {
     use crate::server::db::case_properties;
-    use crate::server::permissions::{require_cap, require_user, require_visibility};
+    use crate::server::permissions::{
+        has_volunteer_access, require_cap, require_user, require_visibility,
+    };
     use crate::server_fns::capabilities::CaseCapability;
 
     let user = require_user().await?;
     require_cap(&user, &case_id, CaseCapability::AddNotes).await?;
-    require_visibility(&user, visibility)?;
-    let saved =
-        case_properties::replace(&case_id, visibility, loaded, properties, &user.full_name())
-            .await
-            .map_err(ServerFnError::new)?;
-    if !saved {
-        return Err(ServerFnError::new(CASE_INFO_CHANGED_ERROR));
+    for (i, edit) in edits.iter().enumerate() {
+        require_visibility(&user, edit.visibility)?;
+        if edits[..i].iter().any(|e| e.visibility == edit.visibility) {
+            return Err(ServerFnError::new("Each case information list can be saved once."));
+        }
     }
-    crate::server::notifications::notify_case(
-        case_id,
-        user.id.clone(),
-        user.full_name(),
-        crate::server_fns::settings::NotificationKind::CaseData,
-        "updated the case properties".to_string(),
-        crate::server::notifications::audience_for(visibility),
-    );
-    Ok(())
+    let visibilities: Vec<Visibility> = edits.iter().map(|edit| edit.visibility).collect();
+    let saved = case_properties::replace(
+        &case_id,
+        edits,
+        has_volunteer_access(&user),
+        &user.full_name(),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new(CASE_INFO_CHANGED_ERROR))?;
+    for visibility in visibilities {
+        crate::server::notifications::notify_case(
+            case_id.clone(),
+            user.id.clone(),
+            user.full_name(),
+            crate::server_fns::settings::NotificationKind::CaseData,
+            "updated the case properties".to_string(),
+            crate::server::notifications::audience_for(visibility),
+        );
+    }
+    Ok(saved)
 }
 
 /// Save one volunteer-only intake questionnaire without replacing any other

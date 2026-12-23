@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use crate::helpers::new_case_fields;
 use crate::helpers::visibility::Visibility;
 use crate::server::db::{audit, pool};
-use crate::server_fns::case_properties::{CaseProperty, QuestionnaireSubmission};
+use crate::server_fns::case_properties::{
+    CaseProperty, CasePropertyListEdit, QuestionnaireSubmission,
+};
 
 /// The properties on a case that the caller may see, in display order.
 ///
@@ -324,63 +326,67 @@ pub fn clean(properties: Vec<CaseProperty>) -> Vec<CaseProperty> {
 /// record.
 pub async fn replace(
     case_id: &str,
-    visibility: Visibility,
-    loaded: Vec<CaseProperty>,
-    properties: Vec<CaseProperty>,
+    edits: Vec<CasePropertyListEdit>,
+    include_volunteer_only: bool,
     actor: &str,
-) -> Result<bool, sqlx::Error> {
+) -> Result<Option<Vec<CaseProperty>>, sqlx::Error> {
     use crate::helpers::case_questionnaires::is_questionnaire_section;
 
-    // The submitted visibility wins over whatever each row claims: this call
-    // replaces exactly one list, so every row in it belongs to that list.
-    //
-    // Questionnaire sections are not this call's to write. They belong to
-    // `replace_section`, which validates the answers first, so rows the caller
-    // submits for them are dropped and the stored ones carried through
-    // untouched. Same reasoning as scoping this to one visibility: a write made
-    // from one list must not clobber a list it never loaded.
-    let cleaned: Vec<CaseProperty> = clean(properties)
-        .into_iter()
-        .filter(|p| !is_questionnaire_section(&p.section))
-        .map(|p| CaseProperty { visibility, ..p })
-        .collect();
-
+    let editable = |p: &&CaseProperty| !is_questionnaire_section(&p.section);
     let mut tx = pool().begin().await?;
     sqlx::query("SELECT id FROM cases WHERE id = $1 FOR UPDATE")
         .bind(case_id)
         .execute(&mut *tx)
         .await?;
-    let existing = get_at(&mut *tx, case_id, visibility).await?;
-    let editable = |p: &&CaseProperty| !is_questionnaire_section(&p.section);
-    let unchanged_since_load = existing
-        .iter()
-        .filter(editable)
-        .map(|p| (&p.key, &p.value, &p.section))
-        .eq(loaded.iter().filter(editable).map(|p| (&p.key, &p.value, &p.section)));
-    if !unchanged_since_load {
-        return Ok(false);
-    }
-    let mut replacement = cleaned;
-    replacement.extend(
-        existing
-            .iter()
-            .filter(|p| is_questionnaire_section(&p.section))
-            .cloned(),
-    );
-    let changed = existing != replacement;
 
-    sqlx::query("DELETE FROM case_properties WHERE case_id = $1 AND visibility = $2")
-        .bind(case_id)
-        .bind(visibility.slug())
-        .execute(&mut *tx)
-        .await?;
-    let mut ordering = Ordering::default();
-    for property in &replacement {
-        insert(&mut tx, case_id, &mut ordering, property).await?;
+    let mut replacements = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let visibility = edit.visibility;
+        let existing = get_at(&mut *tx, case_id, visibility).await?;
+        let unchanged_since_load = existing
+            .iter()
+            .filter(editable)
+            .map(|p| (&p.key, &p.value, &p.section))
+            .eq(edit.loaded.iter().filter(editable).map(|p| (&p.key, &p.value, &p.section)));
+        if !unchanged_since_load {
+            return Ok(None);
+        }
+
+        // The submitted visibility wins over whatever each row claims: this call
+        // replaces exactly one list, so every row in it belongs to that list.
+        //
+        // Questionnaire sections are not this call's to write. They belong to
+        // `replace_section`, which validates the answers first, so rows the caller
+        // submits for them are dropped and the stored ones carried through
+        // untouched. Same reasoning as scoping this to one visibility: a write made
+        // from one list must not clobber a list it never loaded.
+        let mut replacement: Vec<CaseProperty> = clean(edit.properties)
+            .into_iter()
+            .filter(|p| !is_questionnaire_section(&p.section))
+            .map(|p| CaseProperty { visibility, ..p })
+            .collect();
+        replacement.extend(existing.iter().filter(|p| !editable(p)).cloned());
+        let changed = existing != replacement;
+        replacements.push((visibility, replacement, changed));
     }
+
+    let mut changed_any = false;
+    for (visibility, replacement, changed) in &replacements {
+        changed_any |= *changed;
+        sqlx::query("DELETE FROM case_properties WHERE case_id = $1 AND visibility = $2")
+            .bind(case_id)
+            .bind(visibility.slug())
+            .execute(&mut *tx)
+            .await?;
+        let mut ordering = Ordering::default();
+        for property in replacement {
+            insert(&mut tx, case_id, &mut ordering, property).await?;
+        }
+    }
+    let saved = get_case_properties_with(&mut *tx, case_id, include_volunteer_only).await?;
     tx.commit().await?;
 
-    if changed {
+    if changed_any {
         audit::record(
             pool(),
             audit::Entity::Case,
@@ -392,7 +398,7 @@ pub async fn replace(
         )
         .await?;
     }
-    Ok(true)
+    Ok(Some(saved))
 }
 
 /// The properties a case holds at one visibility, in display order.
