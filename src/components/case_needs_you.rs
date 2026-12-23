@@ -24,6 +24,7 @@ pub struct SharedPlan {
     pub actions: RwSignal<Vec<CasePlanAction>>,
     pub loading: RwSignal<bool>,
     pub error: RwSignal<String>,
+    generation: StoredValue<u64>,
 }
 
 impl SharedPlan {
@@ -33,6 +34,7 @@ impl SharedPlan {
             actions: RwSignal::new(Vec::new()),
             loading: RwSignal::new(true),
             error: RwSignal::new(String::new()),
+            generation: StoredValue::new(0),
         };
         plan.reload();
         plan
@@ -42,8 +44,13 @@ impl SharedPlan {
         let Some(case_id) = self.case_id.try_get_value() else {
             return;
         };
+        self.generation.update_value(|n| *n += 1);
+        let generation = self.generation.get_value();
         spawn_local(async move {
             let found = list_case_plan(case_id).await;
+            if self.generation.try_get_value() != Some(generation) {
+                return;
+            }
             let _ = self.loading.try_set(false);
             match found {
                 Ok(found) => {
