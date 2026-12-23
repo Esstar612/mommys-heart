@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tokio::sync::RwLock;
 
-use super::{DocumentEntry, DocumentRole, DocumentStore, FolderRef, GrantedPermission, NewFile};
+use super::{
+    DocumentEntry, DocumentRole, DocumentStore, FolderRef, GrantedPermission, ItemPermission,
+    NewFile,
+};
 use crate::server::config::SharePointConfig;
 
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
@@ -477,6 +480,19 @@ impl DocumentStore for GraphStore {
         })
     }
 
+    async fn list_permissions(&self, item_id: &str) -> Result<Vec<ItemPermission>, String> {
+        let mut permissions = Vec::new();
+        let mut next = Some(format!("{}/items/{item_id}/permissions", self.drive()));
+        while let Some(url) = next {
+            let body = self.get_json(&url).await?;
+            for item in body["value"].as_array().into_iter().flatten() {
+                permissions.push(permission_from(item));
+            }
+            next = body["@odata.nextLink"].as_str().map(str::to_string);
+        }
+        Ok(permissions)
+    }
+
     async fn revoke(&self, item_id: &str, permission_id: &str) -> Result<(), String> {
         let token = self.token().await?;
         let response = self
@@ -535,6 +551,32 @@ fn folder_ref(item: &serde_json::Value) -> FolderRef {
     FolderRef {
         item_id: item["id"].as_str().unwrap_or_default().to_string(),
         web_url: item["webUrl"].as_str().unwrap_or_default().to_string(),
+    }
+}
+
+fn permission_from(item: &serde_json::Value) -> ItemPermission {
+    let identities = [&item["grantedToV2"], &item["grantedTo"]]
+        .into_iter()
+        .chain(item["grantedToIdentitiesV2"].as_array().into_iter().flatten())
+        .chain(item["grantedToIdentities"].as_array().into_iter().flatten());
+    let mut emails: Vec<String> = identities
+        .flat_map(|identity| {
+            [
+                &identity["user"]["email"],
+                &identity["siteUser"]["email"],
+                &identity["siteUser"]["loginName"],
+            ]
+        })
+        .chain([&item["invitation"]["email"]])
+        .filter_map(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect();
+    emails.dedup();
+    ItemPermission {
+        permission_id: item["id"].as_str().unwrap_or_default().to_string(),
+        emails,
+        inherited: !item["inheritedFrom"].is_null(),
     }
 }
 

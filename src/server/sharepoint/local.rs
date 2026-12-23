@@ -19,7 +19,10 @@ use std::path::{Component, Path, PathBuf};
 
 use tokio::sync::Mutex;
 
-use super::{DocumentEntry, DocumentRole, DocumentStore, FolderRef, GrantedPermission, NewFile};
+use super::{
+    DocumentEntry, DocumentRole, DocumentStore, FolderRef, GrantedPermission, ItemPermission,
+    NewFile,
+};
 use crate::server::config::SharePointConfig;
 
 /// Where the on-disk store lives, under the build directory so it is disposable
@@ -286,6 +289,24 @@ impl DocumentStore for LocalStore {
             role.slug()
         );
         Ok(GrantedPermission { permission_id })
+    }
+
+    async fn list_permissions(&self, item_id: &str) -> Result<Vec<ItemPermission>, String> {
+        let _guard = self.permissions_lock.lock().await;
+        Ok(self
+            .read_permissions()
+            .into_iter()
+            .filter(|p| p["item_id"].as_str() == Some(item_id))
+            .map(|p| ItemPermission {
+                permission_id: p["id"].as_str().unwrap_or_default().to_string(),
+                emails: p["email"]
+                    .as_str()
+                    .map(str::to_string)
+                    .into_iter()
+                    .collect(),
+                inherited: false,
+            })
+            .collect())
     }
 
     async fn revoke(&self, item_id: &str, permission_id: &str) -> Result<(), String> {

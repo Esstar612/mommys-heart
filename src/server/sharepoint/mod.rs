@@ -57,6 +57,13 @@ pub struct GrantedPermission {
     pub permission_id: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemPermission {
+    pub permission_id: String,
+    pub emails: Vec<String>,
+    pub inherited: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NewFile {
     Created,
@@ -157,6 +164,8 @@ pub trait DocumentStore: Send + Sync {
         email: &str,
         role: DocumentRole,
     ) -> Result<GrantedPermission, String>;
+
+    async fn list_permissions(&self, item_id: &str) -> Result<Vec<ItemPermission>, String>;
 
     /// Withdraw a permission. A permission that is already gone is success.
     async fn revoke(&self, item_id: &str, permission_id: &str) -> Result<(), String>;

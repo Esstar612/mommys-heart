@@ -289,7 +289,7 @@ pub async fn link_case_folder(case_id: &str, folder_name: &str) -> Result<String
                 .await
                 .map_err(|e| format!("database error: {e}"))?;
             for grant in &recorded {
-                if let Err(e) = revoke_grant(store, case_id, &old.item_id, grant).await {
+                if let Err(e) = revoke_grant(store, case_id, &old.item_id, grant, &recorded).await {
                     revoke_failure = Some(e);
                     break;
                 }
@@ -337,17 +337,57 @@ async fn revoke_grant(
     case_id: &str,
     old_folder_id: &str,
     grant: &db::RecordedGrant,
+    recorded: &[db::RecordedGrant],
 ) -> Result<(), String> {
-    let item_id = match &grant.item_id {
-        Some(id) => Some(id.clone()),
-        None => top_folder_id(store, old_folder_id, &grant.folder_name).await?,
-    };
-    if let Some(id) = item_id {
-        store.revoke(&id, &grant.permission_id).await?;
-    }
+    revoke_recorded(store, old_folder_id, grant, recorded).await?;
     db::forget_grant(case_id, &grant.user_id, &grant.folder_name)
         .await
         .map_err(|e| format!("database error: {e}"))
+}
+
+async fn revoke_recorded(
+    store: &dyn super::DocumentStore,
+    case_folder_id: &str,
+    grant: &db::RecordedGrant,
+    recorded: &[db::RecordedGrant],
+) -> Result<(), String> {
+    let item_id = match &grant.item_id {
+        Some(id) => Some(id.clone()),
+        None => top_folder_id(store, case_folder_id, &grant.folder_name).await?,
+    };
+    if let Some(id) = item_id {
+        return store.revoke(&id, &grant.permission_id).await;
+    }
+    let tracked: Vec<&str> = recorded
+        .iter()
+        .filter(|other| other.permission_id != grant.permission_id)
+        .map(|other| other.permission_id.as_str())
+        .collect();
+    let mut items = vec![case_folder_id.to_string()];
+    items.extend(
+        store
+            .list_children(case_folder_id)
+            .await?
+            .into_iter()
+            .filter(|entry| entry.is_folder)
+            .map(|entry| entry.item_id),
+    );
+    for item_id in items {
+        for permission in store.list_permissions(&item_id).await? {
+            let matches = permission.permission_id == grant.permission_id
+                || permission
+                    .emails
+                    .iter()
+                    .any(|email| email.eq_ignore_ascii_case(&grant.email));
+            if matches
+                && !permission.inherited
+                && !tracked.contains(&permission.permission_id.as_str())
+            {
+                store.revoke(&item_id, &permission.permission_id).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The case's folder, creating it if the case does not have one yet.
@@ -497,30 +537,14 @@ async fn reconcile_locked(store: &dyn super::DocumentStore, case_id: &str) -> Re
             }
             continue;
         }
-        let item_id = match &existing.item_id {
-            Some(id) => Some(id.clone()),
-            None => match top_folder_id(store, &folder.item_id, &existing.folder_name).await {
-                Ok(id) => id,
-                Err(e) => {
-                    tracing::warn!(
-                        "could not find folder '{}' on case {case_id} to revoke access: {e}",
-                        existing.folder_name
-                    );
-                    complete = false;
-                    continue;
-                }
-            },
-        };
-        if let Some(item_id) = item_id {
-            if let Err(e) = store.revoke(&item_id, &existing.permission_id).await {
-                tracing::warn!(
-                    "could not revoke document access for {} on case {case_id} folder '{}': {e}",
-                    existing.user_id,
-                    existing.folder_name
-                );
-                complete = false;
-                continue;
-            }
+        if let Err(e) = revoke_recorded(store, &folder.item_id, existing, &recorded).await {
+            tracing::warn!(
+                "could not revoke document access for {} on case {case_id} folder '{}': {e}",
+                existing.user_id,
+                existing.folder_name
+            );
+            complete = false;
+            continue;
         }
         db::forget_grant(case_id, &existing.user_id, &existing.folder_name)
             .await
@@ -595,7 +619,6 @@ pub fn start_provisioning_backfill() {
         // Wait a moment so startup logging is not interleaved with this.
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         provision_missing().await;
-        apply_template_to_existing().await;
         retry_incomplete_access().await;
     });
 }
@@ -604,6 +627,7 @@ const ACCESS_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60
 
 async fn retry_incomplete_access() {
     loop {
+        apply_template_to_existing().await;
         match db::cases_needing_access_retry().await {
             Ok(case_ids) => {
                 for case_id in &case_ids {
