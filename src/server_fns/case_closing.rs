@@ -31,6 +31,8 @@ impl ReferralStatus {
 }
 
 pub const PENDING_REVIEW_TITLE: &str = "Decide whether to close this case";
+pub const REFERRAL_STATUS_CHANGED_ERROR: &str =
+    "Someone else updated this referral. Reload to see it.";
 pub const MAX_REFERRAL_NOTE: usize = 2_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,6 +53,8 @@ pub struct CaseReferral {
     pub tracking_started_on: String,
     pub status: ReferralStatus,
     pub status_note: String,
+    #[serde(default)]
+    pub follow_up_open: bool,
 }
 
 impl CaseReferral {
@@ -117,7 +121,6 @@ pub struct CloseState {
     pub draft_author: String,
     pub draft_outcome: Option<CloseOutcome>,
     pub revision: String,
-    pub referral_revision: String,
     pub referrals: Vec<CaseReferral>,
     pub assignees: Vec<PlanAssignee>,
     pub can_close: bool,
@@ -149,6 +152,7 @@ pub struct TrackedReferral {
     pub tracking_started_on: String,
     pub status: ReferralStatus,
     pub status_note: String,
+    pub follow_up_open: bool,
     pub can_update: bool,
 }
 
@@ -182,7 +186,7 @@ pub async fn save_close_outcome(
     case_id: String,
     outcome: CloseOutcome,
     referral: Option<ReferralInput>,
-    referral_revision: String,
+    revision: String,
 ) -> Result<String, ServerFnError> {
     use crate::server::db::{case_closing, case_plan};
     use crate::server::permissions::{has_information_management_access, require_user};
@@ -196,11 +200,8 @@ pub async fn save_close_outcome(
         ));
     }
     let referral = if outcome.is_referral() {
-        let mut input = referral
+        let input = referral
             .ok_or_else(|| ServerFnError::new("Choose who the client is being referred to."))?;
-        if !has_information_management_access(&user) {
-            input.organization_id.clear();
-        }
         let assignees = case_plan::assignees(&case_id)
             .await
             .map_err(closing_error)?;
@@ -212,9 +213,10 @@ pub async fn save_close_outcome(
     case_closing::save_outcome(
         &case_id,
         status,
-        &referral_revision,
+        &revision,
         outcome,
         referral.as_ref(),
+        has_information_management_access(&user),
         may_start,
         &user.id,
         &user.full_name(),
@@ -264,12 +266,15 @@ pub async fn keep_case_pending(
 #[server(prefix = "/api")]
 pub async fn update_referral_status(
     referral_id: String,
+    expected_status: ReferralStatus,
+    expected_note: String,
     status: ReferralStatus,
     note: String,
     follow_up_on: String,
 ) -> Result<(), ServerFnError> {
     use crate::server::db::case_closing;
-    use crate::server::permissions::require_user;
+    use crate::server::permissions::{require_cap, require_user};
+    use crate::server_fns::capabilities::CaseCapability;
     use crate::server_fns::case_plan::reject_past;
     use crate::server_fns::crm::{clean_date, clean_text};
 
@@ -286,12 +291,17 @@ pub async fn update_referral_status(
     let note = clean_text(&note, "note", MAX_REFERRAL_NOTE).map_err(ServerFnError::new)?;
     let follow_up_on = clean_date(&follow_up_on, "follow-up date").map_err(ServerFnError::new)?;
     reject_past(&follow_up_on, "The follow-up date")?;
+    let may_edit_case = require_cap(&user, &case_id, CaseCapability::EditCase)
+        .await
+        .is_ok();
     case_closing::set_referral_status(
         &referral_id,
         &case_id,
+        (expected_status, expected_note.trim()),
         status,
         &note,
         &follow_up_on,
+        may_edit_case,
         &user.id,
         &user.full_name(),
     )

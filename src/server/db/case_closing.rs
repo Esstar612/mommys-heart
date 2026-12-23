@@ -3,13 +3,11 @@ use crate::helpers::visibility::Visibility;
 use crate::server::db::{audit, case_plan, closing_notes, ids, pool};
 use crate::server_fns::case_closing::{
     CaseReferral, CleanReferral, CloseState, HowTold, ReferralStatus, TrackedReferral,
-    PENDING_REVIEW_TITLE,
+    PENDING_REVIEW_TITLE, REFERRAL_STATUS_CHANGED_ERROR,
 };
 use crate::server_fns::case_plan::{PlanAssignee, TaskOutcome};
 use crate::server_fns::cases::CaseStatus;
-use crate::server_fns::closing_notes::{
-    CloseOutcome, ClosingNoteContent, CASE_CHANGED_ERROR, REFERRAL_CHANGED_ERROR,
-};
+use crate::server_fns::closing_notes::{CloseOutcome, ClosingNoteContent, CASE_CHANGED_ERROR};
 use crate::server_fns::users::User;
 
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -32,6 +30,7 @@ struct ReferralRow {
     tracking_started_on: Option<String>,
     status: String,
     status_note: String,
+    follow_up_open: bool,
 }
 
 impl ReferralRow {
@@ -53,6 +52,7 @@ impl ReferralRow {
             tracking_started_on: self.tracking_started_on.unwrap_or_default(),
             status: ReferralStatus::from_slug(&self.status).unwrap_or(ReferralStatus::ReferralMade),
             status_note: self.status_note,
+            follow_up_open: self.follow_up_open,
         }
     }
 }
@@ -61,7 +61,9 @@ const REFERRAL_COLUMNS: &str = "id, kind, organization_id, provider_name, provid
     to_char(referred_on, 'YYYY-MM-DD') AS referred_on, how_told, note, client_consented, track,
     to_char(follow_up_on, 'YYYY-MM-DD') AS follow_up_on, follow_up_assignee_id,
     follow_up_assignee_name, to_char(tracking_started_on, 'YYYY-MM-DD') AS tracking_started_on,
-    status, status_note";
+    status, status_note,
+    coalesce((SELECT t.outcome = '' FROM case_tasks t
+              WHERE t.id = case_referrals.follow_up_task_id), false) AS follow_up_open";
 
 async fn referrals_where(filter: &str, value: &str) -> Result<Vec<CaseReferral>, sqlx::Error> {
     let rows = sqlx::query_as::<_, ReferralRow>(&format!(
@@ -82,7 +84,20 @@ pub async fn pending_referrals(case_id: &str) -> Result<Vec<CaseReferral>, sqlx:
 }
 
 pub async fn note_referrals(note_id: &str) -> Result<Vec<CaseReferral>, sqlx::Error> {
-    referrals_where("closing_note_id = $1", note_id).await
+    let snapshots: Vec<String> = sqlx::query_scalar(
+        "SELECT note_snapshot::text FROM case_referrals WHERE closing_note_id = $1 ORDER BY seq",
+    )
+    .bind(note_id)
+    .fetch_all(pool())
+    .await?;
+    snapshots
+        .iter()
+        .map(|raw| {
+            serde_json::from_str(raw).map_err(|_| {
+                sqlx::Error::Protocol("This closing note's referral couldn't be read.".into())
+            })
+        })
+        .collect()
 }
 
 pub async fn has_pending_referral_in(tx: &mut Tx<'_>, case_id: &str) -> Result<bool, sqlx::Error> {
@@ -160,7 +175,6 @@ struct CaseRow {
 
 pub async fn close_state(case_id: &str) -> Result<Option<CloseState>, sqlx::Error> {
     let revision = close_revision(pool(), case_id).await?;
-    let referral_revision = pending_referral_revision(pool(), case_id).await?;
     let row = sqlx::query_as::<_, CaseRow>(
         "SELECT c.name AS case_name, c.status, btrim(u.first_name || ' ' || u.last_name) AS client_name,
                 n.id AS note_id, n.author_name AS note_author, n.outcome AS note_outcome
@@ -184,7 +198,6 @@ pub async fn close_state(case_id: &str) -> Result<Option<CloseState>, sqlx::Erro
         draft_author: r.note_author.unwrap_or_default(),
         draft_outcome: r.note_outcome.as_deref().and_then(CloseOutcome::from_slug),
         revision,
-        referral_revision,
         referrals: case_referrals(case_id).await?,
         assignees: Vec::new(),
         can_close: false,
@@ -197,9 +210,10 @@ pub async fn close_state(case_id: &str) -> Result<Option<CloseState>, sqlx::Erro
 pub async fn save_outcome(
     case_id: &str,
     expected: CaseStatus,
-    referral_revision: &str,
+    revision: &str,
     outcome: CloseOutcome,
     referral: Option<&CleanReferral>,
+    may_link_directory: bool,
     may_start_note: bool,
     actor_id: &str,
     actor: &str,
@@ -207,9 +221,7 @@ pub async fn save_outcome(
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, actor_id).await?;
     lock_case_in(&mut tx, case_id, expected).await?;
-    if pending_referral_revision(&mut *tx, case_id).await? != referral_revision {
-        return Err(sqlx::Error::Protocol(REFERRAL_CHANGED_ERROR.into()));
-    }
+    require_close_revision(&mut tx, case_id, revision).await?;
     let draft: Option<(String, Option<String>)> = sqlx::query_as(
         "SELECT id, outcome FROM closing_notes
          WHERE case_id = $1 AND state = 'draft' FOR UPDATE",
@@ -262,7 +274,16 @@ pub async fn save_outcome(
     };
     match referral {
         Some(referral) => {
-            upsert_referral(&mut tx, case_id, outcome, referral, actor_id, actor).await?
+            upsert_referral(
+                &mut tx,
+                case_id,
+                outcome,
+                referral,
+                may_link_directory,
+                actor_id,
+                actor,
+            )
+            .await?
         }
         None => discard_pending_referrals_in(&mut tx, case_id, actor).await?,
     }
@@ -275,10 +296,27 @@ async fn upsert_referral(
     case_id: &str,
     kind: CloseOutcome,
     referral: &CleanReferral,
+    may_link_directory: bool,
     actor_id: &str,
     actor: &str,
 ) -> Result<(), sqlx::Error> {
     let (organization_id, provider_name, provider_detail) = match &referral.organization_id {
+        Some(id) if !may_link_directory => {
+            let stored: Option<(String, String)> = sqlx::query_as(
+                "SELECT provider_name, provider_detail FROM case_referrals
+                 WHERE case_id = $1 AND tracking_started_on IS NULL AND organization_id = $2",
+            )
+            .bind(case_id)
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            match stored {
+                Some((name, detail)) if name == referral.provider_name => {
+                    (Some(id.clone()), name, detail)
+                }
+                _ => (None, referral.provider_name.clone(), String::new()),
+            }
+        }
         Some(id) => {
             let org: Option<(String, String, String)> = sqlx::query_as(
                 "SELECT name, address, phone FROM organizations WHERE id = $1 AND NOT archived",
@@ -478,65 +516,63 @@ pub async fn start_tracking_in(
     let client = client_first_name_in(tx, case_id).await?;
     let assignees = case_plan::assignees(case_id).await?;
     let today = crate::helpers::dates::today();
-    #[derive(sqlx::FromRow)]
-    struct Pending {
-        id: String,
-        provider_name: String,
-        track: bool,
-        follow_up_on: Option<String>,
-        follow_up_assignee_id: Option<String>,
-    }
-    let rows = sqlx::query_as::<_, Pending>(
-        "SELECT id, provider_name, track, to_char(follow_up_on, 'YYYY-MM-DD') AS follow_up_on,
-                follow_up_assignee_id
-         FROM case_referrals
+    let rows = sqlx::query_as::<_, ReferralRow>(&format!(
+        "SELECT {REFERRAL_COLUMNS} FROM case_referrals
          WHERE case_id = $1 AND tracking_started_on IS NULL
-         ORDER BY seq FOR UPDATE",
-    )
+         ORDER BY seq FOR UPDATE"
+    ))
     .bind(case_id)
     .fetch_all(&mut **tx)
     .await?;
     for row in rows {
-        let (id, provider) = (row.id, row.provider_name);
-        let task_id = if row.track {
-            let assignee = row
-                .follow_up_assignee_id
-                .and_then(|wanted| assignees.iter().find(|a| a.id == wanted))
+        let mut referral = row.into_referral();
+        let task_id = if referral.track {
+            let provider = &referral.provider_name;
+            let assignee = assignees
+                .iter()
+                .find(|a| a.id == referral.follow_up_assignee_id)
                 .ok_or_else(|| {
                     sqlx::Error::Protocol(format!(
                         "The follow-up on the referral to {provider} is assigned to someone who is no longer on this case. Choose someone else in Close or decline this case."
                     ))
                 })?;
-            let follow_up_on = row
-                .follow_up_on
-                .filter(|date| *date > today)
-                .unwrap_or_else(|| today.clone());
-            Some(
-                case_plan::add_task_action_in(
-                    tx,
-                    case_id,
-                    &follow_up_title(&client, &provider),
-                    assignee,
-                    &follow_up_on,
-                    actor_id,
-                    actor,
-                )
-                .await?,
+            if referral.follow_up_on <= today {
+                referral.follow_up_on = today.clone();
+            }
+            let task_id = case_plan::add_task_action_in(
+                tx,
+                case_id,
+                &follow_up_title(&client, provider),
+                assignee,
+                &referral.follow_up_on,
+                actor_id,
+                actor,
             )
+            .await?;
+            referral.follow_up_open = true;
+            Some(task_id)
         } else {
             None
         };
+        referral.kind = outcome;
+        referral.tracking_started_on = today.clone();
+        let snapshot = serde_json::to_string(&referral).map_err(|_| {
+            sqlx::Error::Protocol("The referral couldn't be saved with the note.".into())
+        })?;
         sqlx::query(
             "UPDATE case_referrals
              SET kind = $2, closing_note_id = $3, tracking_started_on = $4::date,
-                 status_updated_on = $4::date, follow_up_task_id = $5
+                 status_updated_on = $4::date, follow_up_task_id = $5,
+                 follow_up_on = NULLIF($6, '')::date, note_snapshot = $7::jsonb
              WHERE id = $1",
         )
-        .bind(&id)
+        .bind(&referral.id)
         .bind(outcome.slug())
         .bind(note_id)
         .bind(&today)
         .bind(task_id)
+        .bind(&referral.follow_up_on)
+        .bind(snapshot)
         .execute(&mut **tx)
         .await?;
     }
@@ -554,27 +590,38 @@ pub async fn referral_case(referral_id: &str) -> Result<Option<String>, sqlx::Er
 struct StatusRow {
     provider_name: String,
     status: String,
+    status_note: String,
     track: bool,
     follow_up_assignee_id: Option<String>,
     task_id: Option<String>,
+    task_assignee_id: Option<String>,
     task_open: Option<bool>,
+}
+
+enum TaskStep {
+    Complete(String),
+    Restate(String),
+    Reopen(String),
+    Create,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub async fn set_referral_status(
     referral_id: &str,
     case_id: &str,
+    expected: (ReferralStatus, &str),
     status: ReferralStatus,
     note: &str,
     follow_up_on: &str,
+    may_edit_case: bool,
     actor_id: &str,
     actor: &str,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, actor_id).await?;
     let row = sqlx::query_as::<_, StatusRow>(
-        "SELECT r.provider_name, r.status, r.track, r.follow_up_assignee_id,
-                t.id AS task_id, t.outcome = '' AS task_open
+        "SELECT r.provider_name, r.status, r.status_note, r.track, r.follow_up_assignee_id,
+                t.id AS task_id, t.assignee_id AS task_assignee_id, t.outcome = '' AS task_open
          FROM case_referrals r
          LEFT JOIN case_tasks t ON t.id = r.follow_up_task_id
          WHERE r.id = $1 AND r.tracking_started_on IS NOT NULL FOR UPDATE OF r",
@@ -592,10 +639,33 @@ pub async fn set_referral_status(
     }
     let provider = row.provider_name;
     let previous = ReferralStatus::from_slug(&row.status).unwrap_or(ReferralStatus::ReferralMade);
-    let reopening = previous.is_final() && !status.is_final();
-    if reopening && follow_up_on.is_empty() {
+    if previous != expected.0 || row.status_note != expected.1 {
+        return Err(sqlx::Error::Protocol(REFERRAL_STATUS_CHANGED_ERROR.into()));
+    }
+    let task_open = row.task_open.unwrap_or(false);
+    let needs_follow_up = !status.is_final() && (previous.is_final() || !task_open);
+    if needs_follow_up && follow_up_on.is_empty() {
         return Err(sqlx::Error::Protocol(
             "Choose when to follow up on the referral.".into(),
+        ));
+    }
+    let step = match row.task_id {
+        Some(task_id) if task_open && status.is_final() => Some(TaskStep::Complete(task_id)),
+        Some(task_id) if status.is_final() && previous.is_final() => {
+            Some(TaskStep::Restate(task_id))
+        }
+        Some(task_id) if needs_follow_up => Some(TaskStep::Reopen(task_id)),
+        None if needs_follow_up => Some(TaskStep::Create),
+        _ => None,
+    };
+    let task_assignee = match step {
+        Some(TaskStep::Create) => row.follow_up_assignee_id,
+        Some(_) => row.task_assignee_id,
+        None => None,
+    };
+    if step.is_some() && !may_edit_case && task_assignee.as_deref() != Some(actor_id) {
+        return Err(sqlx::Error::Protocol(
+            "Only the person the follow-up is assigned to, or someone who can edit this case, can change this referral's status.".into(),
         ));
     }
     let today = crate::helpers::dates::today();
@@ -610,8 +680,8 @@ pub async fn set_referral_status(
     .execute(&mut *tx)
     .await?;
     let outcome_notes = format!("Referral: {}", status.label());
-    match (row.task_id, row.task_open.unwrap_or(false)) {
-        (Some(task_id), true) if status.is_final() => {
+    match step {
+        Some(TaskStep::Complete(task_id)) => {
             case_plan::record_outcome_in(
                 &mut tx,
                 &task_id,
@@ -622,22 +692,15 @@ pub async fn set_referral_status(
             )
             .await?;
         }
-        (Some(task_id), false) if status.is_final() && previous.is_final() => {
+        Some(TaskStep::Restate(task_id)) => {
             case_plan::restate_outcome_in(&mut tx, &task_id, &outcome_notes).await?;
         }
-        (Some(task_id), _) if reopening => {
+        Some(TaskStep::Reopen(task_id)) => {
+            follow_up_assignee(case_id, task_assignee.as_deref(), &provider).await?;
             case_plan::reopen_task_in(&mut tx, &task_id, case_id, follow_up_on, actor).await?;
         }
-        (None, _) if reopening => {
-            let assignees = case_plan::assignees(case_id).await?;
-            let assignee = row
-                .follow_up_assignee_id
-                .and_then(|wanted| assignees.into_iter().find(|a| a.id == wanted))
-                .ok_or_else(|| {
-                    sqlx::Error::Protocol(format!(
-                        "The follow-up on the referral to {provider} is assigned to someone who is no longer on this case. Add a follow-up task in the case plan instead."
-                    ))
-                })?;
+        Some(TaskStep::Create) => {
+            let assignee = follow_up_assignee(case_id, task_assignee.as_deref(), &provider).await?;
             let client = client_first_name_in(&mut tx, case_id).await?;
             let task_id = case_plan::add_task_action_in(
                 &mut tx,
@@ -655,9 +718,9 @@ pub async fn set_referral_status(
                 .execute(&mut *tx)
                 .await?;
         }
-        _ => {}
+        None => {}
     }
-    if reopening {
+    if needs_follow_up {
         sqlx::query("UPDATE case_referrals SET follow_up_on = $2::date WHERE id = $1")
             .bind(referral_id)
             .bind(follow_up_on)
@@ -678,6 +741,22 @@ pub async fn set_referral_status(
     tx.commit().await
 }
 
+async fn follow_up_assignee(
+    case_id: &str,
+    wanted: Option<&str>,
+    provider: &str,
+) -> Result<PlanAssignee, sqlx::Error> {
+    case_plan::assignees(case_id)
+        .await?
+        .into_iter()
+        .find(|a| Some(a.id.as_str()) == wanted)
+        .ok_or_else(|| {
+            sqlx::Error::Protocol(format!(
+                "The follow-up on the referral to {provider} is assigned to someone who is no longer on this case. Add them back to the case, or ask someone who can edit the case plan to add a new follow-up."
+            ))
+        })
+}
+
 #[derive(sqlx::FromRow)]
 struct TrackedRow {
     id: String,
@@ -688,6 +767,7 @@ struct TrackedRow {
     tracking_started_on: String,
     status: String,
     status_note: String,
+    follow_up_open: bool,
 }
 
 pub async fn tracked(user: &User) -> Result<Vec<TrackedReferral>, sqlx::Error> {
@@ -695,10 +775,11 @@ pub async fn tracked(user: &User) -> Result<Vec<TrackedReferral>, sqlx::Error> {
         "SELECT r.id, c.id AS case_id,
                 btrim(u.first_name || ' ' || u.last_name) AS client_name, r.provider_name,
                 r.kind, to_char(r.tracking_started_on, 'YYYY-MM-DD') AS tracking_started_on,
-                r.status, r.status_note
+                r.status, r.status_note, coalesce(t.outcome = '', false) AS follow_up_open
          FROM case_referrals r
          JOIN cases c ON c.id = r.case_id
          JOIN users u ON u.id = c.owner_id
+         LEFT JOIN case_tasks t ON t.id = r.follow_up_task_id
          WHERE r.tracking_started_on IS NOT NULL AND r.track
            AND (r.status IN ('referral_made', 'client_contacted_provider')
                 OR r.status_updated_on >= CURRENT_DATE - 30)
@@ -724,6 +805,7 @@ pub async fn tracked(user: &User) -> Result<Vec<TrackedReferral>, sqlx::Error> {
             tracking_started_on: r.tracking_started_on,
             status: ReferralStatus::from_slug(&r.status).unwrap_or(ReferralStatus::ReferralMade),
             status_note: r.status_note,
+            follow_up_open: r.follow_up_open,
             can_update: false,
         })
         .collect())

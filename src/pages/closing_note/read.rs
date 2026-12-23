@@ -3,7 +3,6 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 
 use super::section_card;
-use crate::components::case_closing::referral_status_pill;
 use crate::components::design::{BTN_SM, HINT, MUTED};
 use crate::helpers::format::date_long;
 use crate::server_fns::closing_notes::{CloseOutcome, ClosingNote, NoteState, ServiceKind};
@@ -56,7 +55,6 @@ pub(super) fn referral_panel(
                                     <span class="block font-semibold">{r.provider_name.clone()}</span>
                                     <span class=HINT>{r.summary()}</span>
                                 </span>
-                                {(finalized && r.track).then(|| referral_status_pill(r.status, &r.status_note))}
                             </div>
                         })
                         .collect_view()

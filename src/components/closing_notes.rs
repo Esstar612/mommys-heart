@@ -128,7 +128,7 @@ pub fn ClosingTab(case_id: String) -> impl IntoView {
                                 {if tracked && !r.track {
                                     ().into_any()
                                 } else if tracked {
-                                    view! { <ReferralStatusEditor referral_id=r.id status=r.status note=r.status_note can_update=can_track /> }.into_any()
+                                    view! { <ReferralStatusEditor referral_id=r.id status=r.status note=r.status_note follow_up_open=r.follow_up_open can_update=can_track /> }.into_any()
                                 } else {
                                     view! { <StatusPill label="Tracking starts when the note is finalized" tone=Tone::Sand small=true /> }.into_any()
                                 }}

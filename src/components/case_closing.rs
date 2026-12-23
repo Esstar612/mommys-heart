@@ -36,9 +36,11 @@ pub fn ReferralStatusEditor(
     referral_id: String,
     status: ReferralStatus,
     note: String,
+    follow_up_open: bool,
     can_update: bool,
 ) -> impl IntoView {
     let current = RwSignal::new(status);
+    let task_open = RwSignal::new(follow_up_open);
     let saved_note = RwSignal::new(note.clone());
     let picked = RwSignal::new(status.slug().to_string());
     let reason = RwSignal::new(note);
@@ -51,7 +53,7 @@ pub fn ReferralStatusEditor(
     let id = StoredValue::new(referral_id);
 
     let reopening = move || {
-        current.get().is_final()
+        (current.get().is_final() || !task_open.get())
             && ReferralStatus::from_slug(&picked.get()).is_some_and(|s| !s.is_final())
     };
 
@@ -67,17 +69,27 @@ pub fn ReferralStatusEditor(
         error.set(String::new());
         let referral_id = id.get_value();
         let text = reason.get_untracked();
+        let expected = (current.get_untracked(), saved_note.get_untracked());
         let date = if untrack(reopening) {
             follow_up_on.get_untracked()
         } else {
             String::new()
         };
         spawn_local(async move {
-            let result = update_referral_status(referral_id, next, text.clone(), date).await;
+            let result = update_referral_status(
+                referral_id,
+                expected.0,
+                expected.1,
+                next,
+                text.clone(),
+                date,
+            )
+            .await;
             let _ = busy.try_set(false);
             match result {
                 Ok(()) => {
                     let _ = current.try_set(next);
+                    let _ = task_open.try_set(!next.is_final());
                     let _ = saved_note.try_set(text);
                     let _ = follow_up_on.try_set(String::new());
                 }

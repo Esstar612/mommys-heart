@@ -19,6 +19,7 @@ CREATE TABLE case_referrals (
     status                  TEXT NOT NULL DEFAULT 'referral_made',
     status_note             TEXT NOT NULL DEFAULT '',
     status_updated_on       DATE,
+    note_snapshot           JSONB,
     created_by_id           TEXT REFERENCES users(id) ON DELETE SET NULL,
     created_by_name         TEXT NOT NULL,
     created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -32,6 +33,9 @@ CREATE TABLE case_referrals (
     CONSTRAINT case_referrals_follow_up_check CHECK (NOT track OR follow_up_on IS NOT NULL),
     CONSTRAINT case_referrals_tracking_check CHECK (
         (tracking_started_on IS NULL) = (closing_note_id IS NULL)
+    ),
+    CONSTRAINT case_referrals_snapshot_check CHECK (
+        (closing_note_id IS NULL) = (note_snapshot IS NULL)
     )
 );
 

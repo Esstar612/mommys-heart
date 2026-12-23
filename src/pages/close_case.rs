@@ -180,11 +180,8 @@ pub fn CloseCasePage() -> impl IntoView {
         error.set(String::new());
         let id = case_id.get_value();
         let review = (review_on.get_untracked(), assignee_id.get_untracked());
-        let (revision, referral_revision) = close_state.with_untracked(|s| {
-            s.as_ref()
-                .map(|s| (s.revision.clone(), s.referral_revision.clone()))
-                .unwrap_or_default()
-        });
+        let revision = close_state
+            .with_untracked(|s| s.as_ref().map(|s| s.revision.clone()).unwrap_or_default());
         let referral = ReferralInput {
             organization_id: organization_id.get_untracked(),
             provider_name: provider_name.get_untracked(),
@@ -207,7 +204,7 @@ pub fn CloseCasePage() -> impl IntoView {
                     .map(|()| CaseTab::Closing.href(&id)),
                 Choice::Outcome(outcome) => {
                     let referral = outcome.is_referral().then_some(referral);
-                    save_close_outcome(id.clone(), outcome, referral, referral_revision)
+                    save_close_outcome(id.clone(), outcome, referral, revision)
                         .await
                         .map(|note_id| closing_note_href(&id, &note_id))
                 }
@@ -421,7 +418,7 @@ pub fn CloseCasePage() -> impl IntoView {
                                 <span class="block font-semibold">{r.client_name.clone()}</span>
                                 <span class=HINT>{detail}</span>
                             </span>
-                            <ReferralStatusEditor referral_id=r.id status=r.status note=r.status_note can_update=r.can_update />
+                            <ReferralStatusEditor referral_id=r.id status=r.status note=r.status_note follow_up_open=r.follow_up_open can_update=r.can_update />
                         </li>
                     }
                 }).collect_view()}
