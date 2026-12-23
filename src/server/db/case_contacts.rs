@@ -490,8 +490,32 @@ pub async fn sync_client_from_intake(
     audit::set_actor_in_transaction(&mut tx, actor_user_id).await?;
     lock_case_and_mark_caught_up_in(&mut tx, case_id).await?;
 
+    match lock_client_in(&mut tx, case_id).await? {
+        None => {
+            create_client_in(&mut tx, case_id, intake, actor).await?;
+        }
+        Some(client) => {
+            if !client.linked && !client.archived {
+                fill_blank_contact_fields(&mut tx, &client.contact_id, intake, actor).await?;
+            }
+            protect_client_in(&mut tx, &client, intake, actor).await?;
+        }
+    }
+    tx.commit().await
+}
+
+pub struct CaseClient {
+    contact_id: String,
+    linked: bool,
+    archived: bool,
+}
+
+pub async fn lock_client_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
+) -> Result<Option<CaseClient>, sqlx::Error> {
     // An archived client contact still counts, so resubmitting never adds a duplicate.
-    let existing: Option<(String, bool, bool)> = sqlx::query_as(
+    let row: Option<(String, bool, bool)> = sqlx::query_as(
         "SELECT c.id, c.user_id IS NOT NULL, c.archived
          FROM case_contacts cc JOIN contacts c ON c.id = cc.contact_id
          WHERE cc.case_id = $1 AND cc.role = 'client'
@@ -500,47 +524,44 @@ pub async fn sync_client_from_intake(
          FOR UPDATE OF c",
     )
     .bind(case_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
+    Ok(row.map(|(contact_id, linked, archived)| CaseClient { contact_id, linked, archived }))
+}
 
-    match existing {
-        None => {
-            create_client_in(&mut tx, case_id, intake, actor).await?;
-        }
-        Some((contact_id, linked, archived)) => {
-            // A linked contact's details belong to the client's own account. An
-            // archived one is not filled, but still loses withheld values.
-            if !linked {
-                if !archived {
-                    fill_blank_contact_fields(&mut tx, &contact_id, intake, actor).await?;
-                }
-                remove_withheld_values(&mut tx, &contact_id, intake, actor).await?;
-            }
-            if intake.email_unsafe {
-                let flagged = sqlx::query(
-                    "UPDATE contacts SET do_not_contact = TRUE, updated_at = now()
-                     WHERE id = $1 AND NOT do_not_contact",
-                )
-                .bind(&contact_id)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-                if flagged > 0 {
-                    audit::record_in_transaction(
-                        &mut tx,
-                        audit::Entity::Contact,
-                        &contact_id,
-                        actor,
-                        "do_not_contact",
-                        "false",
-                        "true (intake: email is unsafe)",
-                    )
-                    .await?;
-                }
-            }
+pub async fn protect_client_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    client: &CaseClient,
+    intake: &IntakeContact,
+    actor: &str,
+) -> Result<(), sqlx::Error> {
+    // A linked contact's details belong to the client's own account.
+    if !client.linked {
+        remove_withheld_values(tx, &client.contact_id, intake, actor).await?;
+    }
+    if intake.email_unsafe {
+        let flagged = sqlx::query(
+            "UPDATE contacts SET do_not_contact = TRUE, updated_at = now()
+             WHERE id = $1 AND NOT do_not_contact",
+        )
+        .bind(&client.contact_id)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        if flagged > 0 {
+            audit::record_in_transaction(
+                tx,
+                audit::Entity::Contact,
+                &client.contact_id,
+                actor,
+                "do_not_contact",
+                "false",
+                "true (intake: email is unsafe)",
+            )
+            .await?;
         }
     }
-    tx.commit().await
+    Ok(())
 }
 
 async fn lock_case_in(

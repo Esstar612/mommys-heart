@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use crate::helpers::case_questionnaires::{COMPLETED_KEY, COMPLETED_VALUE, GENERAL_QUESTIONNAIRE};
 use crate::server::db::case_contacts::{
-    create_client_in, lock_case_and_mark_caught_up_in, IntakeContact,
+    create_client_in, lock_case_and_mark_caught_up_in, lock_client_in, protect_client_in,
+    IntakeContact,
 };
 use crate::server::db::{audit, pool};
 
@@ -66,12 +67,6 @@ async fn catch_up_case(case_id: &str) -> Result<CatchUp, sqlx::Error> {
     if lock_case_and_mark_caught_up_in(&mut tx, case_id).await? != Some(false) {
         return Ok(CatchUp::NotNeeded);
     }
-    let has_client: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM case_contacts WHERE case_id = $1 AND role = 'client')",
-    )
-    .bind(case_id)
-    .fetch_one(&mut *tx)
-    .await?;
     let answers: BTreeMap<String, String> = sqlx::query_as::<_, (String, String)>(
         "SELECT key, value FROM case_properties
          WHERE case_id = $1 AND section = $2 AND visibility = 'volunteer_only'
@@ -84,14 +79,19 @@ async fn catch_up_case(case_id: &str) -> Result<CatchUp, sqlx::Error> {
     .into_iter()
     .collect();
     let submitted = answers.get(COMPLETED_KEY).map(String::as_str) == Some(COMPLETED_VALUE);
-    let outcome = if has_client || !submitted {
+    let outcome = if !submitted {
         CatchUp::NotNeeded
     } else {
         let intake = IntakeContact::from_answers(&answers);
-        if create_client_in(&mut tx, case_id, &intake, ACTOR).await? {
-            CatchUp::Created { unstorable_fields: intake.unstorable_fields }
-        } else {
-            CatchUp::NoUsableSurname
+        match lock_client_in(&mut tx, case_id).await? {
+            Some(client) => {
+                protect_client_in(&mut tx, &client, &intake, ACTOR).await?;
+                CatchUp::NotNeeded
+            }
+            None if create_client_in(&mut tx, case_id, &intake, ACTOR).await? => {
+                CatchUp::Created { unstorable_fields: intake.unstorable_fields }
+            }
+            None => CatchUp::NoUsableSurname,
         }
     };
     tx.commit().await?;
