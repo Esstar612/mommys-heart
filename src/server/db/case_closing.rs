@@ -696,11 +696,20 @@ pub async fn set_referral_status(
             case_plan::restate_outcome_in(&mut tx, &task_id, &outcome_notes).await?;
         }
         Some(TaskStep::Reopen(task_id)) => {
-            follow_up_assignee(case_id, task_assignee.as_deref(), &provider).await?;
+            let assignee =
+                follow_up_assignee(case_id, task_assignee.as_deref(), actor_id, &provider).await?;
             case_plan::reopen_task_in(&mut tx, &task_id, case_id, follow_up_on, actor).await?;
+            if task_assignee.as_deref() != Some(assignee.id.as_str()) {
+                case_plan::reassign_task_in(&mut tx, &task_id, case_id, &assignee, actor).await?;
+                set_follow_up_assignee_in(&mut tx, referral_id, &assignee).await?;
+            }
         }
         Some(TaskStep::Create) => {
-            let assignee = follow_up_assignee(case_id, task_assignee.as_deref(), &provider).await?;
+            let assignee =
+                follow_up_assignee(case_id, task_assignee.as_deref(), actor_id, &provider).await?;
+            if task_assignee.as_deref() != Some(assignee.id.as_str()) {
+                set_follow_up_assignee_in(&mut tx, referral_id, &assignee).await?;
+            }
             let client = client_first_name_in(&mut tx, case_id).await?;
             let task_id = case_plan::add_task_action_in(
                 &mut tx,
@@ -744,17 +753,38 @@ pub async fn set_referral_status(
 async fn follow_up_assignee(
     case_id: &str,
     wanted: Option<&str>,
+    actor_id: &str,
     provider: &str,
 ) -> Result<PlanAssignee, sqlx::Error> {
-    case_plan::assignees(case_id)
-        .await?
-        .into_iter()
-        .find(|a| Some(a.id.as_str()) == wanted)
-        .ok_or_else(|| {
-            sqlx::Error::Protocol(format!(
-                "The follow-up on the referral to {provider} is assigned to someone who is no longer on this case. Add them back to the case, or ask someone who can edit the case plan to add a new follow-up."
-            ))
-        })
+    let assignees = case_plan::assignees(case_id).await?;
+    let find = |id: Option<&str>| {
+        assignees
+            .iter()
+            .find(|a| Some(a.id.as_str()) == id)
+            .cloned()
+    };
+    find(wanted).or_else(|| find(Some(actor_id))).ok_or_else(|| {
+        sqlx::Error::Protocol(format!(
+            "The follow-up on the referral to {provider} is assigned to someone who is no longer on this case, and you can't take it over. Ask someone on this case who can be assigned tasks to update this status."
+        ))
+    })
+}
+
+async fn set_follow_up_assignee_in(
+    tx: &mut Tx<'_>,
+    referral_id: &str,
+    assignee: &PlanAssignee,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE case_referrals SET follow_up_assignee_id = $2, follow_up_assignee_name = $3
+         WHERE id = $1",
+    )
+    .bind(referral_id)
+    .bind(&assignee.id)
+    .bind(&assignee.name)
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
 }
 
 #[derive(sqlx::FromRow)]

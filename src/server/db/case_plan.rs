@@ -377,6 +377,38 @@ pub(crate) async fn reopen_task_in(
     .await
 }
 
+pub(crate) async fn reassign_task_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    task_id: &str,
+    case_id: &str,
+    assignee: &PlanAssignee,
+    actor: &str,
+) -> Result<(), sqlx::Error> {
+    let (title, source_kind, previous): (String, String, String) = sqlx::query_as(
+        "UPDATE case_tasks t SET assignee_id = $2, assignee_name = $3
+         FROM case_tasks old JOIN case_plan_actions a ON a.id = old.action_id
+         WHERE t.id = $1 AND old.id = t.id
+         RETURNING a.title, a.source_kind, old.assignee_name",
+    )
+    .bind(task_id)
+    .bind(&assignee.id)
+    .bind(&assignee.name)
+    .fetch_one(&mut **tx)
+    .await?;
+    let task = OpenTask { title, source_kind };
+    audit::record_in_transaction_with_visibility(
+        tx,
+        audit::Entity::Case,
+        case_id,
+        actor,
+        &format!("task assignee: {}", task.audit_label()),
+        &previous,
+        &assignee.name,
+        Visibility::VolunteerOnly,
+    )
+    .await
+}
+
 pub(crate) async fn restate_outcome_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     task_id: &str,
