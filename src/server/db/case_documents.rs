@@ -37,6 +37,7 @@ pub struct RecordedGrant {
     pub permission_id: String,
     pub role: String,
     pub email: String,
+    pub item_id: Option<String>,
 }
 
 /// Who should be able to reach a case's documents, and how.
@@ -77,6 +78,25 @@ pub async fn set_folder_ref(
         .bind(web_url)
         .execute(pool())
         .await?;
+    Ok(())
+}
+
+pub async fn relink_folder_ref(
+    case_id: &str,
+    item_id: &str,
+    web_url: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE cases SET drive_item_id = $2, documents_web_url = $3,
+                          documents_template_applied_at = NULL,
+                          documents_sync_incomplete = true
+         WHERE id = $1",
+    )
+    .bind(case_id)
+    .bind(item_id)
+    .bind(web_url)
+    .execute(pool())
+    .await?;
     Ok(())
 }
 
@@ -204,8 +224,9 @@ pub async fn desired_grants(case_id: &str) -> Result<Vec<DesiredGrant>, sqlx::Er
 
 /// Every invitation the app has recorded for a case.
 pub async fn recorded_grants(case_id: &str) -> Result<Vec<RecordedGrant>, sqlx::Error> {
-    let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
-        "SELECT user_id, folder_name, permission_id, role, email
+    type Row = (String, String, String, String, String, Option<String>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT user_id, folder_name, permission_id, role, email, item_id
          FROM case_document_permissions WHERE case_id = $1",
     )
     .bind(case_id)
@@ -214,12 +235,13 @@ pub async fn recorded_grants(case_id: &str) -> Result<Vec<RecordedGrant>, sqlx::
     Ok(rows
         .into_iter()
         .map(
-            |(user_id, folder_name, permission_id, role, email)| RecordedGrant {
+            |(user_id, folder_name, permission_id, role, email, item_id)| RecordedGrant {
                 user_id,
                 folder_name,
                 permission_id,
                 role,
                 email,
+                item_id,
             },
         )
         .collect())
@@ -230,18 +252,20 @@ pub async fn record_grant(
     case_id: &str,
     user_id: &str,
     folder_name: &str,
+    item_id: &str,
     permission_id: &str,
     role: DocumentRole,
     email: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO case_document_permissions
-             (case_id, user_id, folder_name, permission_id, role, email)
-         VALUES ($1, $2, $3, $4, $5, $6)
+             (case_id, user_id, folder_name, permission_id, role, email, item_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (case_id, user_id, folder_name) DO UPDATE
              SET permission_id = EXCLUDED.permission_id,
                  role = EXCLUDED.role,
                  email = EXCLUDED.email,
+                 item_id = EXCLUDED.item_id,
                  granted_at = now()",
     )
     .bind(case_id)
@@ -250,6 +274,26 @@ pub async fn record_grant(
     .bind(permission_id)
     .bind(role.slug())
     .bind(email)
+    .bind(item_id)
+    .execute(pool())
+    .await?;
+    Ok(())
+}
+
+pub async fn set_grant_item_id(
+    case_id: &str,
+    user_id: &str,
+    folder_name: &str,
+    item_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE case_document_permissions SET item_id = $4
+         WHERE case_id = $1 AND user_id = $2 AND folder_name = $3",
+    )
+    .bind(case_id)
+    .bind(user_id)
+    .bind(folder_name)
+    .bind(item_id)
     .execute(pool())
     .await?;
     Ok(())

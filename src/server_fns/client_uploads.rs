@@ -30,7 +30,8 @@ pub async fn upload_client_document(data: MultipartData) -> Result<String, Serve
     use crate::server::sharepoint;
     use crate::server_fns::capabilities::CaseCapability;
     use crate::server_fns::documents::{
-        audit_document, notify_documents_changed, sanitize_filename, validate_bytes,
+        audit_document, fitted_name, notify_documents_changed, sanitize_filename, validate_bytes,
+        MAX_NAME_ATTEMPTS,
     };
 
     let mut multipart = data
@@ -171,26 +172,4 @@ pub async fn upload_client_document(data: MultipartData) -> Result<String, Serve
 #[cfg(feature = "ssr")]
 fn db_error(e: sqlx::Error) -> ServerFnError {
     ServerFnError::new(format!("database error: {e}"))
-}
-
-#[cfg(feature = "ssr")]
-const MAX_NAME_ATTEMPTS: u32 = 100;
-
-#[cfg(feature = "ssr")]
-fn fitted_name(name: &str, copy: Option<u32>) -> String {
-    use crate::server::sharepoint::MAX_NAME_LEN;
-
-    let name: String = name.chars().filter(|c| !c.is_control()).collect();
-    let suffix = copy.map(|n| format!(" ({n})")).unwrap_or_default();
-    let (stem, ext) = match name.rfind('.') {
-        Some(dot) if dot > 0 && name[dot..].chars().count() + suffix.len() < MAX_NAME_LEN => {
-            (&name[..dot], &name[dot..])
-        }
-        _ => (name.as_str(), ""),
-    };
-    let room = MAX_NAME_LEN - suffix.len() - ext.chars().count();
-    let stem: String = stem.chars().take(room).collect();
-    let stem = stem.trim_end();
-    let stem = if stem.is_empty() { "upload" } else { stem };
-    format!("{stem}{suffix}{ext}")
 }

@@ -160,17 +160,17 @@ async fn upload_document_file(
     file_ref: NodeRef<leptos::html::Input>,
     case_id: &str,
     path: &str,
-) -> Result<bool, String> {
+) -> Result<Option<(String, String)>, String> {
     use crate::server_fns::documents::upload_case_document;
     use leptos::server_fn::codec::MultipartData;
 
     const MAX_BYTES: f64 = 25.0 * 1024.0 * 1024.0;
 
     let Some(input) = file_ref.get_untracked() else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(file) = input.files().and_then(|f| f.get(0)) else {
-        return Ok(false);
+        return Ok(None);
     };
 
     if file.size() > MAX_BYTES {
@@ -188,7 +188,7 @@ async fn upload_document_file(
 
     upload_case_document(MultipartData::from(form))
         .await
-        .map(|_name| true)
+        .map(|stored| Some((filename, stored)))
         .map_err(crate::server_fns::err_text)
 }
 
@@ -1585,6 +1585,7 @@ pub fn CaseDetail(
     let listing = RwSignal::new(None::<CaseDocumentListing>);
     let docs_loading = RwSignal::new(true);
     let docs_error = RwSignal::new(String::new());
+    let docs_notice = RwSignal::new(String::new());
     let docs_reload = RwSignal::new(0u32);
     // Which entry has its delete confirmation showing, by path.
     let pending_delete = RwSignal::new(None::<String>);
@@ -1654,12 +1655,18 @@ pub fn CaseDetail(
         let path = open_folder.get_untracked();
         upload_busy.set(true);
         docs_error.set(String::new());
+        docs_notice.set(String::new());
         spawn_local(async move {
             #[cfg(feature = "hydrate")]
             {
                 match upload_document_file(docs_file_ref, &case_id, &path).await {
-                    Ok(true) => refresh_documents(),
-                    Ok(false) => docs_error.set("Choose a file first.".to_string()),
+                    Ok(Some((chosen, stored))) => {
+                        if stored != chosen {
+                            docs_notice.set(format!("Saved as \"{stored}\"."));
+                        }
+                        refresh_documents();
+                    }
+                    Ok(None) => docs_error.set("Choose a file first.".to_string()),
                     Err(e) => docs_error.set(e),
                 }
             }
@@ -2018,6 +2025,24 @@ pub fn CaseDetail(
                 ().into_any()
             };
 
+            let older = (!found.older.is_empty()).then(|| {
+                let older_rows = found
+                    .older
+                    .clone()
+                    .into_iter()
+                    .map(move |entry| document_row(entry, false))
+                    .collect_view();
+                view! {
+                    <div class="mt-4 border-t border-slate-800 pt-4">
+                        <p class="text-sm font-medium text-slate-300">"Older files"</p>
+                        <p class="mt-1 text-xs text-slate-500">
+                            "Folders from the earlier folder layout. Their files stay where they were filed."
+                        </p>
+                        <div class="mt-2 space-y-2">{older_rows}</div>
+                    </div>
+                }
+            });
+
             // Adding to the open folder. At the very top there is nowhere to put
             // a file: the standing folders are the case's filing scheme, and a
             // file belongs inside one of them.
@@ -2081,6 +2106,7 @@ pub fn CaseDetail(
                         {open_in_sharepoint}
                     </div>
                     <div class="mt-3 space-y-2">{rows} {empty_note}</div>
+                    {older}
                     {tools}
                 </div>
             }
@@ -2162,6 +2188,9 @@ pub fn CaseDetail(
                 <div class=panel>
                     {body}
                     {link_controls}
+                    <Show when=move || !docs_notice.get().is_empty()>
+                        <p class="mt-3 text-sm text-slate-400" role="status">{move || docs_notice.get()}</p>
+                    </Show>
                     <Show when=move || !docs_error.get().is_empty()>
                         <p class="mt-3 text-sm text-rose-400">{move || docs_error.get()}</p>
                     </Show>

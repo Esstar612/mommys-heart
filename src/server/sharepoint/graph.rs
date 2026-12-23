@@ -327,7 +327,7 @@ impl DocumentStore for GraphStore {
         let mut entries = Vec::new();
         // Graph pages large folders; follow @odata.nextLink until it stops.
         let mut next = Some(format!(
-            "{}/items/{item_id}/children?$top=200&$select=name,size,folder,file,webUrl,\
+            "{}/items/{item_id}/children?$top=200&$select=id,name,size,folder,file,webUrl,\
              lastModifiedDateTime,lastModifiedBy",
             self.drive()
         ));
@@ -549,6 +549,7 @@ fn entry_from(item: &serde_json::Value) -> DocumentEntry {
             .unwrap_or_default()
             .to_string(),
         web_url: item["webUrl"].as_str().unwrap_or_default().to_string(),
+        item_id: item["id"].as_str().unwrap_or_default().to_string(),
     }
 }
 

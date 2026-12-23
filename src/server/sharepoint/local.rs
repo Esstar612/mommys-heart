@@ -154,6 +154,7 @@ impl DocumentStore for LocalStore {
                 modified: format_modified(&meta),
                 modified_by: String::new(),
                 web_url: format!("file://{}", item_path.display()),
+                item_id: self.id_of(&item_path),
             });
         }
         super::graph::sort_entries(&mut entries);

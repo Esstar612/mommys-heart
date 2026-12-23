@@ -1,11 +1,5 @@
 //! Case documents in a SharePoint document library (SSR only).
 //!
-//! Case files live in a SharePoint document library, not in this database. Each
-//! case gets a folder there, copied from the client folder template, and
-//! people reach it either through the case page (which renders the folder with
-//! the app's own credentials) or in SharePoint itself (through a sharing
-//! invitation the app issues on their behalf).
-//!
 //! Postgres keeps exactly two things: where a case's folder is, and which
 //! invitations we issued. Everything else is read live, so there is no mirror
 //! to drift.
@@ -47,6 +41,7 @@ pub struct DocumentEntry {
     pub modified_by: String,
     /// Browser link to the item in SharePoint. May be empty for the local store.
     pub web_url: String,
+    pub item_id: String,
 }
 
 /// A folder that was created or found, and where to reach it.

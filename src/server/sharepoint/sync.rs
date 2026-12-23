@@ -25,7 +25,7 @@ use std::sync::{Arc, OnceLock};
 
 use tokio::sync::Mutex;
 
-use crate::helpers::new_case_folders::{folder_paths, NEW_CASE_FOLDERS};
+use crate::helpers::new_case_folders::{folder_paths, LEGACY_FOLDERS, NEW_CASE_FOLDERS};
 use crate::server::db::{case_documents as db, cases};
 use crate::server::sharepoint::{case_folder_name, store, DocumentRole};
 
@@ -85,37 +85,81 @@ const TEMPLATE_CACHE_FOR: std::time::Duration = std::time::Duration::from_secs(6
 const MAX_TEMPLATE_FOLDERS: usize = 400;
 
 type TemplatePaths = Vec<Vec<String>>;
-static TEMPLATE: Mutex<Option<(std::time::Instant, TemplatePaths)>> = Mutex::const_new(None);
+
+struct TemplateCache {
+    read: Option<(std::time::Instant, TemplatePaths)>,
+    refreshing: bool,
+}
+
+static TEMPLATE: std::sync::Mutex<TemplateCache> = std::sync::Mutex::new(TemplateCache {
+    read: None,
+    refreshing: false,
+});
+static FIRST_TEMPLATE_READ: Mutex<()> = Mutex::const_new(());
 
 pub fn is_template_folder(folder_name: &str) -> bool {
     let cfg = crate::server::config::SharePointConfig::from_env();
     !cfg.template_folder.is_empty() && cfg.template_folder.eq_ignore_ascii_case(folder_name)
 }
 
-async fn template_paths(store: &dyn super::DocumentStore) -> TemplatePaths {
-    let mut cached = TEMPLATE.lock().await;
-    if let Some((read_at, paths)) = cached.as_ref() {
-        if read_at.elapsed() < TEMPLATE_CACHE_FOR {
-            return paths.clone();
+fn template_cache() -> std::sync::MutexGuard<'static, TemplateCache> {
+    TEMPLATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn cached_template(store: &'static dyn super::DocumentStore) -> Option<TemplatePaths> {
+    let mut cache = template_cache();
+    let (read_at, paths) = cache.read.as_ref()?;
+    let stale = read_at.elapsed() >= TEMPLATE_CACHE_FOR;
+    let paths = paths.clone();
+    if stale && !cache.refreshing {
+        cache.refreshing = true;
+        tokio::spawn(async move {
+            let fresh = read_template(store).await;
+            let mut cache = template_cache();
+            let paths = fresh
+                .or_else(|| cache.read.take().map(|(_, paths)| paths))
+                .unwrap_or_else(built_in_template);
+            cache.read = Some((std::time::Instant::now(), paths));
+            cache.refreshing = false;
+        });
+    }
+    Some(paths)
+}
+
+async fn read_template(store: &dyn super::DocumentStore) -> Option<TemplatePaths> {
+    match read_live_template(store).await {
+        Ok(paths) if !paths.is_empty() => Some(paths),
+        Ok(_) => Some(built_in_template()),
+        Err(e) => {
+            tracing::warn!("could not read the client folder template: {e}");
+            None
         }
     }
-    let paths = match read_live_template(store).await {
-        Ok(paths) if !paths.is_empty() => paths,
-        Ok(_) => built_in_template(),
-        Err(e) => {
-            tracing::warn!(
-                "could not read the client folder template, using the built-in copy: {e}"
-            );
-            built_in_template()
-        }
-    };
-    *cached = Some((std::time::Instant::now(), paths.clone()));
+}
+
+async fn template_paths(store: &'static dyn super::DocumentStore) -> TemplatePaths {
+    if let Some(paths) = cached_template(store) {
+        return paths;
+    }
+    let _first = FIRST_TEMPLATE_READ.lock().await;
+    if let Some(paths) = cached_template(store) {
+        return paths;
+    }
+    let paths = read_template(store).await.unwrap_or_else(built_in_template);
+    template_cache().read = Some((std::time::Instant::now(), paths.clone()));
     paths
 }
 
 pub async fn standing_folders() -> Result<TemplatePaths, String> {
     let mut paths = template_paths(store()?).await;
     paths.extend(built_in_template());
+    paths.extend(
+        LEGACY_FOLDERS
+            .iter()
+            .map(|path| path.split('/').map(str::to_string).collect()),
+    );
     Ok(paths)
 }
 
@@ -158,27 +202,23 @@ async fn read_live_template(store: &dyn super::DocumentStore) -> Result<Template
             if !entry.is_folder || super::clean_name(&entry.name).is_err() {
                 continue;
             }
-            let mut path = prefix.clone();
-            path.push(entry.name);
             if paths.len() >= MAX_TEMPLATE_FOLDERS {
                 return Err("the template has too many folders".to_string());
             }
-            let child_id = store
-                .resolve_path(
-                    &item_id,
-                    path.last().map(String::as_str).unwrap_or_default(),
-                )
-                .await?
-                .ok_or_else(|| "a template folder disappeared while it was read".to_string())?;
+            let mut path = prefix.clone();
+            path.push(entry.name);
             paths.push(path.clone());
-            pending.push((child_id, path));
+            pending.push((entry.item_id, path));
         }
     }
     paths.sort();
     Ok(paths)
 }
 
-async fn copy_template(store: &dyn super::DocumentStore, case_item_id: &str) -> Result<(), String> {
+async fn copy_template(
+    store: &'static dyn super::DocumentStore,
+    case_item_id: &str,
+) -> Result<(), String> {
     let mut created: HashMap<Vec<String>, String> = HashMap::new();
     for path in template_paths(store).await {
         let Some((name, parent)) = path.split_last() else {
@@ -257,7 +297,7 @@ pub async fn link_case_folder(case_id: &str, folder_name: &str) -> Result<String
         }
 
         if revoke_failure.is_none() {
-            db::set_folder_ref(case_id, &item_id, &target.web_url)
+            db::relink_folder_ref(case_id, &item_id, &target.web_url)
                 .await
                 .map_err(|e| format!("database error: {e}"))?;
         }
@@ -298,7 +338,11 @@ async fn revoke_grant(
     old_folder_id: &str,
     grant: &db::RecordedGrant,
 ) -> Result<(), String> {
-    if let Some(id) = top_folder_id(store, old_folder_id, &grant.folder_name).await? {
+    let item_id = match &grant.item_id {
+        Some(id) => Some(id.clone()),
+        None => top_folder_id(store, old_folder_id, &grant.folder_name).await?,
+    };
+    if let Some(id) = item_id {
         store.revoke(&id, &grant.permission_id).await?;
     }
     db::forget_grant(case_id, &grant.user_id, &grant.folder_name)
@@ -405,7 +449,7 @@ async fn reconcile_locked(store: &dyn super::DocumentStore, case_id: &str) -> Re
         .iter()
         .filter(|grant| grant.sees_volunteer_only)
         .collect();
-    let top_folders: Vec<String> = if staff.is_empty() {
+    let top_folders: Vec<super::DocumentEntry> = if staff.is_empty() {
         Vec::new()
     } else {
         store
@@ -413,18 +457,18 @@ async fn reconcile_locked(store: &dyn super::DocumentStore, case_id: &str) -> Re
             .await?
             .into_iter()
             .filter(|entry| entry.is_folder)
-            .map(|entry| entry.name)
             .collect()
     };
     let mut complete = true;
-    let mut wanted: Vec<(String, String, DocumentRole, String)> = Vec::new();
+    let mut wanted: Vec<(String, String, DocumentRole, String, String)> = Vec::new();
     for grant in staff {
-        for name in &top_folders {
+        for top in &top_folders {
             wanted.push((
                 grant.user_id.clone(),
-                name.clone(),
+                top.name.clone(),
                 grant.role,
                 grant.email.clone(),
+                top.item_id.clone(),
             ));
         }
     }
@@ -437,35 +481,46 @@ async fn reconcile_locked(store: &dyn super::DocumentStore, case_id: &str) -> Re
     // keep doing so on each later attempt — turning one stuck permission into a
     // case whose access never updates again.
     for existing in &recorded {
-        let still_wanted = wanted.iter().any(|(user_id, folder_name, role, email)| {
-            *user_id == existing.user_id
-                && *folder_name == existing.folder_name
-                && role.slug() == existing.role
-                && email.eq_ignore_ascii_case(&existing.email)
-        });
-        if still_wanted {
+        let still_wanted = wanted
+            .iter()
+            .find(|(user_id, folder_name, role, email, _)| {
+                *user_id == existing.user_id
+                    && *folder_name == existing.folder_name
+                    && role.slug() == existing.role
+                    && email.eq_ignore_ascii_case(&existing.email)
+            });
+        if let Some((_, _, _, _, item_id)) = still_wanted {
+            if existing.item_id.as_deref() != Some(item_id.as_str()) {
+                db::set_grant_item_id(case_id, &existing.user_id, &existing.folder_name, item_id)
+                    .await
+                    .map_err(|e| format!("database error: {e}"))?;
+            }
             continue;
         }
-        let item_id = match top_folder_id(store, &folder.item_id, &existing.folder_name).await {
-            Ok(Some(id)) => id,
-            Ok(None) => continue,
-            Err(e) => {
+        let item_id = match &existing.item_id {
+            Some(id) => Some(id.clone()),
+            None => match top_folder_id(store, &folder.item_id, &existing.folder_name).await {
+                Ok(id) => id,
+                Err(e) => {
+                    tracing::warn!(
+                        "could not find folder '{}' on case {case_id} to revoke access: {e}",
+                        existing.folder_name
+                    );
+                    complete = false;
+                    continue;
+                }
+            },
+        };
+        if let Some(item_id) = item_id {
+            if let Err(e) = store.revoke(&item_id, &existing.permission_id).await {
                 tracing::warn!(
-                    "could not find folder '{}' on case {case_id} to revoke access: {e}",
+                    "could not revoke document access for {} on case {case_id} folder '{}': {e}",
+                    existing.user_id,
                     existing.folder_name
                 );
                 complete = false;
                 continue;
             }
-        };
-        if let Err(e) = store.revoke(&item_id, &existing.permission_id).await {
-            tracing::warn!(
-                "could not revoke document access for {} on case {case_id} folder '{}': {e}",
-                existing.user_id,
-                existing.folder_name
-            );
-            complete = false;
-            continue;
         }
         db::forget_grant(case_id, &existing.user_id, &existing.folder_name)
             .await
@@ -478,7 +533,7 @@ async fn reconcile_locked(store: &dyn super::DocumentStore, case_id: &str) -> Re
     }
 
     // Issue anything wanted that is not already recorded exactly as wanted.
-    for (user_id, folder_name, role, email) in &wanted {
+    for (user_id, folder_name, role, email, item_id) in &wanted {
         let already = recorded.iter().any(|existing| {
             existing.user_id == *user_id
                 && existing.folder_name == *folder_name
@@ -488,23 +543,13 @@ async fn reconcile_locked(store: &dyn super::DocumentStore, case_id: &str) -> Re
         if already {
             continue;
         }
-        let item_id = match top_folder_id(store, &folder.item_id, folder_name).await {
-            Ok(Some(id)) => id,
-            Ok(None) => continue,
-            Err(e) => {
-                tracing::warn!(
-                    "could not find folder '{folder_name}' on case {case_id} to grant access: {e}"
-                );
-                complete = false;
-                continue;
-            }
-        };
-        match store.invite(&item_id, email, *role).await {
+        match store.invite(item_id, email, *role).await {
             Ok(permission) => {
                 db::record_grant(
                     case_id,
                     user_id,
                     folder_name,
+                    item_id,
                     &permission.permission_id,
                     *role,
                     email,
@@ -628,8 +673,6 @@ async fn provision_missing() {
             }
             Err(e) => {
                 tracing::warn!("could not create the document folder for {case_id}: {e}");
-                // The library is likely unreachable; stop rather than
-                // hammering it once per case.
                 return;
             }
         }

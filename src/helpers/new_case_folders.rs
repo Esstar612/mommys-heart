@@ -153,6 +153,40 @@ pub const NEW_CASE_FOLDERS: &[Folder] = &[
     ),
 ];
 
+pub const LEGACY_FOLDERS: &[&str] = &[
+    "Intake/Service Agreement",
+    "Intake/Prospective Client Application",
+    "Intake/Intake Summary",
+    "Intake/Zoom Video",
+    "Intake/Legal Memo",
+    "Social Services",
+    "Strategy Notes",
+    "Client Emails and Text Messages",
+    "Supporting Documents",
+    "Supporting Documents/Court Orders",
+    "Supporting Documents/Petitions and Motions",
+    "Supporting Documents/Orders of Protection",
+    "Supporting Documents/Police Reports",
+    "Supporting Documents/Other",
+];
+
+pub fn legacy_folders_for(path: &str) -> &'static [&'static str] {
+    let is = |segments: &[&str]| segments.join("/").eq_ignore_ascii_case(path);
+    if is(&["Services", "Legal"]) {
+        &["Supporting Documents", "Strategy Notes"]
+    } else if is(&["Client Communications"]) {
+        &["Client Emails and Text Messages"]
+    } else if is(&["Services", "Social Services"]) {
+        &["Social Services"]
+    } else if is(STRATEGY_NOTES) {
+        &["Strategy Notes"]
+    } else if is(LEGAL_MEMO) {
+        &["Intake/Legal Memo"]
+    } else {
+        &[]
+    }
+}
+
 pub fn folder_paths(folders: &[Folder]) -> Vec<Vec<&'static str>> {
     fn walk(folders: &[Folder], prefix: &[&'static str], out: &mut Vec<Vec<&'static str>>) {
         for folder in folders {

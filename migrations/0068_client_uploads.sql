@@ -1,5 +1,6 @@
 ALTER TABLE cases ADD COLUMN documents_template_applied_at TIMESTAMPTZ;
 ALTER TABLE cases ADD COLUMN documents_sync_incomplete BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE case_document_permissions ADD COLUMN item_id TEXT;
 
 CREATE TABLE client_uploads (
     id            TEXT PRIMARY KEY,

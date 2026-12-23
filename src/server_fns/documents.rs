@@ -17,7 +17,7 @@
 //!
 //! Never by library id. The browser sends the case id and a **path relative to
 //! the case folder** — `Intake/Service Agreement` — which the server validates
-//! and resolves against the id it has stored for that case. Case folders are staff-only.
+//! and resolves against the id it has stored for that case.
 
 use leptos::prelude::*;
 use leptos::server_fn::codec::{MultipartData, MultipartFormData};
@@ -48,6 +48,7 @@ pub struct CaseDocumentListing {
     /// The path that was listed, relative to the case folder. Empty at the top.
     pub path: String,
     pub entries: Vec<CaseDocument>,
+    pub older: Vec<CaseDocument>,
     pub visibility: Option<Visibility>,
     /// Whether the case's folder exists yet. `false` means provisioning has not
     /// run or did not succeed.
@@ -172,8 +173,8 @@ pub async fn list_case_documents(
     let relative = segments.join("/");
     let selected_folder = if relative.is_empty() {
         sharepoint::FolderRef {
-            item_id: folder.item_id,
-            web_url: folder.web_url,
+            item_id: folder.item_id.clone(),
+            web_url: folder.web_url.clone(),
         }
     } else {
         store
@@ -210,9 +211,31 @@ pub async fn list_case_documents(
         })
         .collect();
 
+    let mut older = Vec::new();
+    for legacy in crate::helpers::new_case_folders::legacy_folders_for(&relative) {
+        let Some(found) = store
+            .resolve_item(&folder.item_id, legacy)
+            .await
+            .map_err(ServerFnError::new)?
+        else {
+            continue;
+        };
+        older.push(CaseDocument {
+            name: legacy.replace('/', " / "),
+            is_folder: true,
+            size_bytes: 0,
+            modified: String::new(),
+            modified_by: String::new(),
+            path: legacy.to_string(),
+            web_url: found.web_url,
+            protected: true,
+        });
+    }
+
     Ok(CaseDocumentListing {
         path: relative,
         entries,
+        older,
         visibility,
         ready: true,
         web_url: selected_folder.web_url,
@@ -225,9 +248,7 @@ pub async fn list_case_documents(
 ///
 /// The multipart body carries `case_id`, `path` (the folder, relative to the
 /// case folder) and `file`. Every byte is re-validated regardless of what the
-/// client claims: size cap and content-sniffed type allowlist. A file of the
-/// same name is replaced, which is what "upload the signed copy" means in
-/// practice; SharePoint keeps the version history.
+/// client claims: size cap and content-sniffed type allowlist.
 #[server(prefix = "/api", input = MultipartFormData)]
 pub async fn upload_case_document(data: MultipartData) -> Result<String, ServerFnError> {
     use crate::server::sharepoint;
@@ -282,29 +303,50 @@ pub async fn upload_case_document(data: MultipartData) -> Result<String, ServerF
 
     // Content-based validation: size + true (sniffed) type allowlist.
     let content_type = validate_bytes(&bytes).map_err(ServerFnError::new)?;
-    let filename = sanitize_filename(&filename);
+    let original = sanitize_filename(&filename);
     let size_bytes = bytes.len();
 
-    let target = segments
-        .iter()
-        .map(String::as_str)
-        .chain(std::iter::once(filename.as_str()))
-        .collect::<Vec<_>>()
-        .join("/");
-    if crate::server::db::case_record_files::is_filed_path(&case_id, &target)
-        .await
-        .map_err(filed_check_error)?
-    {
-        return Err(ServerFnError::new(
-            "A filed case record already has this name. Rename your file and upload it again.",
-        ));
-    }
-
     let store = sharepoint::store().map_err(ServerFnError::new)?;
-    store
-        .upload(&item_id, &filename, bytes, content_type)
+    let case_lock = sharepoint::sync::lock_for(&case_id).await;
+    let _guard = case_lock.lock().await;
+    let taken: Vec<String> = store
+        .list_children(&item_id)
         .await
-        .map_err(|e| ServerFnError::new(format!("Could not save the file: {e}")))?;
+        .map_err(ServerFnError::new)?
+        .into_iter()
+        .map(|entry| entry.name.to_lowercase())
+        .collect();
+    let mut stored = None;
+    for copy in (1..=MAX_NAME_ATTEMPTS).map(|n| (n > 1).then_some(n)) {
+        let candidate = fitted_name(&original, copy);
+        sharepoint::clean_name(&candidate).map_err(ServerFnError::new)?;
+        if taken.contains(&candidate.to_lowercase()) {
+            continue;
+        }
+        let target = segments
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(candidate.as_str()))
+            .collect::<Vec<_>>()
+            .join("/");
+        if crate::server::db::case_record_files::is_filed_path(&case_id, &target)
+            .await
+            .map_err(filed_check_error)?
+        {
+            continue;
+        }
+        let outcome = store
+            .create_file(&item_id, &candidate, bytes.clone(), content_type)
+            .await
+            .map_err(|e| ServerFnError::new(format!("Could not save the file: {e}")))?;
+        if outcome == sharepoint::NewFile::Created {
+            stored = Some(candidate);
+            break;
+        }
+    }
+    let filename = stored.ok_or_else(|| {
+        ServerFnError::new("Too many files already have this name. Rename it and try again.")
+    })?;
 
     let where_to = if segments.is_empty() {
         "the case folder".to_string()
@@ -553,7 +595,6 @@ pub(crate) async fn audit_document(
     }
 }
 
-/// Tell the case team that its documents changed.
 #[cfg(feature = "ssr")]
 pub(crate) fn notify_documents_changed(
     case_id: &str,
@@ -748,6 +789,28 @@ mod download {
 
 #[cfg(feature = "ssr")]
 pub use download::install;
+
+#[cfg(feature = "ssr")]
+pub(crate) const MAX_NAME_ATTEMPTS: u32 = 100;
+
+#[cfg(feature = "ssr")]
+pub(crate) fn fitted_name(name: &str, copy: Option<u32>) -> String {
+    use crate::server::sharepoint::MAX_NAME_LEN;
+
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let suffix = copy.map(|n| format!(" ({n})")).unwrap_or_default();
+    let (stem, ext) = match name.rfind('.') {
+        Some(dot) if dot > 0 && name[dot..].chars().count() + suffix.len() < MAX_NAME_LEN => {
+            (&name[..dot], &name[dot..])
+        }
+        _ => (name.as_str(), ""),
+    };
+    let room = MAX_NAME_LEN - suffix.len() - ext.chars().count();
+    let stem: String = stem.chars().take(room).collect();
+    let stem = stem.trim_end();
+    let stem = if stem.is_empty() { "upload" } else { stem };
+    format!("{stem}{suffix}{ext}")
+}
 
 #[cfg(feature = "ssr")]
 fn filed_check_error(error: sqlx::Error) -> ServerFnError {
