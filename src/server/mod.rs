@@ -16,6 +16,7 @@ pub mod db;
 pub mod docs;
 pub mod docx;
 pub mod email;
+pub mod intake_contacts;
 pub mod notifications;
 pub mod permissions;
 pub mod rag;
