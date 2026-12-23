@@ -386,10 +386,13 @@ pub struct IntakeContact {
     /// kinds of earlier copy to take back out of the directory.
     pub withheld: Vec<(&'static str, String, &'static [&'static str])>,
     pub email_unsafe: bool,
+    pub unstorable_fields: Vec<&'static str>,
 }
 
 impl IntakeContact {
     pub fn from_answers(answers: &std::collections::BTreeMap<String, String>) -> Self {
+        use crate::server_fns::crm::{clean_text, MAX_NAME, MAX_SHORT_TEXT};
+
         let value = |key: &str| {
             answers
                 .get(key)
@@ -428,16 +431,35 @@ impl IntakeContact {
             withheld.push(("address", residential, RESIDENTIAL_COPIES));
         }
 
+        let mut unstorable_fields = Vec::new();
+        let mut storable = |column: &'static str, value: String, max: usize| {
+            let fits = clean_text(&value, column, max).is_ok();
+            if fits && (column != "email" || value.is_empty() || value.contains('@')) {
+                value
+            } else {
+                unstorable_fields.push(column);
+                String::new()
+            }
+        };
+        let first_name = storable("first_name", value("First name"), MAX_NAME);
+        let preferred_name = storable("preferred_name", value("Preferred name"), MAX_NAME);
+        let email = if email_unsafe { String::new() } else { value("Email") };
+        let email = storable("email", email, MAX_SHORT_TEXT);
+        let phone = if phone_unsafe { String::new() } else { value("Phone") };
+        let phone = storable("phone", phone, MAX_SHORT_TEXT);
+        let address = storable("address", address, MAX_SHORT_TEXT);
+
         Self {
-            first_name: value("First name"),
+            first_name,
             last_name: value("Last name"),
-            preferred_name: value("Preferred name"),
-            email: if email_unsafe { String::new() } else { value("Email") },
-            phone: if phone_unsafe { String::new() } else { value("Phone") },
+            preferred_name,
+            email,
+            phone,
             address,
             address_kind: if confidential { "safe_address" } else { "address" },
             withheld,
             email_unsafe,
+            unstorable_fields,
         }
     }
 }
@@ -452,11 +474,9 @@ pub async fn sync_client_from_intake(
     actor_user_id: &str,
     actor: &str,
 ) -> Result<(), sqlx::Error> {
-    use crate::server::db::contacts;
-    use crate::server_fns::contacts::{ContactInput, ContactType};
-
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, actor_user_id).await?;
+    lock_case_and_mark_caught_up_in(&mut tx, case_id).await?;
 
     // An archived client contact still counts, so resubmitting never adds a duplicate.
     let existing: Option<(String, bool, bool)> = sqlx::query_as(
@@ -473,42 +493,7 @@ pub async fn sync_client_from_intake(
 
     match existing {
         None => {
-            let input = ContactInput {
-                first_name: intake.first_name.clone(),
-                last_name: intake.last_name.clone(),
-                preferred_name: intake.preferred_name.clone(),
-                email: intake.email.clone(),
-                phone: intake.phone.clone(),
-                address: intake.address.clone(),
-                types: vec![ContactType::Client],
-                source: "Case intake".to_string(),
-                do_not_contact: intake.email_unsafe,
-                ..Default::default()
-            };
-            // Without a surname there is nothing the directory can show yet.
-            let Ok(input) = input.validate() else {
-                return Ok(());
-            };
-            let contact_id = contacts::create_in(&mut tx, &input, actor).await?;
-            for column in ["email", "phone", "address"] {
-                remember_intake_copy(&mut tx, &contact_id, column, intake, None).await?;
-            }
-            let has_primary: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM case_contacts WHERE case_id = $1 AND is_primary)",
-            )
-            .bind(case_id)
-            .fetch_one(&mut *tx)
-            .await?;
-            add_in(
-                &mut tx,
-                case_id,
-                &contact_id,
-                CaseContactRole::Client,
-                "",
-                !has_primary,
-                actor,
-            )
-            .await?;
+            create_client_in(&mut tx, case_id, intake, actor).await?;
         }
         Some((contact_id, linked, archived)) => {
             // A linked contact's details belong to the client's own account. An
@@ -544,6 +529,73 @@ pub async fn sync_client_from_intake(
         }
     }
     tx.commit().await
+}
+
+pub async fn lock_case_and_mark_caught_up_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
+) -> Result<Option<bool>, sqlx::Error> {
+    let was_caught_up: Option<bool> = sqlx::query_scalar(
+        "SELECT intake_people_catchup_at IS NOT NULL FROM cases WHERE id = $1 FOR UPDATE",
+    )
+    .bind(case_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE cases SET intake_people_catchup_at = now()
+         WHERE id = $1 AND intake_people_catchup_at IS NULL",
+    )
+    .bind(case_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(was_caught_up)
+}
+
+pub async fn create_client_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
+    intake: &IntakeContact,
+    actor: &str,
+) -> Result<bool, sqlx::Error> {
+    use crate::server::db::contacts;
+    use crate::server_fns::contacts::{ContactInput, ContactType};
+
+    let input = ContactInput {
+        first_name: intake.first_name.clone(),
+        last_name: intake.last_name.clone(),
+        preferred_name: intake.preferred_name.clone(),
+        email: intake.email.clone(),
+        phone: intake.phone.clone(),
+        address: intake.address.clone(),
+        types: vec![ContactType::Client],
+        source: "Case intake".to_string(),
+        do_not_contact: intake.email_unsafe,
+        ..Default::default()
+    };
+    let Ok(input) = input.validate() else {
+        return Ok(false);
+    };
+    let contact_id = contacts::create_in(tx, &input, actor).await?;
+    for column in ["email", "phone", "address"] {
+        remember_intake_copy(tx, &contact_id, column, intake, None).await?;
+    }
+    let has_primary: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM case_contacts WHERE case_id = $1 AND is_primary)",
+    )
+    .bind(case_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    add_in(
+        tx,
+        case_id,
+        &contact_id,
+        CaseContactRole::Client,
+        "",
+        !has_primary,
+        actor,
+    )
+    .await?;
+    Ok(true)
 }
 
 /// Fill the intake's details into blank fields only.
