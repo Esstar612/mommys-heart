@@ -5,7 +5,7 @@ use crate::server_fns::case_closing::{
     CaseReferral, CleanReferral, CloseState, HowTold, ReferralStatus, TrackedReferral,
     PENDING_REVIEW_TITLE,
 };
-use crate::server_fns::case_plan::PlanAssignee;
+use crate::server_fns::case_plan::{PlanAssignee, TaskOutcome};
 use crate::server_fns::cases::CaseStatus;
 use crate::server_fns::closing_notes::{CloseOutcome, ClosingNoteContent, CASE_CHANGED_ERROR};
 use crate::server_fns::users::User;
@@ -521,8 +521,10 @@ pub async fn set_referral_status(
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, actor_id).await?;
     let row: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT provider_name, status, follow_up_task_id FROM case_referrals
-         WHERE id = $1 AND tracking_started_on IS NOT NULL FOR UPDATE",
+        "SELECT r.provider_name, r.status, t.id
+         FROM case_referrals r
+         LEFT JOIN case_tasks t ON t.id = r.follow_up_task_id AND t.outcome = ''
+         WHERE r.id = $1 AND r.tracking_started_on IS NOT NULL FOR UPDATE OF r",
     )
     .bind(referral_id)
     .fetch_optional(&mut *tx)
@@ -542,16 +544,14 @@ pub async fn set_referral_status(
     .execute(&mut *tx)
     .await?;
     if let (true, Some(task_id)) = (status.is_final(), task_id) {
-        sqlx::query(
-            "UPDATE case_tasks SET outcome = 'completed', outcome_notes = $2,
-                 outcome_recorded_by = $3, outcome_recorded_on = $4::date
-             WHERE id = $1 AND outcome = ''",
+        case_plan::record_outcome_in(
+            &mut tx,
+            &task_id,
+            case_id,
+            TaskOutcome::Completed,
+            &format!("Referral: {}", status.label()),
+            actor,
         )
-        .bind(task_id)
-        .bind(format!("Referral: {}", status.label()))
-        .bind(actor)
-        .bind(&today)
-        .execute(&mut *tx)
         .await?;
     }
     let previous = ReferralStatus::from_slug(&previous)

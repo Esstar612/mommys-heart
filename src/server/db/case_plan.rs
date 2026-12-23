@@ -147,22 +147,14 @@ pub async fn add_action(
     actor: &str,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool().begin().await?;
-    add_action_in(
+    add_task_action_in(
         &mut tx,
-        NewPlanAction {
-            case_id,
-            title,
-            source: PlanSource::Staff,
-            source_id: None,
-            source_label: "",
-            tasks: vec![NewPlanTask {
-                assignee: assignee.clone(),
-                follow_up_on: follow_up_on.to_string(),
-            }],
-            audit_text: format!("added \"{title}\", assigned to {}", assignee.name),
-            actor_user_id,
-            actor,
-        },
+        case_id,
+        title,
+        assignee,
+        follow_up_on,
+        actor_user_id,
+        actor,
     )
     .await?;
     tx.commit().await
@@ -299,7 +291,19 @@ pub async fn record_outcome(
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, actor_user_id).await?;
-    let title = lock_open_task(&mut tx, task_id).await?;
+    record_outcome_in(&mut tx, task_id, case_id, outcome, notes, actor).await?;
+    tx.commit().await
+}
+
+pub(crate) async fn record_outcome_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    task_id: &str,
+    case_id: &str,
+    outcome: TaskOutcome,
+    notes: &str,
+    actor: &str,
+) -> Result<(), sqlx::Error> {
+    let title = lock_open_task(tx, task_id).await?;
     sqlx::query(
         "UPDATE case_tasks SET
              outcome = $2,
@@ -313,10 +317,10 @@ pub async fn record_outcome(
     .bind(notes)
     .bind(actor)
     .bind(today())
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     audit::record_in_transaction_with_visibility(
-        &mut tx,
+        tx,
         audit::Entity::Case,
         case_id,
         actor,
@@ -325,8 +329,7 @@ pub async fn record_outcome(
         outcome.label(),
         Visibility::VolunteerOnly,
     )
-    .await?;
-    tx.commit().await
+    .await
 }
 
 #[derive(sqlx::FromRow)]

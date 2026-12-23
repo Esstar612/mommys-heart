@@ -1,7 +1,7 @@
 pub mod closing_note;
 pub mod legal_memo;
 
-use crate::server::docx::DOCX_MIME;
+use crate::server::docx::{Block, DOCX_MIME};
 use crate::server::sharepoint;
 
 pub const BACKFILL_LIMIT: i64 = 50;
@@ -33,6 +33,11 @@ pub async fn file_case_document(
     }
     store.upload(&parent, file_name, bytes, DOCX_MIME).await?;
     Ok(())
+}
+
+fn heading(out: &mut Vec<Block>, text: &str) {
+    out.push(Block::Spacer);
+    out.push(Block::Heading(text.to_string()));
 }
 
 pub fn start_filing_backfill() {

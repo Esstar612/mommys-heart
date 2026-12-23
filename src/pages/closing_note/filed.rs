@@ -4,13 +4,11 @@ use leptos::task::spawn_local;
 use crate::components::design::{icon, Icon, BTN_SM, CARD, HINT, LINK};
 use crate::components::legal_memos::ERRTEXT;
 use crate::helpers::format::encode_query;
+use crate::pages::legal_memo::{FILING_CHECKS, FILING_CHECK_DELAY, SIDE_H2};
 use crate::server_fns::closing_notes::{
     closing_note_document, file_closing_note_document, ClosingNoteFile,
 };
 use crate::server_fns::err_text;
-
-const FILING_CHECKS: u32 = 3;
-const FILING_CHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[component]
 pub(super) fn FiledCopy(note_id: String, case_id: String, can_file: bool) -> impl IntoView {
@@ -77,7 +75,7 @@ pub(super) fn FiledCopy(note_id: String, case_id: String, can_file: bool) -> imp
 
     view! {
         <section class=format!("{CARD} px-5 py-4") aria-labelledby="filed-copy-h">
-            <h2 id="filed-copy-h" class="font-serif text-[18px] font-semibold text-slate-200">"Word copy"</h2>
+            <h2 id="filed-copy-h" class=SIDE_H2>"Word copy"</h2>
             {move || {
                 if loading.get() {
                     return view! { <p class=format!("{HINT} mt-2")>"Checking SharePoint\u{2026}"</p> }.into_any();

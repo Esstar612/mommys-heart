@@ -13,11 +13,11 @@ use crate::server_fns::legal_memos::{
     MemoFiledDocument, MemoReview, MemoVersionEntry, ReviewCheck, VersionEvent,
 };
 
-const FILING_CHECKS: u32 = 3;
-const FILING_CHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
-const SIDE_HEAD: &str =
+pub(crate) const FILING_CHECKS: u32 = 3;
+pub(crate) const FILING_CHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const SIDE_HEAD: &str =
     "-mx-5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-5 pb-3";
-const SIDE_H2: &str = "font-serif text-[18px] font-semibold text-slate-200";
+pub(crate) const SIDE_H2: &str = "font-serif text-[18px] font-semibold text-slate-200";
 
 #[derive(Clone, Copy)]
 pub(super) struct Filed {

@@ -15,6 +15,7 @@ use crate::components::layout::Layout;
 use crate::components::legal_memos::ERRTEXT;
 use crate::components::loading::Loading;
 use crate::helpers::format::{date_long, first_name};
+use crate::pages::legal_memo::{SIDE_H2, SIDE_HEAD};
 use crate::server_fns::case_closing::{
     keep_case_pending, load_close_state, save_close_outcome, tracked_referrals, CloseState,
     HowTold, ReferralInput, TrackedReferral,
@@ -442,8 +443,8 @@ pub fn CloseCasePage() -> impl IntoView {
         view! {
             <aside class="flex min-w-0 flex-col gap-3.5">
                 <section class=format!("{CARD} px-5 pt-[18px] pb-[18px]") aria-labelledby="tracked-h">
-                    <div class="-mx-5 border-b border-slate-800 px-5 pb-3">
-                        <h2 id="tracked-h" class="font-serif text-[18px] font-semibold">"Outside referrals still tracked"</h2>
+                    <div class=SIDE_HEAD>
+                        <h2 id="tracked-h" class=SIDE_H2>"Outside referrals still tracked"</h2>
                     </div>
                     <p class=format!("mt-2.5 {HINT}")>
                         "Closed cases stay on this list until the client connects or we learn they didn't."

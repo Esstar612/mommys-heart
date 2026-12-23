@@ -198,7 +198,6 @@ pub struct SavedDraft {
 pub struct ClosingNoteFile {
     pub file_name: String,
     pub relative_path: String,
-    pub filed_at: String,
 }
 
 pub const CLOSING_FOLDER: [&str; 1] = ["Closing"];
@@ -582,7 +581,6 @@ pub async fn closing_note_document(
         .map(|filed| ClosingNoteFile {
             file_name: filed.file_name,
             relative_path: filed.relative_path,
-            filed_at: filed.filed_at,
         }))
 }
 
