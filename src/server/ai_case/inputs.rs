@@ -11,19 +11,22 @@ use crate::helpers::sections;
 use crate::server::db::ai_case::NewSourceRecord;
 use crate::server::db::ai_inputs::{self, AiContact, AiPersonName, AiPlanAction, AiProperty};
 use crate::server::db::case_notes::AiNoteRecord;
-use crate::server::db::{audit, case_notes, legal_memos, pool};
+use crate::server::db::closing_notes::FinalizedForAi;
+use crate::server::db::{audit, case_notes, closing_notes, legal_memos, pool};
 use super::redact::{self, Redactor, AUTHORIZED_PERSON, CHILD, CLIENT, OTHER_PARTY};
 use crate::server_fns::ai_case::SourceKind;
 use crate::server_fns::auth::{SIGNUP_SERVICES_KEY, SIGNUP_SUMMARY_KEY};
 use crate::server_fns::case_contacts::CaseContactRole;
 use crate::server_fns::case_notes::{CaseNoteInteractionType, InformationSource};
 use crate::server_fns::cases::CaseStatus;
+use crate::server_fns::closing_notes::ServiceKind;
 
 const MAX_INPUT_CHARS: usize = 30_000;
 const MAX_RECORD_CHARS: usize = 6_000;
 const MAX_MEMO_CHARS: usize = 8_000;
 const MAX_TASK_CHARS: usize = 1_500;
 const MEMO_SHARE: usize = 4;
+const CLOSING_SHARE: usize = 4;
 const TASK_SHARE: usize = 8;
 const CLIENT_CASE: &str = "the client's case";
 
@@ -173,7 +176,7 @@ impl CaseInputs {
     pub fn uses_legal_memos(&self) -> bool {
         self.records
             .iter()
-            .any(|r| r.source.kind == SourceKind::LegalMemo)
+            .any(|r| r.source.kind.needs_evidence_access())
     }
 
     pub fn sources(&self) -> Vec<NewSourceRecord> {
@@ -229,10 +232,11 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
     let history = audit::case_status_history(&mut tx, case_id).await?;
     let plan = ai_inputs::plan_actions(&mut tx, case_id).await?;
     let memos = legal_memos::approved_for_ai(&mut tx, case_id).await?;
+    let closings = closing_notes::finalized_for_ai(&mut tx, case_id).await?;
     let task_or_detail_change = ai_inputs::latest_task_or_detail_change(&mut tx, case_id).await?;
     let people = ai_inputs::person_names(&mut tx, case_id).await?;
     tx.commit().await?;
-    let redactor = redactor(&people, &properties, &notes, &contacts, &plan, &memos);
+    let redactor = redactor(&people, &properties, &notes, &contacts, &plan, &memos, &closings);
 
     let mut through: Option<DateTime<Utc>> = None;
     let mut seen = |at: DateTime<Utc>| {
@@ -252,6 +256,9 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
     }
     for memo in &memos {
         seen(memo.approved_at);
+    }
+    for closing in &closings {
+        seen(closing.finalized_at);
     }
     if let Some(at) = task_or_detail_change {
         seen(at);
@@ -280,6 +287,8 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
     }
     let memo_records: Vec<InputRecord> =
         memos.iter().enumerate().map(|(i, m)| memo_record(i, m)).collect();
+    let closing_records: Vec<InputRecord> =
+        closings.iter().enumerate().map(|(i, c)| closing_record(i, c)).collect();
     let task_records: Vec<InputRecord> =
         plan.iter().enumerate().map(|(i, a)| task_record(i, a)).collect();
     let contact_records: Vec<InputRecord> =
@@ -288,9 +297,11 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
     let mut omitted_other = 0;
     let memo_records =
         keep_newest(memo_records, MAX_INPUT_CHARS / MEMO_SHARE, &mut omitted_other);
+    let closing_records =
+        keep_newest(closing_records, MAX_INPUT_CHARS / CLOSING_SHARE, &mut omitted_other);
     let task_records =
         keep_newest(task_records, MAX_INPUT_CHARS / TASK_SHARE, &mut omitted_other);
-    let others: usize = [&fixed, &memo_records, &task_records, &contact_records]
+    let others: usize = [&fixed, &memo_records, &closing_records, &task_records, &contact_records]
         .iter()
         .flat_map(|list| list.iter())
         .map(|r| r.text.len())
@@ -304,6 +315,7 @@ pub async fn gather(case_id: &str) -> Result<CaseInputs, sqlx::Error> {
     let droppable: Vec<InputRecord> = note_records
         .into_iter()
         .chain(memo_records)
+        .chain(closing_records)
         .chain(task_records)
         .chain(contact_records)
         .collect();
@@ -330,6 +342,7 @@ fn redactor(
     contacts: &[AiContact],
     plan: &[AiPlanAction],
     memos: &[legal_memos::ApprovedMemo],
+    closings: &[FinalizedForAi],
 ) -> Redactor {
     let mut masked: Vec<(String, &'static str)> = people
         .iter()
@@ -366,6 +379,11 @@ fn redactor(
             std::iter::once(&a.added_by_name).chain(a.tasks.iter().map(|t| &t.assignee_name))
         }))
         .chain(memos.iter().map(|m| &m.approved_by))
+        .chain(closings.iter().flat_map(|c| {
+            [&c.finalized_by, &c.content.contact_staff]
+                .into_iter()
+                .chain(c.referrals.iter().map(|r| &r.follow_up_assignee_name))
+        }))
         .cloned()
         .collect();
     Redactor::new(masked, kept)
@@ -755,6 +773,87 @@ fn memo_record(index: usize, memo: &legal_memos::ApprovedMemo) -> InputRecord {
         ),
         Some(memo.approved_at),
         truncate(&memo_text(memo), MAX_MEMO_CHARS),
+    )
+}
+
+fn closing_record(index: usize, note: &FinalizedForAi) -> InputRecord {
+    let c = &note.content;
+    let finalized = long_date(&local_date(note.finalized_at));
+    let mut lines = vec![
+        format!("Closing note finalized by {} on {finalized}.", note.finalized_by),
+        format!("Outcome: {}. {}", note.outcome.label(), note.outcome.description()),
+    ];
+    let mut field = |label: &str, value: &str| {
+        if !value.trim().is_empty() {
+            lines.push(format!("{label}: {}", value.trim()));
+        }
+    };
+    field("Reason for intake", &c.reason_for_intake);
+    field("Reason given to the client", &c.client_reason);
+    for service in c.services.iter().filter(|s| s.provided) {
+        let mut parts = vec![service.status.map(|s| s.label()).unwrap_or("No status").to_string()];
+        if service.kind == ServiceKind::Legal {
+            parts.extend(c.legal_scope.map(|s| s.label().to_string()));
+        }
+        if !service.dates.trim().is_empty() {
+            parts.push(service.dates.trim().to_string());
+        }
+        lines.push(format!(
+            "Service provided, {}: {} ({})",
+            service.kind.label(),
+            service.what.trim(),
+            parts.join(", ")
+        ));
+    }
+    for referral in &note.referrals {
+        lines.push(format!("Referral: {} \u{b7} {}", referral.provider_name, referral.summary()));
+    }
+    lines.push(format!(
+        "Immediate safety concerns at closure: {}",
+        match c.safety_concern {
+            Some(true) => "Yes",
+            Some(false) => "No",
+            None => "Not recorded",
+        }
+    ));
+    if !c.contact_date.is_empty() {
+        lines.push(format!(
+            "Last contact: {}{}{}",
+            long_date(&c.contact_date),
+            c.contact_method.map(|m| format!(" by {}", m.label().to_lowercase())).unwrap_or_default(),
+            if c.contact_staff.trim().is_empty() {
+                String::new()
+            } else {
+                format!(", staff member {}", c.contact_staff.trim())
+            }
+        ));
+    }
+    if let Some(told) = c.told_how_to_return {
+        lines.push(format!(
+            "Client told how to contact us again: {}",
+            if told { "Yes" } else { "No" }
+        ));
+    }
+    for item in c.pending.iter().filter(|p| !p.item.trim().is_empty()) {
+        let mut line = format!("Pending: {}", item.item.trim());
+        if !item.date.is_empty() {
+            line.push_str(&format!(", by {}", long_date(&item.date)));
+        }
+        if let Some(who) = item.responsible {
+            line.push_str(&format!(", responsible: {}", who.label()));
+        }
+        lines.push(line);
+    }
+    let label = format!("Closing note \u{b7} {}", note.outcome.label());
+    record(
+        &format!("x{}", index + 1),
+        SourceKind::ClosingNote,
+        &note.id,
+        label.clone(),
+        label,
+        format!("Finalized {finalized}"),
+        Some(note.finalized_at),
+        lines.join("\n"),
     )
 }
 

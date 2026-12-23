@@ -104,6 +104,9 @@ pub fn newer_breakdown(newer: &NewerInfo) -> String {
     if newer.legal_memos > 0 {
         parts.push(plural(newer.legal_memos, "approved legal memo", "approved legal memos"));
     }
+    if newer.closing_notes > 0 {
+        parts.push(plural(newer.closing_notes, "finalized closing note", "finalized closing notes"));
+    }
     if newer.tasks > 0 {
         parts.push(plural(newer.tasks, "task update", "task updates"));
     }

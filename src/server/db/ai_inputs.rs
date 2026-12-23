@@ -155,6 +155,7 @@ pub async fn record_counts(
               + (SELECT count(DISTINCT v.memo_id) FROM legal_memo_versions v
                  JOIN legal_memos m ON m.id = v.memo_id
                  WHERE m.case_id = $1 AND v.event = 'approved')
+              + (SELECT count(*) FROM closing_notes WHERE case_id = $1 AND state = 'finalized')
               + (SELECT count(*) FROM case_plan_actions WHERE case_id = $1)
               + (SELECT count(*) FROM case_contacts WHERE case_id = $1),
                 greatest(
@@ -171,7 +172,9 @@ pub async fn record_counts(
                      WHERE entity_type = 'case' AND entity_id = $1 AND field = 'status'),
                     (SELECT max(v.created_at) FROM legal_memo_versions v
                      JOIN legal_memos m ON m.id = v.memo_id
-                     WHERE m.case_id = $1 AND v.event = 'approved'))",
+                     WHERE m.case_id = $1 AND v.event = 'approved'),
+                    (SELECT max(finalized_at) FROM closing_notes
+                     WHERE case_id = $1 AND state = 'finalized'))",
     )
     .bind(case_id)
     .fetch_one(&mut *conn)
@@ -244,7 +247,8 @@ pub async fn latest_task_or_detail_change(
               WHERE entity_type = 'case' AND entity_id = $1
                 AND (field LIKE 'task: %'
                      OR (field <> ALL($2) AND field NOT LIKE 'AI %'
-                         AND field NOT LIKE 'legal memo %'))))",
+                         AND field NOT LIKE 'legal memo %'
+                         AND field NOT LIKE 'referral: %'))))",
     )
     .bind(case_id)
     .bind(&super::ai_case::CASE_DETAIL_EXCLUDED_FIELDS[..])

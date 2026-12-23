@@ -1,5 +1,6 @@
 use crate::helpers::visibility::Visibility;
 use crate::server::db::{audit, ids, local_stamp, now_stamp, pool};
+use crate::server_fns::case_closing::CaseReferral;
 use crate::server_fns::cases::CaseStatus;
 use crate::server_fns::closing_notes::{
     problems_before_finalize, CloseOutcome, ClosingNote, ClosingNoteContent, ClosingNoteSummary,
@@ -144,6 +145,56 @@ pub async fn get(note_id: &str) -> Result<Option<ClosingNote>, sqlx::Error> {
         can_delete: false,
         can_file: false,
     }))
+}
+
+pub struct FinalizedForAi {
+    pub id: String,
+    pub outcome: CloseOutcome,
+    pub content: ClosingNoteContent,
+    pub finalized_by: String,
+    pub finalized_at: Stamp,
+    pub referrals: Vec<CaseReferral>,
+}
+
+pub async fn finalized_for_ai(
+    conn: &mut sqlx::PgConnection,
+    case_id: &str,
+) -> Result<Vec<FinalizedForAi>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, String, String, String, Stamp, Vec<String>)>(
+        "SELECT n.id, n.outcome, n.content::text, n.finalized_by_name, n.finalized_at,
+                COALESCE(array_agg(r.note_snapshot::text ORDER BY r.seq)
+                         FILTER (WHERE r.id IS NOT NULL), '{}')
+         FROM closing_notes n
+         LEFT JOIN case_referrals r ON r.closing_note_id = n.id
+         WHERE n.case_id = $1 AND n.state = 'finalized'
+         GROUP BY n.id
+         ORDER BY n.seq",
+    )
+    .bind(case_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut notes = Vec::with_capacity(rows.len());
+    for (id, outcome, content, finalized_by, finalized_at, snapshots) in rows {
+        let Some(outcome) = CloseOutcome::from_slug(&outcome) else {
+            continue;
+        };
+        let referrals = snapshots
+            .iter()
+            .map(|raw| serde_json::from_str(raw))
+            .collect::<Result<_, _>>()
+            .map_err(|_| {
+                sqlx::Error::Protocol("This closing note's referral couldn't be read.".into())
+            })?;
+        notes.push(FinalizedForAi {
+            id,
+            outcome,
+            content: parse_content(&content)?,
+            finalized_by,
+            finalized_at,
+            referrals,
+        });
+    }
+    Ok(notes)
 }
 
 pub async fn create(

@@ -9,12 +9,13 @@ use crate::server_fns::ai_case::{ai_sources, AiSourceList, SourceKind, SourceUsa
 const REC: &str = "flex flex-wrap justify-between gap-x-4 gap-y-1 border-t border-sand-300 py-2.5 first:border-t-0";
 const META: &str = "flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13.5px] text-slate-500";
 const OPEN_LINK: &str = "font-semibold text-primary-300 underline underline-offset-[3px] hover:text-primary-800";
-const GROUPS: [(&str, &[SourceKind]); 5] = [
+const GROUPS: [(&str, &[SourceKind]); 6] = [
     ("Case notes", &[SourceKind::Note, SourceKind::LegacyNote]),
     ("People on this case", &[SourceKind::People]),
     ("Case records", &[SourceKind::CaseInfo, SourceKind::StatusHistory, SourceKind::Task]),
     ("Intake answers", &[SourceKind::Intake]),
     ("Legal memos", &[SourceKind::LegalMemo]),
+    ("Closing notes", &[SourceKind::ClosingNote]),
 ];
 
 fn open_href(case_id: &str, usage: &SourceUsage) -> Option<String> {
@@ -25,6 +26,9 @@ fn open_href(case_id: &str, usage: &SourceUsage) -> Option<String> {
         }
         SourceKind::Intake => Some(format!("/cases/{case_id}/intake")),
         SourceKind::LegalMemo if !id.is_empty() => Some(format!("/cases/{case_id}/legal-memos/{id}")),
+        SourceKind::ClosingNote if !id.is_empty() => {
+            Some(format!("/cases/{case_id}/closing-notes/{id}"))
+        }
         _ => None,
     }
 }

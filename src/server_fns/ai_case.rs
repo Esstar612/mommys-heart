@@ -75,7 +75,14 @@ coded_enum!(SourceKind {
     Task => ("task", "Approved case plan"),
     Intake => ("intake", "Intake answers"),
     LegalMemo => ("legal_memo", "Legal memos"),
+    ClosingNote => ("closing_note", "Closing notes"),
 });
+
+impl SourceKind {
+    pub fn needs_evidence_access(self) -> bool {
+        matches!(self, SourceKind::LegalMemo | SourceKind::ClosingNote)
+    }
+}
 
 coded_enum!(EligibilityStatus {
     Met => ("met", "Met"),
@@ -91,8 +98,8 @@ pub const SUMMARY_FIRST: &str = "Generate the case summary first. The action pla
 pub const CASE_DAILY_LIMIT: i32 = 2;
 pub const USER_DAILY_LIMIT: i32 = 6;
 pub const LEGAL_MEMO_RESTRICTED: &str =
-    "This version draws on legal memos you don't have access to.";
-pub const PRIVACY_NOTE: &str = "Free text staff and the client typed is sent to the AI service: note and legacy note text with addenda, the signup message and stated priorities, task titles and outcome notes, legal memo titles and sections, case fields such as the court and outcome, and staff's reasons for earlier decisions. Before it is sent, the names of the client, family members and other people on the case are replaced with their role, and email addresses, phone numbers and docket numbers are masked. Other details staff typed, such as addresses or places, may still reach the service. Staff names and professional contacts' names and organizations are sent as written. The service also receives intake answers picked from lists, dates and the case status. It does not receive birth dates or the case name.";
+    "This version draws on legal memos or closing notes you don't have access to.";
+pub const PRIVACY_NOTE: &str = "Free text staff and the client typed is sent to the AI service: note and legacy note text with addenda, the signup message and stated priorities, task titles and outcome notes, legal memo titles and sections, finalized closing notes with their referrals, case fields such as the court and outcome, and staff's reasons for earlier decisions. Before it is sent, the names of the client, family members and other people on the case are replaced with their role, and email addresses, phone numbers and docket numbers are masked. Other details staff typed, such as addresses or places, may still reach the service. Staff names and professional contacts' names and organizations are sent as written. The service also receives intake answers picked from lists, dates and the case status. It does not receive birth dates or the case name.";
 pub const POTENTIALLY_ELIGIBLE: &str = "Potentially eligible, verification required";
 pub const ELIGIBILITY_ESTABLISHED: &str = "Criteria met according to documents on record";
 
@@ -364,6 +371,7 @@ pub struct NewerInfo {
     pub contacts: i64,
     pub status_changes: i64,
     pub legal_memos: i64,
+    pub closing_notes: i64,
     pub tasks: i64,
     pub case_details: i64,
 }
@@ -1028,7 +1036,7 @@ fn restrict_summary(mut view: SummaryView, can_view_evidence: bool) -> SummaryVi
         view.content = None;
         view.edits.clear();
         view.review_reason.clear();
-        view.sources.retain(|s| s.kind != SourceKind::LegalMemo);
+        view.sources.retain(|s| !s.kind.needs_evidence_access());
         view.restricted = true;
         view.restricted_message = LEGAL_MEMO_RESTRICTED.to_string();
     }
@@ -1039,7 +1047,7 @@ fn restrict_summary(mut view: SummaryView, can_view_evidence: bool) -> SummaryVi
 fn restrict_plan(mut view: PlanView, can_view_evidence: bool) -> PlanView {
     if view.uses_legal_memos && !can_view_evidence {
         view.actions.clear();
-        view.sources.retain(|s| s.kind != SourceKind::LegalMemo);
+        view.sources.retain(|s| !s.kind.needs_evidence_access());
         view.restricted = true;
         view.restricted_message = LEGAL_MEMO_RESTRICTED.to_string();
     }
