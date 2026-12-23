@@ -221,6 +221,9 @@ pub async fn add_in(
     is_primary: bool,
     actor: &str,
 ) -> Result<String, sqlx::Error> {
+    if role == CaseContactRole::Client {
+        lock_case_and_mark_caught_up_in(tx, case_id).await?;
+    }
     require_active_contact_in(tx, contact_id).await?;
     if is_primary {
         sqlx::query(
@@ -274,6 +277,7 @@ pub async fn update(
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, actor_user_id).await?;
+    lock_case_in(&mut tx, case_id).await?;
     let stored = sqlx::query_as::<_, StoredLink>(
         "SELECT cc.contact_id, cc.role, c.archived AS contact_archived
          FROM case_contacts cc JOIN contacts c ON c.id = cc.contact_id
@@ -288,6 +292,10 @@ pub async fn update(
         return Err(sqlx::Error::Protocol(
             "Restore this person before editing their case link.".into(),
         ));
+    }
+    let old_role = CaseContactRole::from_slug(&stored.role).unwrap_or_default();
+    if old_role == CaseContactRole::Client || role == CaseContactRole::Client {
+        mark_caught_up_in(&mut tx, case_id).await?;
     }
     if is_primary {
         sqlx::query(
@@ -306,7 +314,6 @@ pub async fn update(
         .bind(is_primary)
         .execute(&mut *tx)
         .await?;
-    let old_role = CaseContactRole::from_slug(&stored.role).unwrap_or_default();
     audit_link_in(
         &mut tx,
         case_id,
@@ -331,6 +338,7 @@ pub async fn remove(
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, actor_user_id).await?;
+    lock_case_in(&mut tx, case_id).await?;
     let stored = sqlx::query_as::<_, StoredLink>(
         "SELECT cc.contact_id, cc.role, c.archived AS contact_archived
          FROM case_contacts cc JOIN contacts c ON c.id = cc.contact_id
@@ -341,6 +349,10 @@ pub async fn remove(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(sqlx::Error::RowNotFound)?;
+    let role = CaseContactRole::from_slug(&stored.role).unwrap_or_default();
+    if role == CaseContactRole::Client {
+        mark_caught_up_in(&mut tx, case_id).await?;
+    }
     sqlx::query("DELETE FROM case_contacts WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
@@ -349,7 +361,7 @@ pub async fn remove(
         &mut tx,
         case_id,
         &stored.contact_id,
-        CaseContactRole::from_slug(&stored.role).unwrap_or_default(),
+        role,
         actor,
         "removed",
     )
@@ -531,16 +543,22 @@ pub async fn sync_client_from_intake(
     tx.commit().await
 }
 
-pub async fn lock_case_and_mark_caught_up_in(
+async fn lock_case_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     case_id: &str,
 ) -> Result<Option<bool>, sqlx::Error> {
-    let was_caught_up: Option<bool> = sqlx::query_scalar(
+    sqlx::query_scalar(
         "SELECT intake_people_catchup_at IS NOT NULL FROM cases WHERE id = $1 FOR UPDATE",
     )
     .bind(case_id)
     .fetch_optional(&mut **tx)
-    .await?;
+    .await
+}
+
+async fn mark_caught_up_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE cases SET intake_people_catchup_at = now()
          WHERE id = $1 AND intake_people_catchup_at IS NULL",
@@ -548,6 +566,15 @@ pub async fn lock_case_and_mark_caught_up_in(
     .bind(case_id)
     .execute(&mut **tx)
     .await?;
+    Ok(())
+}
+
+pub async fn lock_case_and_mark_caught_up_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    case_id: &str,
+) -> Result<Option<bool>, sqlx::Error> {
+    let was_caught_up = lock_case_in(tx, case_id).await?;
+    mark_caught_up_in(tx, case_id).await?;
     Ok(was_caught_up)
 }
 
