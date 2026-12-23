@@ -1,10 +1,11 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use crate::components::case_needs_you::SharedPlan;
 use crate::components::case_overview::month_day;
 use crate::server_fns::case_plan::{
-    add_plan_action, list_case_plan, list_plan_assignees, log_task_attempt, record_task_outcome,
-    AttemptResult, CasePlanAction, CaseTask, PlanAssignee, TaskOutcome,
+    add_plan_action, list_plan_assignees, log_task_attempt, record_task_outcome, AttemptResult,
+    CaseTask, PlanAssignee, TaskOutcome,
 };
 use crate::server_fns::err_text;
 use crate::state::{now_stamp, AppState};
@@ -24,7 +25,7 @@ const CHIP: &str = "inline-flex min-h-9 cursor-pointer items-center rounded-full
 const CHIP_ON: &str = "border-[#e9a866] bg-[#fdf0e1] text-[#7c2d12]";
 const CHIP_OFF: &str = "border-[#d9ccb8] bg-slate-900 text-[#4a4038]";
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct PlanRow {
     title: String,
     added: String,
@@ -32,7 +33,12 @@ struct PlanRow {
 }
 
 #[component]
-pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl IntoView {
+pub fn CasePlanCard(
+    case_id: String,
+    plan: SharedPlan,
+    can_edit: bool,
+    can_note: bool,
+) -> impl IntoView {
     let state = expect_context::<AppState>();
     let viewer_id = StoredValue::new(
         state
@@ -41,36 +47,15 @@ pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl Int
             .unwrap_or_default(),
     );
     let case_sv = StoredValue::new(case_id);
-    let plan = RwSignal::new(Vec::<CasePlanAction>::new());
     let assignees = RwSignal::new(Vec::<PlanAssignee>::new());
     let adding = RwSignal::new(false);
     let saving_action = RwSignal::new(false);
-    let loading = RwSignal::new(true);
-    let load_error = RwSignal::new(String::new());
+    let loading = plan.loading;
+    let load_error = plan.error;
     let error = RwSignal::new(String::new());
     let today = StoredValue::new(now_stamp()[..10].to_string());
 
-    // Reloads also run after a save, when the card may already be gone, so
-    // nothing here assumes it is still mounted.
-    let reload = move || {
-        let Some(case_id) = case_sv.try_get_value() else {
-            return;
-        };
-        spawn_local(async move {
-            let found = list_case_plan(case_id).await;
-            let _ = loading.try_set(false);
-            match found {
-                Ok(found) => {
-                    let _ = plan.try_set(found);
-                    let _ = load_error.try_set(String::new());
-                }
-                Err(e) => {
-                    let _ = load_error.try_set(err_text(e));
-                }
-            }
-        })
-    };
-    reload();
+    let changed = move || plan.reload();
     if can_edit {
         let case_id = case_sv.get_value();
         spawn_local(async move {
@@ -88,7 +73,7 @@ pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl Int
     let rows = Memo::new(move |_| {
         let mut open = Vec::new();
         let mut closed = Vec::new();
-        for action in plan.get() {
+        for action in plan.actions.get() {
             let added = if action.source_label.is_empty() {
                 format!(
                     "Added by {}, {}",
@@ -144,7 +129,7 @@ pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl Int
                     let _ = follow_up.try_set(String::new());
                     let _ = error.try_set(String::new());
                     let _ = adding.try_set(false);
-                    reload();
+                    changed();
                 }
                 Err(e) => {
                     let _ = error.try_set(err_text(e));
@@ -191,7 +176,14 @@ pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl Int
 
     // One callback for every row, so a save that finishes after another
     // save rebuilt the list still reloads it.
-    let on_saved = Callback::new(move |_| reload());
+    let on_saved = Callback::new(move |_| changed());
+    let on_outcome = Callback::new(move |(task_id, outcome, notes): (String, TaskOutcome, String)| {
+        plan.outcome_saved(&task_id, outcome, &notes);
+    });
+    let on_outcome_failed = Callback::new(move |message: String| {
+        error.set(message);
+        changed();
+    });
     let item = move |row: PlanRow| {
         let can_update =
             can_edit || (can_note && viewer_id.with_value(|v| *v == row.task.assignee_id));
@@ -201,42 +193,46 @@ pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl Int
                 today=today.get_value()
                 can_update=can_update
                 on_saved=on_saved
+                on_outcome=on_outcome
+                on_outcome_failed=on_outcome_failed
             />
         }
     };
 
-    let open_list = move || {
-        let (open, closed) = rows.get();
-        if open.is_empty() && closed.is_empty() {
-            let message = if loading.get() {
-                "Loading\u{2026}".to_string()
-            } else if !load_error.get().is_empty() {
-                load_error.get()
-            } else {
-                "No approved actions yet.".to_string()
-            };
-            return view! { <p class="py-4 text-sm text-slate-500">{message}</p> }.into_any();
-        }
-        view! {
-            <ul class="mt-4 mb-3 flex flex-col gap-3">{open.into_iter().map(item).collect::<Vec<_>>()}</ul>
-        }
-        .into_any()
+    let has_rows = move || rows.with(|(open, closed)| !open.is_empty() || !closed.is_empty());
+    let open_list = view! {
+        <Show
+            when=has_rows
+            fallback=move || {
+                let message = if loading.get() {
+                    "Loading\u{2026}".to_string()
+                } else if !load_error.get().is_empty() {
+                    load_error.get()
+                } else {
+                    "No approved actions yet.".to_string()
+                };
+                view! { <p class="py-4 text-sm text-slate-500">{message}</p> }
+            }
+        >
+            <ul class="mt-4 mb-3 flex flex-col gap-3">
+                <For each=move || rows.get().0 key=|row| row.clone() children=item />
+            </ul>
+        </Show>
     };
 
-    let closed_list = move || {
-        let closed = rows.get().1;
-        (!closed.is_empty()).then(|| {
-            let count = closed.len();
-            view! {
-                <details class="group border-t border-slate-800 pt-3">
-                    <summary class="flex min-h-10 cursor-pointer list-none items-center gap-2 font-bold text-[#4a4038] [&::-webkit-details-marker]:hidden">
-                        <svg class="h-4 w-4 transition-transform group-open:rotate-90" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
-                        {format!("Closed ({count})")}
-                    </summary>
-                    <ul class="mt-2 mb-2 flex flex-col gap-3">{closed.into_iter().map(item).collect::<Vec<_>>()}</ul>
-                </details>
-            }
-        })
+    let closed_count = move || rows.with(|(_, closed)| closed.len());
+    let closed_list = view! {
+        <Show when=move || closed_count() != 0>
+            <details class="group border-t border-slate-800 pt-3">
+                <summary class="flex min-h-10 cursor-pointer list-none items-center gap-2 font-bold text-[#4a4038] [&::-webkit-details-marker]:hidden">
+                    <svg class="h-4 w-4 transition-transform group-open:rotate-90" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
+                    {move || format!("Closed ({})", closed_count())}
+                </summary>
+                <ul class="mt-2 mb-2 flex flex-col gap-3">
+                    <For each=move || rows.get().1 key=|row| row.clone() children=item />
+                </ul>
+            </details>
+        </Show>
     };
 
     let summary = move || {
@@ -276,9 +272,7 @@ pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl Int
             <Show when=move || !error.get().is_empty()>
                 <p role="alert" class="mt-3 text-sm text-rose-300">{move || error.get()}</p>
             </Show>
-            <Show when=move || {
-                !load_error.get().is_empty() && rows.with(|(open, closed)| !open.is_empty() || !closed.is_empty())
-            }>
+            <Show when=move || !load_error.get().is_empty() && has_rows()>
                 <p role="alert" class="mt-3 text-sm text-rose-300">{move || load_error.get()}</p>
             </Show>
             {open_list}
@@ -300,6 +294,8 @@ fn TaskItem(
     today: String,
     can_update: bool,
     on_saved: Callback<()>,
+    on_outcome: Callback<(String, TaskOutcome, String)>,
+    on_outcome_failed: Callback<String>,
 ) -> impl IntoView {
     let PlanRow { title, added, task } = row;
     let panel = RwSignal::new(Panel::Closed);
@@ -352,12 +348,22 @@ fn TaskItem(
             return;
         }
         busy.set(true);
-        let request = record_task_outcome(
-            task_id.get_value(),
-            outcome.get_untracked(),
-            outcome_notes.get_untracked(),
-        );
-        spawn_local(async move { finish(request.await) });
+        let id = task_id.get_value();
+        let chosen = outcome.get_untracked();
+        let notes = outcome_notes.get_untracked();
+        let request = record_task_outcome(id.clone(), chosen, notes.clone());
+        spawn_local(async move {
+            let result = request.await;
+            let _ = busy.try_set(false);
+            match result {
+                Ok(()) => {
+                    let _ = on_outcome.try_run((id, chosen, notes));
+                }
+                Err(e) => {
+                    let _ = on_outcome_failed.try_run(err_text(e));
+                }
+            }
+        });
     };
 
     let due = task.follow_up_on.clone();

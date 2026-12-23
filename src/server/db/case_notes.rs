@@ -376,7 +376,8 @@ pub async fn page(
                  AND to_tsvector('simple', concat_ws(' ', n.body, n.narrative, n.purpose,
                         n.client_reported_info, n.verified_observed_info, n.actions_taken,
                         n.outcome_response, n.progress_barriers, n.urgency_details, n.next_steps,
-                        n.participant_summary, n.location)) @@ plainto_tsquery('simple', $10)))";
+                        n.participant_summary, n.location)) @@ plainto_tsquery('simple', $10)))
+        AND (NOT $11 OR n.author_user_id = $2)";
 
     let count_sql = format!("SELECT count(*) FROM case_notes n WHERE {WHERE}");
     let total: i64 = sqlx::query_scalar(&count_sql)
@@ -390,6 +391,7 @@ pub async fn page(
         .bind(state)
         .bind(urgency)
         .bind(&filters.keyword)
+        .bind(filters.mine_only)
         .fetch_one(pool())
         .await?;
 
@@ -407,7 +409,7 @@ pub async fn page(
          WHERE {WHERE}
          ORDER BY COALESCE(n.activity_date, NULLIF(left(n.created_at, 10), '')::date) DESC NULLS LAST,
                   n.seq DESC
-         LIMIT $11 OFFSET $12"
+         LIMIT $12 OFFSET $13"
     );
     let rows = sqlx::query_as::<_, CaseNoteListRow>(&rows_sql)
         .bind(case_id)
@@ -420,6 +422,7 @@ pub async fn page(
         .bind(state)
         .bind(urgency)
         .bind(&filters.keyword)
+        .bind(filters.mine_only)
         .bind(limit)
         .bind(offset)
         .fetch_all(pool())

@@ -22,6 +22,7 @@ pub mod components {
     pub mod ai_case;
     pub mod autosave;
     pub mod case_contacts;
+    pub mod case_needs_you;
     pub mod case_number;
     pub mod case_overview;
     pub mod case_plan;

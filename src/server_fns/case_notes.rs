@@ -868,6 +868,8 @@ pub struct CaseNoteListFilters {
     pub urgency: Option<UrgencyFilter>,
     #[serde(default)]
     pub keyword: String,
+    #[serde(default)]
+    pub mine_only: bool,
 }
 
 impl CaseNoteListFilters {
@@ -880,6 +882,7 @@ impl CaseNoteListFilters {
             state: self.state,
             urgency: self.urgency,
             keyword: normalize_space(&self.keyword),
+            mine_only: self.mine_only,
         }
     }
 
