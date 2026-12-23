@@ -266,10 +266,12 @@ pub async fn update_referral_status(
     referral_id: String,
     status: ReferralStatus,
     note: String,
+    follow_up_on: String,
 ) -> Result<(), ServerFnError> {
     use crate::server::db::case_closing;
     use crate::server::permissions::require_user;
-    use crate::server_fns::crm::clean_text;
+    use crate::server_fns::case_plan::reject_past;
+    use crate::server_fns::crm::{clean_date, clean_text};
 
     let user = require_user().await?;
     crate::server_fns::crm::require_staff(&user)?;
@@ -282,11 +284,14 @@ pub async fn update_referral_status(
         return Err(not_found());
     }
     let note = clean_text(&note, "note", MAX_REFERRAL_NOTE).map_err(ServerFnError::new)?;
+    let follow_up_on = clean_date(&follow_up_on, "follow-up date").map_err(ServerFnError::new)?;
+    reject_past(&follow_up_on, "The follow-up date")?;
     case_closing::set_referral_status(
         &referral_id,
         &case_id,
         status,
         &note,
+        &follow_up_on,
         &user.id,
         &user.full_name(),
     )

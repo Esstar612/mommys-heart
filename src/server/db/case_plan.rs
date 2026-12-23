@@ -332,6 +332,64 @@ pub(crate) async fn record_outcome_in(
     .await
 }
 
+pub(crate) async fn reopen_task_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    task_id: &str,
+    case_id: &str,
+    follow_up_on: &str,
+    actor: &str,
+) -> Result<(), sqlx::Error> {
+    let closed: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT a.title, a.source_kind, t.outcome
+         FROM case_tasks t JOIN case_plan_actions a ON a.id = t.action_id
+         WHERE t.id = $1 FOR UPDATE OF t",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((title, source_kind, outcome)) = closed else {
+        return Err(sqlx::Error::Protocol("This task no longer exists.".into()));
+    };
+    sqlx::query(
+        "UPDATE case_tasks SET
+             outcome = '', outcome_notes = '', outcome_recorded_by = '',
+             outcome_recorded_on = NULL, follow_up_on = $2::date
+         WHERE id = $1",
+    )
+    .bind(task_id)
+    .bind(follow_up_on)
+    .execute(&mut **tx)
+    .await?;
+    let Some(previous) = TaskOutcome::from_slug(&outcome) else {
+        return Ok(());
+    };
+    let task = OpenTask { title, source_kind };
+    audit::record_in_transaction_with_visibility(
+        tx,
+        audit::Entity::Case,
+        case_id,
+        actor,
+        &format!("task: {}", task.audit_label()),
+        previous.label(),
+        "Active",
+        Visibility::VolunteerOnly,
+    )
+    .await
+}
+
+pub(crate) async fn restate_outcome_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    task_id: &str,
+    notes: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE case_tasks SET outcome_notes = $2 WHERE id = $1 AND outcome <> ''")
+        .bind(task_id)
+        .bind(notes)
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
+}
+
 #[derive(sqlx::FromRow)]
 struct OpenTask {
     title: String,

@@ -3,6 +3,7 @@ use leptos::task::spawn_local;
 
 use crate::components::design::{Icon, StatusPill, Tone, BTN_SM, FIELD, LBL};
 use crate::components::legal_memos::ERRTEXT;
+use crate::helpers::dates::today;
 use crate::server_fns::case_closing::{update_referral_status, ReferralStatus};
 use crate::server_fns::err_text;
 
@@ -41,11 +42,18 @@ pub fn ReferralStatusEditor(
     let saved_note = RwSignal::new(note.clone());
     let picked = RwSignal::new(status.slug().to_string());
     let reason = RwSignal::new(note);
+    let follow_up_on = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let select_id = StoredValue::new(format!("referral-status-{referral_id}"));
     let note_id = StoredValue::new(format!("referral-note-{referral_id}"));
+    let date_id = StoredValue::new(format!("referral-follow-up-{referral_id}"));
     let id = StoredValue::new(referral_id);
+
+    let reopening = move || {
+        current.get().is_final()
+            && ReferralStatus::from_slug(&picked.get()).is_some_and(|s| !s.is_final())
+    };
 
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -59,13 +67,19 @@ pub fn ReferralStatusEditor(
         error.set(String::new());
         let referral_id = id.get_value();
         let text = reason.get_untracked();
+        let date = if untrack(reopening) {
+            follow_up_on.get_untracked()
+        } else {
+            String::new()
+        };
         spawn_local(async move {
-            let result = update_referral_status(referral_id, next, text.clone()).await;
+            let result = update_referral_status(referral_id, next, text.clone(), date).await;
             let _ = busy.try_set(false);
             match result {
                 Ok(()) => {
                     let _ = current.try_set(next);
                     let _ = saved_note.try_set(text);
+                    let _ = follow_up_on.try_set(String::new());
                 }
                 Err(e) => {
                     let _ = error.try_set(err_text(e));
@@ -76,7 +90,7 @@ pub fn ReferralStatusEditor(
 
     view! {
         {move || referral_status_pill(current.get(), &saved_note.get())}
-        <Show when=move || can_update && !current.get().is_final()>
+        <Show when=move || can_update>
             <details class="w-full">
                 <summary class="cursor-pointer text-[13px] font-semibold text-primary-300">"Update"</summary>
                 <form on:submit=save class="mt-2 flex flex-wrap items-end gap-2">
@@ -90,6 +104,12 @@ pub fn ReferralStatusEditor(
                         <label for=note_id.get_value() class=LBL>"Reason or note"</label>
                         <input id=note_id.get_value() class=PANEL_INPUT bind:value=reason placeholder="For example: waitlist" />
                     </div>
+                    <Show when=reopening>
+                        <div class=FIELD>
+                            <label for=date_id.get_value() class=LBL>"Follow up on"</label>
+                            <input id=date_id.get_value() type="date" required min=today() class=PANEL_INPUT bind:value=follow_up_on />
+                        </div>
+                    </Show>
                     <button type="submit" class=BTN_SM prop:disabled=move || busy.get()>
                         {move || if busy.get() { "Saving\u{2026}" } else { "Save" }}
                     </button>
