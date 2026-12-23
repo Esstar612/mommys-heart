@@ -430,7 +430,7 @@ pub fn CaseOverview(
                 {items
                     .into_iter()
                     .map(|d| view! {
-                        <li><A href=d.href attr:class=LINK>{d.line}</A></li>
+                        <li class="truncate"><A href=d.href attr:class=LINK>{d.line}</A></li>
                     })
                     .collect_view()}
             </ul>
@@ -779,7 +779,7 @@ pub fn CaseOverview(
     };
 
     view! {
-        <div class="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
+        <div class="grid items-start gap-7 xl:grid-cols-[minmax(0,1fr)_300px]">
             <div class="min-w-0 space-y-6">
                 {needs_you}
                 {show_plan.then(|| view! { <CasePlanCard case_id=case_sv.get_value() can_edit=can_edit_plan can_note=can_note_plan /> })}

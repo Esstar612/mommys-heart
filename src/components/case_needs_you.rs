@@ -11,8 +11,8 @@ use crate::state::now_stamp;
 
 pub const TILE: &str = "flex min-w-0 flex-col gap-2.5 rounded-[20px] border p-5";
 pub const TILE_ICON: &str = "inline-flex h-[42px] w-[42px] items-center justify-center rounded-full";
-pub const TILE_TITLE: &str = "text-base font-bold leading-snug text-slate-200";
-pub const TILE_TEXT: &str = "text-sm";
+pub const TILE_TITLE: &str = "text-base font-bold leading-[1.55] text-slate-200";
+pub const TILE_TEXT: &str = "text-[13.5px] leading-[21px]";
 pub const TILE_BUTTON: &str = "mt-auto self-start";
 const BADGE: &str = "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[12.5px] font-semibold";
 
@@ -173,7 +173,7 @@ pub fn YourTasks(tasks: RwSignal<Vec<MyTask>>, refresh: PlanRefresh) -> impl Int
                                 />
                                 <label for=checkbox_id class="min-w-0 flex-1 cursor-pointer">
                                     <span class="block font-semibold">{task.title.clone()}</span>
-                                    <span class="mt-0.5 block text-sm text-slate-500">{format!("{}{when}", task.from)}</span>
+                                    <span class="mt-0.5 block text-[13.5px] text-slate-500">{format!("{}{when}", task.from)}</span>
                                 </label>
                                 {badge}
                             </li>
