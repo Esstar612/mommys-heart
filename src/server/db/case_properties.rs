@@ -325,9 +325,10 @@ pub fn clean(properties: Vec<CaseProperty>) -> Vec<CaseProperty> {
 pub async fn replace(
     case_id: &str,
     visibility: Visibility,
+    loaded: Vec<CaseProperty>,
     properties: Vec<CaseProperty>,
     actor: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     use crate::helpers::case_questionnaires::is_questionnaire_section;
 
     // The submitted visibility wins over whatever each row claims: this call
@@ -350,6 +351,15 @@ pub async fn replace(
         .execute(&mut *tx)
         .await?;
     let existing = get_at(&mut *tx, case_id, visibility).await?;
+    let editable = |p: &&CaseProperty| !is_questionnaire_section(&p.section);
+    let unchanged_since_load = existing
+        .iter()
+        .filter(editable)
+        .map(|p| (&p.key, &p.value, &p.section))
+        .eq(loaded.iter().filter(editable).map(|p| (&p.key, &p.value, &p.section)));
+    if !unchanged_since_load {
+        return Ok(false);
+    }
     let mut replacement = cleaned;
     replacement.extend(
         existing
@@ -382,7 +392,7 @@ pub async fn replace(
         )
         .await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The properties a case holds at one visibility, in display order.

@@ -1137,6 +1137,7 @@ pub fn CaseDetail(
     let case_status_input_id = StoredValue::new(format!("case-status-{case_id}"));
 
     let edit_props: RwSignal<Vec<PropRow>> = RwSignal::new(Vec::new());
+    let edit_loaded_props: StoredValue<Vec<CaseProperty>> = StoredValue::new(Vec::new());
     let props_error = RwSignal::new(String::new());
     let row_seq = RwSignal::new(0usize);
 
@@ -1221,6 +1222,7 @@ pub fn CaseDetail(
             owner_picker_open.set(false);
             edit_error.set(String::new());
             props_error.set(String::new());
+            edit_loaded_props.set_value(c.properties.clone());
             edit_props.set(
                 c.properties
                     .iter()
@@ -1253,6 +1255,7 @@ pub fn CaseDetail(
         let owner = edit_owner.get_untracked();
         let can_see_restricted = state.is_volunteer_or_admin();
         let properties = edit_props.get_untracked();
+        let loaded_properties = edit_loaded_props.get_value();
         if saving.get_untracked() {
             return;
         }
@@ -1260,6 +1263,42 @@ pub fn CaseDetail(
         spawn_local(async move {
             let saved = async {
                 if can_edit {
+                    for visibility in Visibility::ALL.into_iter().rev() {
+                        if visibility.is_restricted() && !can_see_restricted {
+                            continue;
+                        }
+                        let rows = properties
+                            .iter()
+                            .filter(|row| row.visibility == visibility)
+                            .map(|row| CaseProperty {
+                                key: row.key.get_untracked(),
+                                value: row.value.get_untracked(),
+                                section: row.section.get_untracked(),
+                                visibility,
+                            })
+                            .collect();
+                        let loaded = loaded_properties
+                            .iter()
+                            .filter(|p| p.visibility == visibility)
+                            .cloned()
+                            .collect();
+                        if let Err(e) = case_properties::set_case_properties(
+                            case_id.clone(),
+                            visibility,
+                            loaded,
+                            rows,
+                        )
+                        .await
+                        {
+                            let message = err_text(e);
+                            if message == case_properties::CASE_INFO_CHANGED_ERROR {
+                                edit_error.set(message);
+                            } else {
+                                props_error.set(message);
+                            }
+                            return false;
+                        }
+                    }
                     if let Err(e) = cases::set_case_name(case_id.clone(), name).await {
                         edit_error.set(err_text(e));
                         return false;
@@ -1275,29 +1314,6 @@ pub fn CaseDetail(
                     if is_site_admin {
                         if let Err(e) = cases::set_case_owner(case_id.clone(), owner).await {
                             edit_error.set(err_text(e));
-                            return false;
-                        }
-                    }
-
-                    for visibility in Visibility::ALL {
-                        if visibility.is_restricted() && !can_see_restricted {
-                            continue;
-                        }
-                        let rows = properties
-                            .iter()
-                            .filter(|row| row.visibility == visibility)
-                            .map(|row| CaseProperty {
-                                key: row.key.get_untracked(),
-                                value: row.value.get_untracked(),
-                                section: row.section.get_untracked(),
-                                visibility,
-                            })
-                            .collect();
-                        if let Err(e) =
-                            case_properties::set_case_properties(case_id.clone(), visibility, rows)
-                                .await
-                        {
-                            props_error.set(err_text(e));
                             return false;
                         }
                     }

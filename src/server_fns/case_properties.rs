@@ -79,10 +79,14 @@ pub async fn list_questionnaire_submissions(
         .map_err(ServerFnError::new)
 }
 
+pub const CASE_INFO_CHANGED_ERROR: &str =
+    "Someone changed this case information while you were editing. Copy anything you need, then reload to see the latest version.";
+
 #[server(prefix = "/api")]
 pub async fn set_case_properties(
     case_id: String,
     visibility: Visibility,
+    loaded: Vec<CaseProperty>,
     properties: Vec<CaseProperty>,
 ) -> Result<(), ServerFnError> {
     use crate::server::db::case_properties;
@@ -92,9 +96,13 @@ pub async fn set_case_properties(
     let user = require_user().await?;
     require_cap(&user, &case_id, CaseCapability::AddNotes).await?;
     require_visibility(&user, visibility)?;
-    case_properties::replace(&case_id, visibility, properties, &user.full_name())
-        .await
-        .map_err(ServerFnError::new)?;
+    let saved =
+        case_properties::replace(&case_id, visibility, loaded, properties, &user.full_name())
+            .await
+            .map_err(ServerFnError::new)?;
+    if !saved {
+        return Err(ServerFnError::new(CASE_INFO_CHANGED_ERROR));
+    }
     crate::server::notifications::notify_case(
         case_id,
         user.id.clone(),
