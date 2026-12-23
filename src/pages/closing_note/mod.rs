@@ -1,4 +1,5 @@
 mod editor;
+mod filed;
 mod read;
 
 use leptos::prelude::*;
@@ -23,6 +24,7 @@ use crate::server_fns::err_text;
 use crate::state::AppState;
 
 use editor::ClosingEditor;
+use filed::FiledCopy;
 use read::content_cards;
 
 pub(super) struct Section {
@@ -282,8 +284,9 @@ fn NoteView(
     let declining = note.declining();
     let pending = StoredValue::new(note.clone());
     let check = Callback::new(move |_: ()| {
-        let found =
-            pending.with_value(|n| problems_before_finalize(n.outcome, &n.content, declining));
+        let found = pending.with_value(|n| {
+            problems_before_finalize(n.outcome, &n.content, declining, n.has_referral())
+        });
         let ok = found.is_empty();
         problems.set(found);
         ok
@@ -297,7 +300,16 @@ fn NoteView(
         finalizing.set(true);
         message.set(String::new());
         spawn_local(async move {
-            match finalize_closing_note(n.id, n.outcome, n.content, n.revision).await {
+            match finalize_closing_note(
+                n.id,
+                n.outcome,
+                n.outcome,
+                n.content,
+                n.revision,
+                n.referral_revision,
+                n.case_status,
+            )
+            .await {
                 Ok(()) => {
                     let _ = on_changed.try_run(());
                 }
@@ -317,11 +329,12 @@ fn NoteView(
         if busy.get_untracked() {
             return;
         }
-        let (id, case_id) = pending.with_value(|n| (n.id.clone(), n.case_id.clone()));
+        let (id, case_id, revision) =
+            pending.with_value(|n| (n.id.clone(), n.case_id.clone(), n.revision.clone()));
         deleting.set(true);
         message.set(String::new());
         spawn_local(async move {
-            match delete_closing_note_draft(id).await {
+            match delete_closing_note_draft(id, revision).await {
                 Ok(()) => {
                     let href = back_href(&case_id);
                     navigate.try_with_value(|go| go(&href, Default::default()));
@@ -368,6 +381,9 @@ fn NoteView(
 
     let pills = state_pills(&note);
     let cards = content_cards(&note);
+    let filed = finalized.then(|| {
+        view! { <FiledCopy note_id=note.id.clone() case_id=note.case_id.clone() can_file=note.can_file /> }
+    });
     view! {
         <PageHeader back_href=back_href(&note.case_id) back_label=back_label(&note)>
             <h1 class=SERIF_H1>"Closing note"</h1>
@@ -390,6 +406,7 @@ fn NoteView(
             </div>
         </Show>
         <div class="flex min-w-0 flex-col gap-4">
+            {filed}
             {cards}
             {(deletable || finalize.is_some()).then(|| view! {
                 <div class="flex flex-wrap items-start justify-end gap-2">

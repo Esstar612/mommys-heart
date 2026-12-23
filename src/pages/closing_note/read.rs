@@ -1,9 +1,11 @@
 use leptos::prelude::*;
 
+use leptos_router::components::A;
+
 use super::section_card;
-use crate::components::design::{HINT, MUTED};
+use crate::components::design::{BTN_SM, HINT, MUTED};
 use crate::helpers::format::date_long;
-use crate::server_fns::closing_notes::{ClosingNote, NoteState, ServiceKind};
+use crate::server_fns::closing_notes::{CloseOutcome, ClosingNote, NoteState, ServiceKind};
 
 fn or_none(value: &str) -> String {
     if value.trim().is_empty() {
@@ -23,6 +25,58 @@ fn rows(items: Vec<(&'static str, String)>) -> AnyView {
                 })
                 .collect_view()}
         </dl>
+    }
+    .into_any()
+}
+
+pub(super) fn referral_panel(
+    note: &ClosingNote,
+    outcome: impl Into<Signal<Option<CloseOutcome>>>,
+) -> AnyView {
+    let outcome = outcome.into();
+    let finalized = note.state == NoteState::Finalized;
+    let referrals = StoredValue::new(note.referrals.clone());
+    let close_href = format!("/cases/{}/close", note.case_id);
+    let can_change = note.can_finalize;
+    let wanted = move || outcome.get().is_some_and(CloseOutcome::is_referral);
+    view! {
+        <Show when=move || wanted() || referrals.with_value(|r| !r.is_empty())>
+            <div class="mt-4 rounded-[14px] border border-peach-200 bg-peach-50 px-4 py-3">
+                <p class="font-bold">"Referral"</p>
+                {move || {
+                    let list = referrals.get_value();
+                    if list.is_empty() {
+                        return view! { <p class=format!("{MUTED} text-[14px]")>"Who the client is being referred to isn't recorded yet."</p> }.into_any();
+                    }
+                    list.into_iter()
+                        .map(|r| view! {
+                            <div class="mt-1.5 flex flex-wrap items-center gap-2">
+                                <span class="min-w-0 flex-[1_1_240px]">
+                                    <span class="block font-semibold">{r.provider_name.clone()}</span>
+                                    <span class=HINT>{r.summary()}</span>
+                                </span>
+                            </div>
+                        })
+                        .collect_view()
+                        .into_any()
+                }}
+                {(!finalized).then(|| view! {
+                    <Show when=move || !wanted()>
+                        <p class=format!("{HINT} mt-1.5")>"The outcome isn't a referral, so this referral is dropped when the note is finalized."</p>
+                    </Show>
+                    {if can_change {
+                        view! {
+                            <A href=close_href.clone() attr:class=format!("{BTN_SM} mt-2")>
+                                {move || if referrals.with_value(Vec::is_empty) { "Add referral details" } else { "Change referral details" }}
+                            </A>
+                        }
+                        .into_any()
+                    } else {
+                        view! { <p class=format!("{HINT} mt-1.5")>"Someone who can close this case records the referral in Close or decline this case."</p> }.into_any()
+                    }}
+                })}
+            </div>
+        </Show>
     }
     .into_any()
 }
@@ -148,8 +202,9 @@ pub(super) fn content_cards(note: &ClosingNote) -> AnyView {
         .into_any()
     };
 
+    let referral = referral_panel(note, Signal::stored(note.outcome));
     view! {
-        {section_card("outcome", rows(outcome))}
+        {section_card("outcome", view! { {rows(outcome)} {referral} }.into_any())}
         {section_card("services", services)}
         {section_card("safety", rows(safety))}
         {section_card("contact", rows(contact))}

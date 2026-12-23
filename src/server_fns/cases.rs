@@ -675,7 +675,7 @@ pub async fn set_case_status(case_id: String, status: CaseStatus) -> Result<(), 
     }
     if status == CaseStatus::Closed {
         return Err(ServerFnError::new(
-            "Close a case by finalizing its closing note on the Closing tab.",
+            "Close a case with Close or decline this case on the Closing tab.",
         ));
     }
     cases::set_status(&case_id, status, &user.full_name())

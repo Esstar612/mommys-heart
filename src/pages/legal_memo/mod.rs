@@ -30,6 +30,7 @@ use crate::server_fns::legal_memos::{
 use crate::state::AppState;
 
 use approved::{ChecksCard, Filed, HistoryCard, LockedCard};
+pub(crate) use approved::{FILING_CHECKS, FILING_CHECK_DELAY, SIDE_H2, SIDE_HEAD};
 use editor::MemoEditor;
 use read::{content_cards, header_card};
 use review::{ReviewPanel, WithdrawButton};
