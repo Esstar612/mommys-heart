@@ -31,6 +31,7 @@ pub mod case_team;
 pub mod cases;
 pub mod channel_notifications;
 pub mod channels;
+pub mod client_uploads;
 pub mod closing_notes;
 pub mod contact_directory;
 pub mod contact_mail;

@@ -1,23 +1,8 @@
 //! Case documents in a SharePoint document library (SSR only).
 //!
-//! Case files live in a SharePoint document library, not in this database. Each
-//! case gets a folder there, mirroring the standing tree in
-//! [`NEW_CASE_FOLDERS`](crate::helpers::new_case_folders::NEW_CASE_FOLDERS), and
-//! people reach it either through the case page (which renders the folder with
-//! the app's own credentials) or in SharePoint itself (through a sharing
-//! invitation the app issues on their behalf).
-//!
 //! Postgres keeps exactly two things: where a case's folder is, and which
 //! invitations we issued. Everything else is read live, so there is no mirror
 //! to drift.
-//!
-//! # The two audiences
-//!
-//! A case's top-level folders each declare an audience — volunteer-only or
-//! shared with the client. That distinction is real access control, so
-//! **invitations are issued per top-level folder, never on the case root**: a
-//! volunteer is invited to all of them, a client only to the shared ones.
-//! [`sync_case_access`] is the only thing that issues or withdraws them.
 //!
 //! # Reaching the library
 //!
@@ -36,8 +21,6 @@ pub use sync::sync_case_access;
 
 use std::sync::OnceLock;
 
-use crate::helpers::new_case_folders::NEW_CASE_FOLDERS;
-use crate::helpers::visibility::Visibility;
 use crate::server::config::SharePointConfig;
 
 /// The process-wide store, chosen once at startup by [`init`].
@@ -58,6 +41,7 @@ pub struct DocumentEntry {
     pub modified_by: String,
     /// Browser link to the item in SharePoint. May be empty for the local store.
     pub web_url: String,
+    pub item_id: String,
 }
 
 /// A folder that was created or found, and where to reach it.
@@ -71,6 +55,19 @@ pub struct FolderRef {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrantedPermission {
     pub permission_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemPermission {
+    pub permission_id: String,
+    pub emails: Vec<String>,
+    pub inherited: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewFile {
+    Created,
+    NameTaken,
 }
 
 /// Read access, or read and write.
@@ -146,6 +143,14 @@ pub trait DocumentStore: Send + Sync {
         content_type: &str,
     ) -> Result<(), String>;
 
+    async fn create_file(
+        &self,
+        parent_id: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> Result<NewFile, String>;
+
     /// The full bytes of a file, with its content type.
     async fn download(&self, item_id: &str) -> Result<(Vec<u8>, String), String>;
 
@@ -160,6 +165,8 @@ pub trait DocumentStore: Send + Sync {
         role: DocumentRole,
     ) -> Result<GrantedPermission, String>;
 
+    async fn list_permissions(&self, item_id: &str) -> Result<Vec<ItemPermission>, String>;
+
     /// Withdraw a permission. A permission that is already gone is success.
     async fn revoke(&self, item_id: &str, permission_id: &str) -> Result<(), String>;
 
@@ -167,14 +174,7 @@ pub trait DocumentStore: Send + Sync {
     fn describe(&self) -> String;
 }
 
-/// The top-level folder every case note's filed document is written to.
-///
-/// Named here rather than spelled out at each use because three things have to
-/// agree on it: the standing tree in
-/// [`NEW_CASE_FOLDERS`](crate::helpers::new_case_folders::NEW_CASE_FOLDERS),
-/// the filing code that writes into it, and the paths the browser addresses
-/// those documents by.
-pub const CASE_NOTES_FOLDER: &str = "Case Notes";
+pub const CASE_NOTES_FOLDER: &str = crate::helpers::new_case_folders::CASE_NOTES;
 
 /// The folder inside a volunteer's own folder their resume is filed in.
 pub const RESUME_FOLDER: &str = "Resume";
@@ -246,7 +246,7 @@ pub const MAX_NAME_LEN: usize = 60;
 
 /// How deep the tree may go below a case root, counting a top-level folder as
 /// level 1. A cap keeps the breadcrumb readable and bounds path resolution.
-pub const MAX_DEPTH: usize = 6;
+pub const MAX_DEPTH: usize = 8;
 
 /// Check one path segment — a folder or file name — returning it trimmed.
 ///
@@ -296,20 +296,6 @@ pub fn clean_relative_path(raw: &str) -> Result<Vec<String>, String> {
         return Err("That folder is nested too deeply.".to_string());
     }
     Ok(segments)
-}
-
-/// The audience of a case-relative path: the audience of the top-level folder
-/// it starts in.
-///
-/// `None` for the case root itself, which belongs to no single audience — which
-/// is why listing the root returns only the top-level folders the caller may
-/// see, rather than being gated as a whole.
-pub fn visibility_of(segments: &[String]) -> Option<Visibility> {
-    let first = segments.first()?;
-    NEW_CASE_FOLDERS
-        .iter()
-        .find(|spec| spec.name.eq_ignore_ascii_case(first))
-        .map(|spec| spec.visibility)
 }
 
 /// The folder name a case is filed under, e.g. `Smith intake (c-12)`.

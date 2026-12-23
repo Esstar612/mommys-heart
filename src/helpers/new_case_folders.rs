@@ -1,79 +1,286 @@
-//! The folder tree every new case starts with — the filing scheme a volunteer
-//! opens a case expecting to see.
-//!
-//! Like [`new_case_fields`](crate::helpers::new_case_fields), this list lives in
-//! code on purpose: it is small, applies org-wide, and changes by deploy rather
-//! than at runtime. Adding, renaming, or reordering a folder is a one-line edit
-//! here — never a schema change, because a case's folders are ordinary rows.
-//!
-//! Only the top-level folders name an audience. Everything inside one inherits
-//! it, which is the same rule the database enforces: a file's folder is what
-//! decides who can see it.
-
-use crate::helpers::visibility::Visibility;
-
-/// One folder a new case starts with, and the folders inside it.
-pub struct NewCaseFolder {
+pub struct Folder {
     pub name: &'static str,
-    /// Who may see what goes in here. The children inherit it.
-    pub visibility: Visibility,
-    pub children: &'static [&'static str],
+    pub children: &'static [Folder],
 }
 
-pub const STRATEGY_NOTES: &str = "Strategy Notes";
+const fn leaf(name: &'static str) -> Folder {
+    Folder {
+        name,
+        children: &[],
+    }
+}
 
-/// The folders every new case is created with, in display order.
-pub const NEW_CASE_FOLDERS: &[NewCaseFolder] = &[
-    NewCaseFolder {
-        name: "Case Notes",
-        // Volunteer-only, because this is where a finalized Case Note's filed
-        // document lands. Structured Case Notes are staff-only records (the
-        // server refuses to show a client one at all), and audience is decided
-        // by the top-level folder — so a shared folder here would hand the
-        // client the team's working record.
-        visibility: Visibility::VolunteerOnly,
-        children: &[],
-    },
-    NewCaseFolder {
-        name: "Closing",
-        visibility: Visibility::VolunteerOnly,
-        children: &[],
-    },
-    NewCaseFolder {
-        name: "Intake",
-        visibility: Visibility::VolunteerOnly,
-        children: &[
-            "Service Agreement",
-            "Prospective Client Application",
-            "Intake Summary",
-            "Zoom Video",
-            "Legal Memo",
-        ],
-    },
-    NewCaseFolder {
-        name: "Social Services",
-        visibility: Visibility::Shared,
-        children: &[],
-    },
-    NewCaseFolder {
-        name: STRATEGY_NOTES,
-        visibility: Visibility::Shared,
-        children: &[],
-    },
-    NewCaseFolder {
-        name: "Client Emails and Text Messages",
-        visibility: Visibility::Shared,
-        children: &[],
-    },
-    NewCaseFolder {
-        name: "Supporting Documents",
-        visibility: Visibility::Shared,
-        children: &[
-            "Court Orders",
-            "Petitions and Motions",
-            "Orders of Protection",
-            "Police Reports",
-            "Other",
-        ],
-    },
+const fn node(name: &'static str, children: &'static [Folder]) -> Folder {
+    Folder { name, children }
+}
+
+pub const CASE_NOTES: &str = "Case Notes";
+pub const LEGAL_MEMO: &[&str] = &[
+    "Services",
+    "Legal",
+    "Family and matrimonial law",
+    "Legal memo",
 ];
+pub const STRATEGY_NOTES: &[&str] = &[
+    "Services",
+    "Legal",
+    "Family and matrimonial law",
+    "Strategy notes",
+];
+
+pub const NEW_CASE_FOLDERS: &[Folder] = &[
+    leaf(CASE_NOTES),
+    node(
+        "Client Communications",
+        &[
+            leaf("Emails"),
+            leaf("Letters or correspondence"),
+            leaf("Other communications"),
+            leaf("Text messages"),
+        ],
+    ),
+    node(
+        "Closing",
+        &[
+            leaf("Closing note and case closing summary"),
+            leaf("Final correspondence"),
+            leaf("Final documents"),
+        ],
+    ),
+    node(
+        "Intake",
+        &[
+            leaf("Intake summary"),
+            leaf("Service agreement and application"),
+            leaf("Video interview recording"),
+        ],
+    ),
+    node(
+        "Other documents",
+        &[leaf("Miscellaneous and uncategorized")],
+    ),
+    node(
+        "Services",
+        &[
+            node(
+                "Career Building",
+                &[
+                    leaf("Career resources"),
+                    leaf("Education and training"),
+                    leaf("Employment"),
+                    leaf("Job applications and opportunities"),
+                    leaf("Other career-building records"),
+                    leaf("Referrals"),
+                    leaf("Résumé"),
+                ],
+            ),
+            node(
+                "Legal",
+                &[
+                    node(
+                        "Family and matrimonial law",
+                        &[
+                            leaf("ACS or CPS records"),
+                            leaf("Attorney and AFC documents"),
+                            node(
+                                "Court documents",
+                                &[
+                                    leaf("Court orders"),
+                                    leaf("Court transcripts"),
+                                    node(
+                                        "Petitions and Motions",
+                                        &[
+                                            leaf("Emergency OTSCs"),
+                                            leaf("Motions"),
+                                            leaf("Order to Show Causes"),
+                                            leaf("Petitions"),
+                                        ],
+                                    ),
+                                ],
+                            ),
+                            leaf("Evidence and exhibits"),
+                            leaf("Financial records"),
+                            leaf("Hospital and medical records"),
+                            leaf("Legal memo"),
+                            leaf("Mental health evaluations"),
+                            leaf("Other legal documents"),
+                            leaf("Other relevant documents"),
+                            leaf("Police reports"),
+                            leaf("Strategy notes"),
+                        ],
+                    ),
+                    node(
+                        "Immigration law",
+                        &[
+                            leaf("Applications and forms"),
+                            leaf("Identity and civil documents"),
+                            leaf("Notices and correspondence"),
+                            leaf("Other immigration documents"),
+                            leaf("Referrals and follow up"),
+                            leaf("Supporting documents"),
+                        ],
+                    ),
+                ],
+            ),
+            node(
+                "Social Services",
+                &[
+                    leaf("Benefits or public assistance"),
+                    leaf("Financial assistance"),
+                    leaf("Housing"),
+                    leaf("Mental Health and support services"),
+                    leaf("Other social-service records"),
+                    leaf("Referrals"),
+                ],
+            ),
+            node(
+                "Supervised Visitation & Safe Exchange",
+                &[
+                    leaf("Communications and follow up"),
+                    leaf("Flyers"),
+                    leaf("Incident reports"),
+                    leaf("Intake and safety planning"),
+                    leaf("Other program documents"),
+                    leaf("Scheduling and attendance"),
+                    leaf("Service agreements and consents"),
+                    node(
+                        "Supervised visitation records",
+                        &[leaf("Safe exchange records")],
+                    ),
+                ],
+            ),
+        ],
+    ),
+];
+
+pub const LEGACY_FOLDERS: &[&str] = &[
+    "Intake/Service Agreement",
+    "Intake/Prospective Client Application",
+    "Intake/Intake Summary",
+    "Intake/Zoom Video",
+    "Intake/Legal Memo",
+    "Social Services",
+    "Strategy Notes",
+    "Client Emails and Text Messages",
+    "Supporting Documents",
+    "Supporting Documents/Court Orders",
+    "Supporting Documents/Petitions and Motions",
+    "Supporting Documents/Orders of Protection",
+    "Supporting Documents/Police Reports",
+    "Supporting Documents/Other",
+];
+
+pub fn legacy_folders_for(path: &str) -> &'static [&'static str] {
+    let is = |segments: &[&str]| segments.join("/").eq_ignore_ascii_case(path);
+    if is(&["Services", "Legal"]) {
+        &["Supporting Documents", "Strategy Notes"]
+    } else if is(&["Client Communications"]) {
+        &["Client Emails and Text Messages"]
+    } else if is(&["Services", "Social Services"]) {
+        &["Social Services"]
+    } else if is(STRATEGY_NOTES) {
+        &["Strategy Notes"]
+    } else if is(LEGAL_MEMO) {
+        &["Intake/Legal Memo"]
+    } else {
+        &[]
+    }
+}
+
+pub fn folder_paths(folders: &[Folder]) -> Vec<Vec<&'static str>> {
+    fn walk(folders: &[Folder], prefix: &[&'static str], out: &mut Vec<Vec<&'static str>>) {
+        for folder in folders {
+            let mut path = prefix.to_vec();
+            path.push(folder.name);
+            out.push(path.clone());
+            walk(folder.children, &path, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(folders, &[], &mut out);
+    out
+}
+
+const FAMILY_LAW: &[&str] = &["Services", "Legal", "Family and matrimonial law"];
+const COURT_DOCUMENTS: &[&str] = &[
+    "Services",
+    "Legal",
+    "Family and matrimonial law",
+    "Court documents",
+];
+const PETITIONS_AND_MOTIONS: &[&str] = &[
+    "Services",
+    "Legal",
+    "Family and matrimonial law",
+    "Court documents",
+    "Petitions and Motions",
+];
+const IMMIGRATION: &[&str] = &["Services", "Legal", "Immigration law"];
+const CAREER: &[&str] = &["Services", "Career Building"];
+const SOCIAL_SERVICES: &[&str] = &["Services", "Social Services"];
+const OTHER: &[&str] = &["Other documents"];
+
+pub struct UploadCategory {
+    pub parent: &'static [&'static str],
+    pub name: &'static str,
+}
+
+const fn category(parent: &'static [&'static str], name: &'static str) -> UploadCategory {
+    UploadCategory { parent, name }
+}
+
+pub const CLIENT_UPLOAD_CATEGORIES: &[UploadCategory] = &[
+    category(COURT_DOCUMENTS, "Court orders"),
+    category(COURT_DOCUMENTS, "Court transcripts"),
+    category(PETITIONS_AND_MOTIONS, "Emergency OTSCs"),
+    category(PETITIONS_AND_MOTIONS, "Motions"),
+    category(PETITIONS_AND_MOTIONS, "Order to Show Causes"),
+    category(PETITIONS_AND_MOTIONS, "Petitions"),
+    category(FAMILY_LAW, "ACS or CPS records"),
+    category(FAMILY_LAW, "Attorney and AFC documents"),
+    category(FAMILY_LAW, "Evidence and exhibits"),
+    category(FAMILY_LAW, "Financial records"),
+    category(FAMILY_LAW, "Hospital and medical records"),
+    category(FAMILY_LAW, "Mental health evaluations"),
+    category(FAMILY_LAW, "Police reports"),
+    category(FAMILY_LAW, "Other legal documents"),
+    category(IMMIGRATION, "Applications and forms"),
+    category(IMMIGRATION, "Identity and civil documents"),
+    category(IMMIGRATION, "Notices and correspondence"),
+    category(IMMIGRATION, "Supporting documents"),
+    category(IMMIGRATION, "Other immigration documents"),
+    category(SOCIAL_SERVICES, "Benefits or public assistance"),
+    category(SOCIAL_SERVICES, "Financial assistance"),
+    category(SOCIAL_SERVICES, "Housing"),
+    category(SOCIAL_SERVICES, "Mental Health and support services"),
+    category(SOCIAL_SERVICES, "Other social-service records"),
+    category(CAREER, "Résumé"),
+    category(CAREER, "Education and training"),
+    category(CAREER, "Employment"),
+    category(CAREER, "Job applications and opportunities"),
+    category(CAREER, "Other career-building records"),
+    category(OTHER, "Miscellaneous and uncategorized"),
+];
+
+impl UploadCategory {
+    pub fn path(&self) -> String {
+        let mut segments = self.parent.to_vec();
+        segments.push(self.name);
+        segments.join("/")
+    }
+
+    pub fn group(&self) -> String {
+        self.parent
+            .iter()
+            .filter(|segment| **segment != "Services")
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" › ")
+    }
+}
+
+pub fn upload_category(path: &str) -> Option<&'static UploadCategory> {
+    CLIENT_UPLOAD_CATEGORIES
+        .iter()
+        .find(|category| category.path() == path)
+}

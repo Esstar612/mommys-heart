@@ -74,13 +74,14 @@ impl CaseTab {
     pub fn folder(self) -> Option<&'static str> {
         match self {
             CaseTab::Intake => Some("Intake"),
-            CaseTab::Legal => Some("Supporting Documents/Court Orders"),
-            CaseTab::ClientCommunications => Some("Client Emails and Text Messages"),
-            CaseTab::SocialServices => Some("Social Services"),
+            CaseTab::Legal => Some("Services/Legal"),
+            CaseTab::ClientCommunications => Some("Client Communications"),
+            CaseTab::SocialServices => Some("Services/Social Services"),
+            CaseTab::CareerBuilding => Some("Services/Career Building"),
             CaseTab::CaseNotes => Some("Case Notes"),
             CaseTab::OtherDocuments => Some(""),
             CaseTab::Closing => Some("Closing"),
-            CaseTab::Overview | CaseTab::CareerBuilding | CaseTab::Activity => None,
+            CaseTab::Overview | CaseTab::Activity => None,
         }
     }
 

@@ -42,7 +42,7 @@ pub async fn file_memo(memo_id: &str, version: i32) -> Result<(), FileError> {
     let bytes = crate::server::docx::render(&memo_blocks(&snapshot, &case_name, version))
         .map_err(FileError::Record)?;
     let file_name = memo_file_name(memo_id, &snapshot.title, version);
-    file_case_document(&snapshot.case_id, &MEMO_FOLDER, &file_name, bytes)
+    file_case_document(&snapshot.case_id, MEMO_FOLDER, &file_name, bytes)
         .await
         .map_err(FileError::Store)?;
     let relative_path = format!("{}/{file_name}", MEMO_FOLDER.join("/"));

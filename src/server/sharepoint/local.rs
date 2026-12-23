@@ -19,7 +19,10 @@ use std::path::{Component, Path, PathBuf};
 
 use tokio::sync::Mutex;
 
-use super::{DocumentEntry, DocumentRole, DocumentStore, FolderRef, GrantedPermission};
+use super::{
+    DocumentEntry, DocumentRole, DocumentStore, FolderRef, GrantedPermission, ItemPermission,
+    NewFile,
+};
 use crate::server::config::SharePointConfig;
 
 /// Where the on-disk store lives, under the build directory so it is disposable
@@ -154,6 +157,7 @@ impl DocumentStore for LocalStore {
                 modified: format_modified(&meta),
                 modified_by: String::new(),
                 web_url: format!("file://{}", item_path.display()),
+                item_id: self.id_of(&item_path),
             });
         }
         super::graph::sort_entries(&mut entries);
@@ -197,6 +201,34 @@ impl DocumentStore for LocalStore {
             .map_err(|e| format!("could not prepare that folder: {e}"))?;
         std::fs::write(parent.join(filename), bytes)
             .map_err(|e| format!("could not write '{filename}': {e}"))
+    }
+
+    async fn create_file(
+        &self,
+        parent_id: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+        _content_type: &str,
+    ) -> Result<NewFile, String> {
+        use std::io::Write;
+
+        let parent = self.resolve(parent_id)?;
+        std::fs::create_dir_all(&parent)
+            .map_err(|e| format!("could not prepare that folder: {e}"))?;
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(parent.join(filename))
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Ok(NewFile::NameTaken)
+            }
+            Err(e) => return Err(format!("could not write '{filename}': {e}")),
+        };
+        file.write_all(&bytes)
+            .map_err(|e| format!("could not write '{filename}': {e}"))?;
+        Ok(NewFile::Created)
     }
 
     async fn download(&self, item_id: &str) -> Result<(Vec<u8>, String), String> {
@@ -257,6 +289,24 @@ impl DocumentStore for LocalStore {
             role.slug()
         );
         Ok(GrantedPermission { permission_id })
+    }
+
+    async fn list_permissions(&self, item_id: &str) -> Result<Vec<ItemPermission>, String> {
+        let _guard = self.permissions_lock.lock().await;
+        Ok(self
+            .read_permissions()
+            .into_iter()
+            .filter(|p| p["item_id"].as_str() == Some(item_id))
+            .map(|p| ItemPermission {
+                permission_id: p["id"].as_str().unwrap_or_default().to_string(),
+                emails: p["email"]
+                    .as_str()
+                    .map(str::to_string)
+                    .into_iter()
+                    .collect(),
+                inherited: false,
+            })
+            .collect())
     }
 
     async fn revoke(&self, item_id: &str, permission_id: &str) -> Result<(), String> {
