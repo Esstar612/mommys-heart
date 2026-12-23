@@ -6,8 +6,7 @@ use crate::components::admin_case_team::CaseTeam;
 use crate::components::ai_case::{AiNeedsYouItem, AiOverview, AiPlanCard, AiSummaryCard};
 use crate::components::case_contacts::CaseContactsPanel;
 use crate::components::case_needs_you::{
-    load_my_tasks, Due, MyTask, PlanRefresh, YourTasks, TILE, TILE_BUTTON, TILE_ICON, TILE_TEXT,
-    TILE_TITLE,
+    tasks_for, Due, SharedPlan, YourTasks, TILE, TILE_BUTTON, TILE_ICON, TILE_TEXT, TILE_TITLE,
 };
 use crate::components::case_plan::CasePlanCard;
 use crate::components::case_questionnaires::intake_status;
@@ -68,6 +67,7 @@ pub fn CaseOverview(
     show_team: bool,
     can_edit_people: bool,
     show_plan: bool,
+    show_legal_drafts: bool,
     can_edit_plan: bool,
     can_note_plan: bool,
     on_open_intake: Callback<()>,
@@ -89,26 +89,35 @@ pub fn CaseOverview(
     let contacts_error = RwSignal::new(String::new());
     let managing_people = RwSignal::new(false);
     let ai = show_plan.then(|| AiOverview::new(case_id.clone()));
-    let plan_refresh = PlanRefresh(RwSignal::new(0));
-    provide_context(plan_refresh);
-    let my_tasks = RwSignal::new(Vec::<MyTask>::new());
+    let plan = show_plan.then(|| SharedPlan::new(case_id.clone()));
+    let my_tasks = Memo::new(move |_| {
+        plan.map(|plan| plan.actions.with(|a| tasks_for(a, &viewer_id.get_value())))
+            .unwrap_or_default()
+    });
     let memo_drafts = RwSignal::new(Vec::<LegalMemoSummary>::new());
     let closing_drafts = RwSignal::new(Vec::<ClosingNoteSummary>::new());
-    if show_plan {
+    let drafts_loading = RwSignal::new(show_legal_drafts);
+    let drafts_error = RwSignal::new(String::new());
+    if show_legal_drafts {
         let case_id = case_id.clone();
         spawn_local(async move {
-            if let Ok(found) = list_legal_memos(case_id.clone()).await {
-                let _ = memo_drafts.try_set(found);
+            match list_legal_memos(case_id.clone()).await {
+                Ok(found) => {
+                    let _ = memo_drafts.try_set(found);
+                }
+                Err(e) => {
+                    let _ = drafts_error.try_set(err_text(e));
+                }
             }
-            if let Ok(found) = list_closing_notes(case_id).await {
-                let _ = closing_drafts.try_set(found.notes);
+            match list_closing_notes(case_id).await {
+                Ok(found) => {
+                    let _ = closing_drafts.try_set(found.notes);
+                }
+                Err(e) => {
+                    let _ = drafts_error.try_set(err_text(e));
+                }
             }
-        });
-    }
-    if show_plan {
-        Effect::new(move |_| {
-            plan_refresh.0.track();
-            load_my_tasks(case_sv.get_value(), viewer_id.get_value(), my_tasks);
+            let _ = drafts_loading.try_set(false);
         });
     }
 
@@ -467,16 +476,27 @@ pub fn CaseOverview(
         parts.join(" \u{b7} ")
     };
 
+    let needs_loading = move || {
+        notes_loading.get() || drafts_loading.get() || plan.is_some_and(|plan| plan.loading.get())
+    };
+    let needs_error = move || {
+        [Some(notes_error), Some(drafts_error), plan.map(|plan| plan.error)]
+            .into_iter()
+            .flatten()
+            .map(|error| error.get())
+            .find(|error| !error.is_empty())
+            .unwrap_or_default()
+    };
     let needs_you = view! {
         <section aria-labelledby="needs-you-heading">
             <h2 id="needs-you-heading" class="font-serif text-2xl font-semibold text-slate-200">"What needs you today"</h2>
             <Show
-                when=move || { needs_count() > 0 }
+                when=move || { !needs_loading() && needs_count() > 0 }
                 fallback=move || {
-                    let message = if notes_loading.get() {
+                    let message = if needs_loading() {
                         "Loading\u{2026}".to_string()
-                    } else if !notes_error.get().is_empty() {
-                        notes_error.get()
+                    } else if !needs_error().is_empty() {
+                        needs_error()
                     } else {
                         "Nothing needs you on this case right now.".to_string()
                     };
@@ -484,10 +504,15 @@ pub fn CaseOverview(
                 }
             >
                 <p class="mt-0.5 text-slate-500">{needs_summary}</p>
+                <Show when=move || !needs_error().is_empty()>
+                    <p role="alert" class="mt-1 text-sm text-rose-300">{needs_error}</p>
+                </Show>
                 <div class="mt-3.5 space-y-3.5">
-                    <Show when=move || my_tasks.with(|t| !t.is_empty())>
-                        <YourTasks tasks=my_tasks refresh=plan_refresh />
-                    </Show>
+                    {plan.map(|plan| view! {
+                        <Show when=move || my_tasks.with(|t| !t.is_empty())>
+                            <YourTasks tasks=my_tasks plan=plan can_complete={can_edit_plan || can_note_plan} />
+                        </Show>
+                    })}
                     <Show when=move || { other_count() > 0 }>
                         <div class="grid grid-cols-[repeat(auto-fit,minmax(min(220px,100%),1fr))] gap-3.5">
                             {intake_item}
@@ -782,7 +807,7 @@ pub fn CaseOverview(
         <div class="grid items-start gap-7 xl:grid-cols-[minmax(0,1fr)_300px]">
             <div class="min-w-0 space-y-6">
                 {needs_you}
-                {show_plan.then(|| view! { <CasePlanCard case_id=case_sv.get_value() can_edit=can_edit_plan can_note=can_note_plan /> })}
+                {plan.map(|plan| view! { <CasePlanCard case_id=case_sv.get_value() plan=plan can_edit=can_edit_plan can_note=can_note_plan /> })}
                 {ai.map(|ai| view! {
                     <AiSummaryCard ai=ai />
                     <AiPlanCard ai=ai />

@@ -2824,6 +2824,7 @@ pub fn CaseDetail(
                     show_team=state.is_volunteer_or_admin()
                     can_edit_people=can_edit && has_information_management_access
                     show_plan=state.is_volunteer_or_admin()
+                    show_legal_drafts=state.is_volunteer_or_admin() && can_read_case_material
                     can_edit_plan=can_edit
                     can_note_plan=can_note
                     on_open_intake=Callback::new(move |_| select_tab.run(CaseTab::Intake))

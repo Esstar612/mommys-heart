@@ -1,11 +1,11 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::components::case_needs_you::PlanRefresh;
+use crate::components::case_needs_you::SharedPlan;
 use crate::components::case_overview::month_day;
 use crate::server_fns::case_plan::{
-    add_plan_action, list_case_plan, list_plan_assignees, log_task_attempt, record_task_outcome,
-    AttemptResult, CasePlanAction, CaseTask, PlanAssignee, TaskOutcome,
+    add_plan_action, list_plan_assignees, log_task_attempt, record_task_outcome, AttemptResult,
+    CaseTask, PlanAssignee, TaskOutcome,
 };
 use crate::server_fns::err_text;
 use crate::state::{now_stamp, AppState};
@@ -33,7 +33,12 @@ struct PlanRow {
 }
 
 #[component]
-pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl IntoView {
+pub fn CasePlanCard(
+    case_id: String,
+    plan: SharedPlan,
+    can_edit: bool,
+    can_note: bool,
+) -> impl IntoView {
     let state = expect_context::<AppState>();
     let viewer_id = StoredValue::new(
         state
@@ -42,49 +47,15 @@ pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl Int
             .unwrap_or_default(),
     );
     let case_sv = StoredValue::new(case_id);
-    let plan = RwSignal::new(Vec::<CasePlanAction>::new());
     let assignees = RwSignal::new(Vec::<PlanAssignee>::new());
     let adding = RwSignal::new(false);
     let saving_action = RwSignal::new(false);
-    let loading = RwSignal::new(true);
-    let load_error = RwSignal::new(String::new());
+    let loading = plan.loading;
+    let load_error = plan.error;
     let error = RwSignal::new(String::new());
     let today = StoredValue::new(now_stamp()[..10].to_string());
 
-    // Reloads also run after a save, when the card may already be gone, so
-    // nothing here assumes it is still mounted.
-    let reload = move || {
-        let Some(case_id) = case_sv.try_get_value() else {
-            return;
-        };
-        spawn_local(async move {
-            let found = list_case_plan(case_id).await;
-            let _ = loading.try_set(false);
-            match found {
-                Ok(found) => {
-                    let _ = plan.try_set(found);
-                    let _ = load_error.try_set(String::new());
-                }
-                Err(e) => {
-                    let _ = load_error.try_set(err_text(e));
-                }
-            }
-        })
-    };
-    let refresh = use_context::<PlanRefresh>();
-    let changed = move || match refresh {
-        Some(refresh) => refresh.bump(),
-        None => reload(),
-    };
-    match refresh {
-        Some(refresh) => {
-            Effect::new(move |_| {
-                refresh.0.track();
-                reload();
-            });
-        }
-        None => reload(),
-    }
+    let changed = move || plan.reload();
     if can_edit {
         let case_id = case_sv.get_value();
         spawn_local(async move {
@@ -102,7 +73,7 @@ pub fn CasePlanCard(case_id: String, can_edit: bool, can_note: bool) -> impl Int
     let rows = Memo::new(move |_| {
         let mut open = Vec::new();
         let mut closed = Vec::new();
-        for action in plan.get() {
+        for action in plan.actions.get() {
             let added = if action.source_label.is_empty() {
                 format!(
                     "Added by {}, {}",

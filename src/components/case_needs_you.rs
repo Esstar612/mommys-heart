@@ -5,7 +5,9 @@ use crate::components::change_log::days_from_civil;
 use crate::components::design::{icon, Icon};
 use crate::helpers::dates::parse_iso;
 use crate::helpers::format::month_day;
-use crate::server_fns::case_plan::{list_case_plan, record_task_outcome, TaskOutcome};
+use crate::server_fns::case_plan::{
+    list_case_plan, record_task_outcome, CasePlanAction, TaskOutcome,
+};
 use crate::server_fns::err_text;
 use crate::state::now_stamp;
 
@@ -17,15 +19,46 @@ pub const TILE_BUTTON: &str = "mt-auto self-start";
 const BADGE: &str = "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[12.5px] font-semibold";
 
 #[derive(Clone, Copy)]
-pub struct PlanRefresh(pub RwSignal<u32>);
+pub struct SharedPlan {
+    case_id: StoredValue<String>,
+    pub actions: RwSignal<Vec<CasePlanAction>>,
+    pub loading: RwSignal<bool>,
+    pub error: RwSignal<String>,
+}
 
-impl PlanRefresh {
-    pub fn bump(self) {
-        let _ = self.0.try_update(|n| *n += 1);
+impl SharedPlan {
+    pub fn new(case_id: String) -> Self {
+        let plan = Self {
+            case_id: StoredValue::new(case_id),
+            actions: RwSignal::new(Vec::new()),
+            loading: RwSignal::new(true),
+            error: RwSignal::new(String::new()),
+        };
+        plan.reload();
+        plan
+    }
+
+    pub fn reload(self) {
+        let Some(case_id) = self.case_id.try_get_value() else {
+            return;
+        };
+        spawn_local(async move {
+            let found = list_case_plan(case_id).await;
+            let _ = self.loading.try_set(false);
+            match found {
+                Ok(found) => {
+                    let _ = self.actions.try_set(found);
+                    let _ = self.error.try_set(String::new());
+                }
+                Err(e) => {
+                    let _ = self.error.try_set(err_text(e));
+                }
+            }
+        });
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Due {
     Overdue(i64),
     Today,
@@ -33,7 +66,7 @@ pub enum Due {
     None,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MyTask {
     id: String,
     title: String,
@@ -56,51 +89,49 @@ fn due_of(date: &str, today: &str) -> Due {
     }
 }
 
-pub fn load_my_tasks(case_id: String, viewer_id: String, into: RwSignal<Vec<MyTask>>) {
-    spawn_local(async move {
-        let Ok(plan) = list_case_plan(case_id).await else {
-            return;
-        };
-        let today = now_stamp()[..10].to_string();
-        let today = today.as_str();
-        let mut tasks: Vec<MyTask> = plan
-            .into_iter()
-            .flat_map(|action| {
-                let from = if action.source_label.is_empty() {
-                    format!("Added by {}, {}", action.added_by_name, month_day(&action.added_on))
-                } else {
-                    action.source_label.clone()
-                };
-                let title = action.title.clone();
-                action
-                    .tasks
-                    .into_iter()
-                    .filter(|t| t.outcome.is_none() && t.assignee_id == viewer_id)
-                    .map(move |t| MyTask {
-                        id: t.id,
-                        title: title.clone(),
-                        from: from.clone(),
-                        due: due_of(&t.follow_up_on, today),
-                        due_on: t.follow_up_on,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        tasks.sort_by(|a, b| {
-            let rank = |t: &MyTask| match t.due {
-                Due::Overdue(days) => (0, -days),
-                Due::Today => (1, 0),
-                Due::Later => (2, 0),
-                Due::None => (3, 0),
+pub fn tasks_for(plan: &[CasePlanAction], viewer_id: &str) -> Vec<MyTask> {
+    let today = now_stamp()[..10].to_string();
+    let today = today.as_str();
+    let mut tasks: Vec<MyTask> = plan
+        .iter()
+        .flat_map(|action| {
+            let from = if action.source_label.is_empty() {
+                format!("Added by {}, {}", action.added_by_name, month_day(&action.added_on))
+            } else {
+                action.source_label.clone()
             };
-            rank(a).cmp(&rank(b)).then_with(|| a.due_on.cmp(&b.due_on))
-        });
-        let _ = into.try_set(tasks);
+            action
+                .tasks
+                .iter()
+                .filter(|t| t.outcome.is_none() && t.assignee_id == viewer_id)
+                .map(move |t| MyTask {
+                    id: t.id.clone(),
+                    title: action.title.clone(),
+                    from: from.clone(),
+                    due: due_of(&t.follow_up_on, today),
+                    due_on: t.follow_up_on.clone(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    tasks.sort_by(|a, b| {
+        let rank = |t: &MyTask| match t.due {
+            Due::Overdue(days) => (0, -days),
+            Due::Today => (1, 0),
+            Due::Later => (2, 0),
+            Due::None => (3, 0),
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.due_on.cmp(&b.due_on))
     });
+    tasks
 }
 
 #[component]
-pub fn YourTasks(tasks: RwSignal<Vec<MyTask>>, refresh: PlanRefresh) -> impl IntoView {
+pub fn YourTasks(
+    tasks: Memo<Vec<MyTask>>,
+    plan: SharedPlan,
+    can_complete: bool,
+) -> impl IntoView {
     let busy = RwSignal::new(None::<String>);
     let error = RwSignal::new(String::new());
     let complete = move |id: String| {
@@ -113,7 +144,7 @@ pub fn YourTasks(tasks: RwSignal<Vec<MyTask>>, refresh: PlanRefresh) -> impl Int
             let result = record_task_outcome(id, TaskOutcome::Completed, String::new()).await;
             let _ = busy.try_set(None);
             match result {
-                Ok(()) => refresh.bump(),
+                Ok(()) => plan.reload(),
                 Err(e) => {
                     let _ = error.try_set(err_text(e));
                 }
@@ -128,7 +159,7 @@ pub fn YourTasks(tasks: RwSignal<Vec<MyTask>>, refresh: PlanRefresh) -> impl Int
                 <span class="text-sm text-slate-500">"Overdue and due today first"</span>
             </div>
             <ul class="mt-2">
-                <For each=move || tasks.get() key=|t| t.id.clone() let:task>
+                <For each=move || tasks.get() key=|t| t.clone() let:task>
                     {
                         let id = task.id.clone();
                         let checkbox_id = format!("my-task-{}", task.id);
@@ -163,15 +194,17 @@ pub fn YourTasks(tasks: RwSignal<Vec<MyTask>>, refresh: PlanRefresh) -> impl Int
                         };
                         view! {
                             <li class="flex items-start gap-3 border-t border-[#f3ece1] py-3">
-                                <input
-                                    id=checkbox_id.clone()
-                                    type="checkbox"
-                                    class="mt-[3px] h-5 w-5 flex-none cursor-pointer accent-[#b45309]"
-                                    prop:checked=pending.clone()
-                                    disabled=move || busy.get().is_some()
-                                    on:change=move |_| complete(id.clone())
-                                />
-                                <label for=checkbox_id class="min-w-0 flex-1 cursor-pointer">
+                                {can_complete.then(|| view! {
+                                    <input
+                                        id=checkbox_id.clone()
+                                        type="checkbox"
+                                        class="mt-[3px] h-5 w-5 flex-none cursor-pointer accent-[#b45309]"
+                                        prop:checked=pending
+                                        disabled=move || busy.get().is_some()
+                                        on:change=move |_| complete(id.clone())
+                                    />
+                                })}
+                                <label for=checkbox_id class=if can_complete { "min-w-0 flex-1 cursor-pointer" } else { "min-w-0 flex-1" }>
                                     <span class="block font-semibold">{task.title.clone()}</span>
                                     <span class="mt-0.5 block text-[13.5px] text-slate-500">{format!("{}{when}", task.from)}</span>
                                 </label>
