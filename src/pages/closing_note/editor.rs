@@ -264,6 +264,7 @@ pub(super) fn ClosingEditor(
     let case_sv = StoredValue::new(note.case_id.clone());
     let declining = note.declining();
     let has_referral = note.has_referral();
+    let referral_revision = StoredValue::new(note.referral_revision.clone());
     let can_finalize = note.can_finalize;
     let can_delete = note.can_delete;
     let outcome = RwSignal::new(note.outcome);
@@ -355,11 +356,12 @@ pub(super) fn ClosingEditor(
         let (o, c) = (outcome.get_untracked(), content.get_untracked());
         let r = revision.with_value(|r| r.borrow().clone());
         let b = base_outcome.with_value(|b| *b.borrow());
+        let rr = referral_revision.get_value();
         let snapshot = autosave.snapshot();
         finalizing.set(true);
         message.set(String::new());
         spawn_local(async move {
-            match finalize_closing_note(id, b, o, c, r).await {
+            match finalize_closing_note(id, b, o, c, r, rr).await {
                 Ok(()) => {
                     autosave.saved_through(snapshot);
                     let _ = on_changed.try_run(());

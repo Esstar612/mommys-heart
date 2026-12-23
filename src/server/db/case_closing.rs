@@ -93,6 +93,19 @@ pub async fn has_pending_referral_in(tx: &mut Tx<'_>, case_id: &str) -> Result<b
     .await
 }
 
+pub async fn pending_referral_revision(
+    db: impl sqlx::PgExecutor<'_>,
+    case_id: &str,
+) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT coalesce(md5(string_agg(r::text, '|' ORDER BY r.seq)), '')
+         FROM case_referrals r WHERE r.case_id = $1 AND r.tracking_started_on IS NULL",
+    )
+    .bind(case_id)
+    .fetch_one(db)
+    .await
+}
+
 pub async fn client_name(case_id: &str) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT btrim(u.first_name || ' ' || u.last_name)
@@ -422,7 +435,6 @@ pub async fn start_tracking_in(
     case_id: &str,
     note_id: &str,
     outcome: CloseOutcome,
-    declining: bool,
     actor_id: &str,
     actor: &str,
 ) -> Result<(), sqlx::Error> {
@@ -458,7 +470,7 @@ pub async fn start_tracking_in(
     .await?;
     for row in rows {
         let (id, provider) = (row.id, row.provider_name);
-        let task_id = if row.track && !declining {
+        let task_id = if row.track {
             let assignee = row
                 .follow_up_assignee_id
                 .and_then(|wanted| assignees.iter().find(|a| a.id == wanted))
@@ -520,8 +532,8 @@ pub async fn set_referral_status(
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, actor_id).await?;
-    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT r.provider_name, r.status, t.id
+    let row: Option<(String, String, bool, Option<String>)> = sqlx::query_as(
+        "SELECT r.provider_name, r.status, r.track, t.id
          FROM case_referrals r
          LEFT JOIN case_tasks t ON t.id = r.follow_up_task_id AND t.outcome = ''
          WHERE r.id = $1 AND r.tracking_started_on IS NOT NULL FOR UPDATE OF r",
@@ -529,9 +541,14 @@ pub async fn set_referral_status(
     .bind(referral_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let (provider, previous, task_id) = row.ok_or_else(|| {
+    let (provider, previous, track, task_id) = row.ok_or_else(|| {
         sqlx::Error::Protocol("Tracking starts when the closing note is finalized.".into())
     })?;
+    if !track {
+        return Err(sqlx::Error::Protocol(
+            "This referral isn't tracked, so its status can't be updated.".into(),
+        ));
+    }
     let today = crate::helpers::dates::today();
     sqlx::query(
         "UPDATE case_referrals SET status = $2, status_note = $3, status_updated_on = $4::date

@@ -125,7 +125,9 @@ pub fn ClosingTab(case_id: String) -> impl IntoView {
                                     <span class="block font-semibold">{r.provider_name.clone()}</span>
                                     <span class=HINT>{summary}</span>
                                 </span>
-                                {if tracked {
+                                {if tracked && !r.track {
+                                    ().into_any()
+                                } else if tracked {
                                     view! { <ReferralStatusEditor referral_id=r.id status=r.status note=r.status_note can_update=can_track /> }.into_any()
                                 } else {
                                     view! { <StatusPill label="Tracking starts when the note is finalized" tone=Tone::Sand small=true /> }.into_any()

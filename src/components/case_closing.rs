@@ -52,6 +52,9 @@ pub fn referral_summary(referral: &CaseReferral) -> String {
             date_long(&referral.follow_up_on)
         )
     });
+    if !referral.note.trim().is_empty() {
+        parts.push(format!("Note: {}", referral.note.trim()));
+    }
     parts.join(" \u{b7} ")
 }
 

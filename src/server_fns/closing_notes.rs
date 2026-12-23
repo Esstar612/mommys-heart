@@ -171,6 +171,7 @@ pub struct ClosingNote {
     pub finalized_at: String,
     pub revision: String,
     pub referrals: Vec<CaseReferral>,
+    pub referral_revision: String,
     pub is_author: bool,
     pub can_edit: bool,
     pub can_finalize: bool,
@@ -220,9 +221,12 @@ pub const CASE_CHANGED_ERROR: &str =
     "The case changed while you were working. Reload and try again.";
 pub const OUTCOME_CHANGED_ERROR: &str =
     "Someone changed the outcome in Close or decline this case. Reload to see it.";
+pub const REFERRAL_CHANGED_ERROR: &str =
+    "Someone changed the referral in Close or decline this case. Reload to see it.";
 pub const FINAL_NOTE_ERRORS: &[&str] = &[
     STALE_NOTE_ERROR,
     OUTCOME_CHANGED_ERROR,
+    REFERRAL_CHANGED_ERROR,
     NOTE_FINALIZED_ERROR,
     NOTE_NOT_FOUND,
     CASE_FROZEN_ERROR,
@@ -511,6 +515,7 @@ pub async fn finalize_closing_note(
     outcome: Option<CloseOutcome>,
     content: ClosingNoteContent,
     revision: String,
+    referral_revision: String,
 ) -> Result<(), ServerFnError> {
     use crate::server::db::closing_notes;
     use crate::server::notifications::{notify_case, notify_case_decision, Audience};
@@ -529,6 +534,7 @@ pub async fn finalize_closing_note(
         outcome,
         &content,
         &revision,
+        &referral_revision,
         &user.id,
         &user.full_name(),
     )

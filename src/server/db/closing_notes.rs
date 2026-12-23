@@ -4,7 +4,7 @@ use crate::server_fns::cases::CaseStatus;
 use crate::server_fns::closing_notes::{
     problems_before_finalize, CloseOutcome, ClosingNote, ClosingNoteContent, ClosingNoteSummary,
     NoteState, ServiceKind, CASE_CHANGED_ERROR, CASE_FROZEN_ERROR, NOTE_FINALIZED_ERROR,
-    NOTE_NOT_FOUND, OUTCOME_CHANGED_ERROR, STALE_NOTE_ERROR,
+    NOTE_NOT_FOUND, OUTCOME_CHANGED_ERROR, REFERRAL_CHANGED_ERROR, STALE_NOTE_ERROR,
 };
 
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -112,6 +112,8 @@ pub async fn get(note_id: &str) -> Result<Option<ClosingNote>, sqlx::Error> {
         return Ok(None);
     };
     let state = state_of(&r.state);
+    let referral_revision =
+        super::case_closing::pending_referral_revision(pool(), &r.case_id).await?;
     let referrals = if state == NoteState::Finalized {
         super::case_closing::note_referrals(&r.id).await?
     } else {
@@ -131,6 +133,7 @@ pub async fn get(note_id: &str) -> Result<Option<ClosingNote>, sqlx::Error> {
         finalized_at: r.finalized_at.map(local_stamp).unwrap_or_default(),
         revision: r.revision,
         referrals,
+        referral_revision,
         is_author: false,
         can_edit: false,
         can_finalize: false,
@@ -283,6 +286,7 @@ pub async fn finalize(
     outcome: Option<CloseOutcome>,
     content: &ClosingNoteContent,
     revision: &str,
+    referral_revision: &str,
     actor_id: &str,
     actor: &str,
 ) -> Result<Finalized, sqlx::Error> {
@@ -295,6 +299,11 @@ pub async fn finalize(
     require_revision(&locked, revision)?;
     if outcome_of(locked.outcome.clone()) != base_outcome {
         return Err(sqlx::Error::Protocol(OUTCOME_CHANGED_ERROR.into()));
+    }
+    if super::case_closing::pending_referral_revision(&mut *tx, case_id).await?
+        != referral_revision
+    {
+        return Err(sqlx::Error::Protocol(REFERRAL_CHANGED_ERROR.into()));
     }
     let mut content = content.clone().with_all_services();
     if locked.author_id != actor_id {
@@ -390,7 +399,7 @@ pub async fn finalize(
     )
     .await?;
     super::case_closing::start_tracking_in(
-        &mut tx, case_id, note_id, outcome, declining, actor_id, actor,
+        &mut tx, case_id, note_id, outcome, actor_id, actor,
     )
     .await?;
     tx.commit().await?;

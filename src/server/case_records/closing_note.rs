@@ -137,6 +137,9 @@ fn note_blocks(note: &ClosingNote, client: &str) -> Vec<Block> {
                 date_long(&r.referred_on),
                 r.consent_label()
             )));
+            if !r.note.trim().is_empty() {
+                out.push(Block::Body(format!("Note: {}", r.note.trim())));
+            }
         }
     }
     heading(&mut out, "Safety check");

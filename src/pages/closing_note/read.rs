@@ -56,7 +56,7 @@ pub(super) fn referral_panel(
                                     <span class="block font-semibold">{r.provider_name.clone()}</span>
                                     <span class=HINT>{referral_summary(&r)}</span>
                                 </span>
-                                {finalized.then(|| referral_status_pill(r.status, &r.status_note))}
+                                {(finalized && r.track).then(|| referral_status_pill(r.status, &r.status_note))}
                             </div>
                         })
                         .collect_view()

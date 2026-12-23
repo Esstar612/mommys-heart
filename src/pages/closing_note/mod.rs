@@ -300,7 +300,15 @@ fn NoteView(
         finalizing.set(true);
         message.set(String::new());
         spawn_local(async move {
-            match finalize_closing_note(n.id, n.outcome, n.outcome, n.content, n.revision).await {
+            match finalize_closing_note(
+                n.id,
+                n.outcome,
+                n.outcome,
+                n.content,
+                n.revision,
+                n.referral_revision,
+            )
+            .await {
                 Ok(()) => {
                     let _ = on_changed.try_run(());
                 }
