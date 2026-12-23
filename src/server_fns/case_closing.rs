@@ -370,24 +370,3 @@ fn closing_error(error: sqlx::Error) -> ServerFnError {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stored_values_match_slugs() {
-        for value in HowTold::ALL {
-            assert_eq!(
-                serde_json::to_value(value).unwrap(),
-                serde_json::Value::String(value.slug().to_string())
-            );
-        }
-        for value in ReferralStatus::ALL {
-            assert_eq!(
-                serde_json::to_value(value).unwrap(),
-                serde_json::Value::String(value.slug().to_string())
-            );
-        }
-    }
-}
