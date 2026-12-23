@@ -113,6 +113,22 @@ async fn template_paths(store: &dyn super::DocumentStore) -> TemplatePaths {
     paths
 }
 
+pub async fn standing_folders() -> Result<TemplatePaths, String> {
+    let mut paths = template_paths(store()?).await;
+    paths.extend(built_in_template());
+    Ok(paths)
+}
+
+pub fn is_standing_folder(standing: &[Vec<String>], segments: &[String]) -> bool {
+    standing.iter().any(|path| {
+        path.len() == segments.len()
+            && path
+                .iter()
+                .zip(segments)
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+    })
+}
+
 fn built_in_template() -> TemplatePaths {
     folder_paths(NEW_CASE_FOLDERS)
         .into_iter()
@@ -325,8 +341,12 @@ pub async fn ensure_folder_ref(case_id: &str) -> Result<db::CaseFolderRef, Strin
 /// library never delays a permission change in the CRM.
 pub fn sync_case_access(case_id: String) {
     tokio::spawn(async move {
-        if let Err(e) = reconcile(&case_id).await {
-            tracing::warn!("could not sync document access for case {case_id}: {e}");
+        match reconcile(&case_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!("document access for case {case_id} is incomplete; retrying later")
+            }
+            Err(e) => tracing::warn!("could not sync document access for case {case_id}: {e}"),
         }
     });
 }
@@ -353,18 +373,25 @@ pub(crate) async fn lock_for(case_id: &str) -> Arc<Mutex<()>> {
 /// The reconciliation itself, awaited. Separate from [`sync_case_access`] so the
 /// one-shot check command and the startup reconciler can wait for the outcome
 /// and report it.
-pub async fn reconcile(case_id: &str) -> Result<(), String> {
+pub async fn reconcile(case_id: &str) -> Result<bool, String> {
     let case_lock = lock_for(case_id).await;
     let _guard = case_lock.lock().await;
 
     let store = store()?;
+    let outcome = reconcile_locked(store, case_id).await;
+    if let Err(e) = db::set_access_sync_incomplete(case_id, !matches!(outcome, Ok(true))).await {
+        tracing::warn!("could not record the document access state of case {case_id}: {e}");
+    }
+    outcome
+}
 
+async fn reconcile_locked(store: &dyn super::DocumentStore, case_id: &str) -> Result<bool, String> {
     let folder = db::folder_ref(case_id)
         .await
         .map_err(|e| format!("database error: {e}"))?;
     if !folder.is_ready() {
         // Nothing to grant access *to* yet. Provisioning will call back here.
-        return Ok(());
+        return Ok(true);
     }
 
     let desired = db::desired_grants(case_id)
@@ -389,6 +416,7 @@ pub async fn reconcile(case_id: &str) -> Result<(), String> {
             .map(|entry| entry.name)
             .collect()
     };
+    let mut complete = true;
     let mut wanted: Vec<(String, String, DocumentRole, String)> = Vec::new();
     for grant in staff {
         for name in &top_folders {
@@ -426,6 +454,7 @@ pub async fn reconcile(case_id: &str) -> Result<(), String> {
                     "could not find folder '{}' on case {case_id} to revoke access: {e}",
                     existing.folder_name
                 );
+                complete = false;
                 continue;
             }
         };
@@ -435,6 +464,7 @@ pub async fn reconcile(case_id: &str) -> Result<(), String> {
                 existing.user_id,
                 existing.folder_name
             );
+            complete = false;
             continue;
         }
         db::forget_grant(case_id, &existing.user_id, &existing.folder_name)
@@ -465,6 +495,7 @@ pub async fn reconcile(case_id: &str) -> Result<(), String> {
                 tracing::warn!(
                     "could not find folder '{folder_name}' on case {case_id} to grant access: {e}"
                 );
+                complete = false;
                 continue;
             }
         };
@@ -487,13 +518,16 @@ pub async fn reconcile(case_id: &str) -> Result<(), String> {
             }
             // One address the tenant will not share with (commonly an external
             // recipient where external sharing is off) must not stop the rest.
-            Err(e) => tracing::warn!(
-                "could not invite {email} to case {case_id} folder '{folder_name}': {e}"
-            ),
+            Err(e) => {
+                tracing::warn!(
+                    "could not invite {email} to case {case_id} folder '{folder_name}': {e}"
+                );
+                complete = false;
+            }
         }
     }
 
-    Ok(())
+    Ok(complete)
 }
 
 /// The library id of one of a case's top-level folders, or `None` when it is
@@ -517,35 +551,31 @@ pub fn start_provisioning_backfill() {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         provision_missing().await;
         apply_template_to_existing().await;
-        revoke_client_grants().await;
+        retry_incomplete_access().await;
     });
 }
 
-const CLIENT_REVOKE_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+const ACCESS_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-async fn revoke_client_grants() {
+async fn retry_incomplete_access() {
     loop {
-        let case_ids = match db::cases_with_client_grants().await {
-            Ok(ids) => ids,
-            Err(e) => {
-                tracing::warn!("could not look for client document access to withdraw: {e}");
-                Vec::new()
+        match db::cases_needing_access_retry().await {
+            Ok(case_ids) => {
+                for case_id in &case_ids {
+                    match reconcile(case_id).await {
+                        Ok(true) => {}
+                        Ok(false) => tracing::warn!(
+                            "document access for case {case_id} is still incomplete; retrying later"
+                        ),
+                        Err(e) => {
+                            tracing::warn!("could not sync document access for case {case_id}: {e}")
+                        }
+                    }
+                }
             }
-        };
-        for case_id in &case_ids {
-            if let Err(e) = reconcile(case_id).await {
-                tracing::warn!("could not withdraw client document access on case {case_id}: {e}");
-            }
+            Err(e) => tracing::warn!("could not look for document access to retry: {e}"),
         }
-        match db::cases_with_client_grants().await {
-            Ok(remaining) if remaining.is_empty() => return,
-            Ok(remaining) => tracing::warn!(
-                "client document access is still recorded on {} case(s); retrying later",
-                remaining.len()
-            ),
-            Err(e) => tracing::warn!("could not look for client document access to withdraw: {e}"),
-        }
-        tokio::time::sleep(CLIENT_REVOKE_RETRY).await;
+        tokio::time::sleep(ACCESS_RETRY).await;
     }
 }
 

@@ -100,18 +100,32 @@ pub async fn cases_without_template(limit: i64) -> Result<Vec<String>, sqlx::Err
     .await
 }
 
-pub async fn cases_with_client_grants() -> Result<Vec<String>, sqlx::Error> {
+pub async fn cases_needing_access_retry() -> Result<Vec<String>, sqlx::Error> {
     use crate::server_fns::users::AccountRole;
 
     sqlx::query_scalar(&format!(
-        "SELECT DISTINCT p.case_id FROM case_document_permissions p
+        "SELECT p.case_id FROM case_document_permissions p
          JOIN users u ON u.id = p.user_id
          WHERE u.role NOT IN {}
-         ORDER BY p.case_id",
+         UNION
+         SELECT id FROM cases WHERE documents_sync_incomplete
+         ORDER BY 1",
         AccountRole::STAFF_ROLES_SQL
     ))
     .fetch_all(pool())
     .await
+}
+
+pub async fn set_access_sync_incomplete(
+    case_id: &str,
+    incomplete: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE cases SET documents_sync_incomplete = $2 WHERE id = $1")
+        .bind(case_id)
+        .bind(incomplete)
+        .execute(pool())
+        .await?;
+    Ok(())
 }
 
 pub async fn case_using_folder(item_id: &str) -> Result<Option<String>, sqlx::Error> {

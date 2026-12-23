@@ -39,6 +39,7 @@ pub struct CaseDocument {
     pub path: String,
     /// Link to the item in SharePoint, for "open in SharePoint".
     pub web_url: String,
+    pub protected: bool,
 }
 
 /// A folder listing: where you are, what is in it, and what you may do here.
@@ -187,20 +188,25 @@ pub async fn list_case_documents(
         .await
         .map_err(ServerFnError::new)?;
 
+    let standing = sharepoint::sync::standing_folders()
+        .await
+        .map_err(ServerFnError::new)?;
     let entries = raw
         .into_iter()
-        .map(|entry| CaseDocument {
-            path: if relative.is_empty() {
-                entry.name.clone()
-            } else {
-                format!("{relative}/{}", entry.name)
-            },
-            name: entry.name,
-            is_folder: entry.is_folder,
-            size_bytes: entry.size_bytes,
-            modified: entry.modified,
-            modified_by: entry.modified_by,
-            web_url: entry.web_url,
+        .map(|entry| {
+            let mut entry_segments = segments.clone();
+            entry_segments.push(entry.name.clone());
+            CaseDocument {
+                path: entry_segments.join("/"),
+                protected: entry.is_folder
+                    && sharepoint::sync::is_standing_folder(&standing, &entry_segments),
+                name: entry.name,
+                is_folder: entry.is_folder,
+                size_bytes: entry.size_bytes,
+                modified: entry.modified,
+                modified_by: entry.modified_by,
+                web_url: entry.web_url,
+            }
         })
         .collect();
 
@@ -371,7 +377,10 @@ pub async fn delete_case_document(case_id: String, path: String) -> Result<(), S
             "The case folder itself cannot be deleted.",
         ));
     };
-    if crate::helpers::new_case_folders::is_standing_folder(&segments) {
+    let standing = sharepoint::sync::standing_folders()
+        .await
+        .map_err(ServerFnError::new)?;
+    if sharepoint::sync::is_standing_folder(&standing, &segments) {
         return Err(ServerFnError::new(
             "The standing folders are part of every case and cannot be deleted.",
         ));

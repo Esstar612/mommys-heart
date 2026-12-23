@@ -167,16 +167,6 @@ pub fn folder_paths(folders: &[Folder]) -> Vec<Vec<&'static str>> {
     out
 }
 
-pub fn is_standing_folder(segments: &[String]) -> bool {
-    folder_paths(NEW_CASE_FOLDERS).iter().any(|path| {
-        path.len() == segments.len()
-            && path
-                .iter()
-                .zip(segments)
-                .all(|(a, b)| a.eq_ignore_ascii_case(b))
-    })
-}
-
 const FAMILY_LAW: &[&str] = &["Services", "Legal", "Family and matrimonial law"];
 const COURT_DOCUMENTS: &[&str] = &[
     "Services",

@@ -1760,7 +1760,7 @@ pub fn CaseDetail(
 
         // The standing folders are part of every case's filing scheme, so they
         // have no delete control; the server refuses it too.
-        let is_standing_folder = entry.is_folder && !path.contains('/');
+        let is_standing_folder = entry.protected || (entry.is_folder && !path.contains('/'));
         let delete_btn = if can_delete && !is_standing_folder {
             let path = path.clone();
             view! {

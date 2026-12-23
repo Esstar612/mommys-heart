@@ -25,6 +25,7 @@ pub async fn list_client_uploads(case_id: String) -> Result<Vec<ClientUpload>, S
 #[server(prefix = "/api", input = MultipartFormData)]
 pub async fn upload_client_document(data: MultipartData) -> Result<String, ServerFnError> {
     use crate::helpers::new_case_folders::upload_category;
+    use crate::server::db::client_uploads;
     use crate::server::permissions::{require_cap, require_user};
     use crate::server::sharepoint;
     use crate::server_fns::capabilities::CaseCapability;
@@ -77,12 +78,28 @@ pub async fn upload_client_document(data: MultipartData) -> Result<String, Serve
     let _guard = case_lock.lock().await;
     let folder = crate::server::db::case_documents::folder_ref(&case_id)
         .await
-        .map_err(|e| ServerFnError::new(format!("database error: {e}")))?;
+        .map_err(db_error)?;
     if !folder.is_ready() {
         return Err(ServerFnError::new(
             "This case's documents folder is not ready. Try again.",
         ));
     }
+    let original = sanitize_filename(&raw_name);
+    let sha256 = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(&bytes))
+    };
+    let submission = client_uploads::claim(
+        &case_id,
+        &user.id,
+        category.name,
+        &sha256,
+        &original,
+        size_bytes,
+    )
+    .await
+    .map_err(db_error)?;
+
     let mut parent = folder.item_id;
     for segment in category.parent.iter().chain([&category.name]) {
         parent = store
@@ -91,43 +108,54 @@ pub async fn upload_client_document(data: MultipartData) -> Result<String, Serve
             .map_err(ServerFnError::new)?
             .item_id;
     }
-    let taken: Vec<String> = store
+    let children = store
         .list_children(&parent)
         .await
-        .map_err(ServerFnError::new)?
-        .into_iter()
-        .map(|entry| entry.name.to_lowercase())
-        .collect();
-    let original = sanitize_filename(&raw_name);
-    let mut file_name = None;
-    for copy in (1..=MAX_NAME_ATTEMPTS).map(|n| (n > 1).then_some(n)) {
-        let candidate = fitted_name(&original, copy);
-        sharepoint::clean_name(&candidate).map_err(ServerFnError::new)?;
-        if taken.contains(&candidate.to_lowercase()) {
-            continue;
-        }
-        let outcome = store
-            .create_file(&parent, &candidate, bytes.clone(), content_type)
-            .await
-            .map_err(|e| ServerFnError::new(format!("Could not save the file: {e}")))?;
-        if outcome == sharepoint::NewFile::Created {
-            file_name = Some(candidate);
-            break;
-        }
+        .map_err(ServerFnError::new)?;
+    let already_stored = !submission.file_name.is_empty()
+        && children.iter().any(|entry| {
+            !entry.is_folder
+                && entry.size_bytes == size_bytes
+                && entry.name.eq_ignore_ascii_case(&submission.file_name)
+        });
+    if already_stored && submission.completed {
+        return Ok(submission.file_name);
     }
-    let file_name = file_name.ok_or_else(|| {
-        ServerFnError::new("Too many files already have this name. Rename it and try again.")
-    })?;
 
-    crate::server::db::client_uploads::record(
-        &case_id,
-        &user.id,
-        category.name,
-        &file_name,
-        size_bytes,
-    )
-    .await
-    .map_err(|e| ServerFnError::new(format!("database error: {e}")))?;
+    let file_name = if already_stored {
+        submission.file_name
+    } else {
+        let taken: Vec<String> = children
+            .into_iter()
+            .map(|entry| entry.name.to_lowercase())
+            .collect();
+        let mut file_name = None;
+        for copy in (1..=MAX_NAME_ATTEMPTS).map(|n| (n > 1).then_some(n)) {
+            let candidate = fitted_name(&original, copy);
+            sharepoint::clean_name(&candidate).map_err(ServerFnError::new)?;
+            if taken.contains(&candidate.to_lowercase()) {
+                continue;
+            }
+            client_uploads::reserve_name(&submission.id, &candidate)
+                .await
+                .map_err(db_error)?;
+            let outcome = store
+                .create_file(&parent, &candidate, bytes.clone(), content_type)
+                .await
+                .map_err(|e| ServerFnError::new(format!("Could not save the file: {e}")))?;
+            if outcome == sharepoint::NewFile::Created {
+                file_name = Some(candidate);
+                break;
+            }
+        }
+        file_name.ok_or_else(|| {
+            ServerFnError::new("Too many files already have this name. Rename it and try again.")
+        })?
+    };
+
+    client_uploads::complete(&submission.id)
+        .await
+        .map_err(db_error)?;
     audit_document(&case_id, &user, "document", "", &file_name).await;
     notify_documents_changed(
         &case_id,
@@ -138,6 +166,11 @@ pub async fn upload_client_document(data: MultipartData) -> Result<String, Serve
         ),
     );
     Ok(file_name)
+}
+
+#[cfg(feature = "ssr")]
+fn db_error(e: sqlx::Error) -> ServerFnError {
+    ServerFnError::new(format!("database error: {e}"))
 }
 
 #[cfg(feature = "ssr")]
