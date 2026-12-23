@@ -69,10 +69,20 @@ pub async fn upload_client_document(data: MultipartData) -> Result<String, Serve
     let content_type = validate_bytes(&bytes).map_err(ServerFnError::new)?;
     let size_bytes = bytes.len() as i64;
 
-    let folder = sharepoint::sync::ensure_folder_ref(&case_id)
+    sharepoint::sync::ensure_folder_ref(&case_id)
         .await
         .map_err(ServerFnError::new)?;
     let store = sharepoint::store().map_err(ServerFnError::new)?;
+    let case_lock = sharepoint::sync::lock_for(&case_id).await;
+    let _guard = case_lock.lock().await;
+    let folder = crate::server::db::case_documents::folder_ref(&case_id)
+        .await
+        .map_err(|e| ServerFnError::new(format!("database error: {e}")))?;
+    if !folder.is_ready() {
+        return Err(ServerFnError::new(
+            "This case's documents folder is not ready. Try again.",
+        ));
+    }
     let mut parent = folder.item_id;
     for segment in category.parent.iter().chain([&category.name]) {
         parent = store
@@ -81,8 +91,6 @@ pub async fn upload_client_document(data: MultipartData) -> Result<String, Serve
             .map_err(ServerFnError::new)?
             .item_id;
     }
-    let case_lock = sharepoint::sync::lock_for(&case_id).await;
-    let _guard = case_lock.lock().await;
     let taken: Vec<String> = store
         .list_children(&parent)
         .await
@@ -90,11 +98,26 @@ pub async fn upload_client_document(data: MultipartData) -> Result<String, Serve
         .into_iter()
         .map(|entry| entry.name.to_lowercase())
         .collect();
-    let file_name = unused_name(&sanitize_filename(&raw_name), &taken);
-    store
-        .upload(&parent, &file_name, bytes, content_type)
-        .await
-        .map_err(|e| ServerFnError::new(format!("Could not save the file: {e}")))?;
+    let original = sanitize_filename(&raw_name);
+    let mut file_name = None;
+    for copy in (1..=MAX_NAME_ATTEMPTS).map(|n| (n > 1).then_some(n)) {
+        let candidate = fitted_name(&original, copy);
+        sharepoint::clean_name(&candidate).map_err(ServerFnError::new)?;
+        if taken.contains(&candidate.to_lowercase()) {
+            continue;
+        }
+        let outcome = store
+            .create_file(&parent, &candidate, bytes.clone(), content_type)
+            .await
+            .map_err(|e| ServerFnError::new(format!("Could not save the file: {e}")))?;
+        if outcome == sharepoint::NewFile::Created {
+            file_name = Some(candidate);
+            break;
+        }
+    }
+    let file_name = file_name.ok_or_else(|| {
+        ServerFnError::new("Too many files already have this name. Rename it and try again.")
+    })?;
 
     crate::server::db::client_uploads::record(
         &case_id,
@@ -118,16 +141,23 @@ pub async fn upload_client_document(data: MultipartData) -> Result<String, Serve
 }
 
 #[cfg(feature = "ssr")]
-fn unused_name(name: &str, taken: &[String]) -> String {
-    if !taken.contains(&name.to_lowercase()) {
-        return name.to_string();
-    }
+const MAX_NAME_ATTEMPTS: u32 = 100;
+
+#[cfg(feature = "ssr")]
+fn fitted_name(name: &str, copy: Option<u32>) -> String {
+    use crate::server::sharepoint::MAX_NAME_LEN;
+
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let suffix = copy.map(|n| format!(" ({n})")).unwrap_or_default();
     let (stem, ext) = match name.rfind('.') {
-        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
-        _ => (name, ""),
+        Some(dot) if dot > 0 && name[dot..].chars().count() + suffix.len() < MAX_NAME_LEN => {
+            (&name[..dot], &name[dot..])
+        }
+        _ => (name.as_str(), ""),
     };
-    (2..)
-        .map(|n| format!("{stem} ({n}){ext}"))
-        .find(|candidate| !taken.contains(&candidate.to_lowercase()))
-        .unwrap_or_else(|| name.to_string())
+    let room = MAX_NAME_LEN - suffix.len() - ext.chars().count();
+    let stem: String = stem.chars().take(room).collect();
+    let stem = stem.trim_end();
+    let stem = if stem.is_empty() { "upload" } else { stem };
+    format!("{stem}{suffix}{ext}")
 }

@@ -517,7 +517,36 @@ pub fn start_provisioning_backfill() {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         provision_missing().await;
         apply_template_to_existing().await;
+        revoke_client_grants().await;
     });
+}
+
+const CLIENT_REVOKE_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+async fn revoke_client_grants() {
+    loop {
+        let case_ids = match db::cases_with_client_grants().await {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::warn!("could not look for client document access to withdraw: {e}");
+                Vec::new()
+            }
+        };
+        for case_id in &case_ids {
+            if let Err(e) = reconcile(case_id).await {
+                tracing::warn!("could not withdraw client document access on case {case_id}: {e}");
+            }
+        }
+        match db::cases_with_client_grants().await {
+            Ok(remaining) if remaining.is_empty() => return,
+            Ok(remaining) => tracing::warn!(
+                "client document access is still recorded on {} case(s); retrying later",
+                remaining.len()
+            ),
+            Err(e) => tracing::warn!("could not look for client document access to withdraw: {e}"),
+        }
+        tokio::time::sleep(CLIENT_REVOKE_RETRY).await;
+    }
 }
 
 async fn apply_template_to_existing() {

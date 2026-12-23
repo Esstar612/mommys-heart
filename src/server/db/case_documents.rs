@@ -100,6 +100,20 @@ pub async fn cases_without_template(limit: i64) -> Result<Vec<String>, sqlx::Err
     .await
 }
 
+pub async fn cases_with_client_grants() -> Result<Vec<String>, sqlx::Error> {
+    use crate::server_fns::users::AccountRole;
+
+    sqlx::query_scalar(&format!(
+        "SELECT DISTINCT p.case_id FROM case_document_permissions p
+         JOIN users u ON u.id = p.user_id
+         WHERE u.role NOT IN {}
+         ORDER BY p.case_id",
+        AccountRole::STAFF_ROLES_SQL
+    ))
+    .fetch_all(pool())
+    .await
+}
+
 pub async fn case_using_folder(item_id: &str) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar("SELECT id FROM cases WHERE drive_item_id = $1 LIMIT 1")
         .bind(item_id)

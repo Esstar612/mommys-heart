@@ -19,7 +19,7 @@ use std::path::{Component, Path, PathBuf};
 
 use tokio::sync::Mutex;
 
-use super::{DocumentEntry, DocumentRole, DocumentStore, FolderRef, GrantedPermission};
+use super::{DocumentEntry, DocumentRole, DocumentStore, FolderRef, GrantedPermission, NewFile};
 use crate::server::config::SharePointConfig;
 
 /// Where the on-disk store lives, under the build directory so it is disposable
@@ -197,6 +197,34 @@ impl DocumentStore for LocalStore {
             .map_err(|e| format!("could not prepare that folder: {e}"))?;
         std::fs::write(parent.join(filename), bytes)
             .map_err(|e| format!("could not write '{filename}': {e}"))
+    }
+
+    async fn create_file(
+        &self,
+        parent_id: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+        _content_type: &str,
+    ) -> Result<NewFile, String> {
+        use std::io::Write;
+
+        let parent = self.resolve(parent_id)?;
+        std::fs::create_dir_all(&parent)
+            .map_err(|e| format!("could not prepare that folder: {e}"))?;
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(parent.join(filename))
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Ok(NewFile::NameTaken)
+            }
+            Err(e) => return Err(format!("could not write '{filename}': {e}")),
+        };
+        file.write_all(&bytes)
+            .map_err(|e| format!("could not write '{filename}': {e}"))?;
+        Ok(NewFile::Created)
     }
 
     async fn download(&self, item_id: &str) -> Result<(Vec<u8>, String), String> {

@@ -77,10 +77,11 @@ impl CaseTab {
             CaseTab::Legal => Some("Services/Legal"),
             CaseTab::ClientCommunications => Some("Client Communications"),
             CaseTab::SocialServices => Some("Services/Social Services"),
+            CaseTab::CareerBuilding => Some("Services/Career Building"),
             CaseTab::CaseNotes => Some("Case Notes"),
             CaseTab::OtherDocuments => Some(""),
             CaseTab::Closing => Some("Closing"),
-            CaseTab::Overview | CaseTab::CareerBuilding | CaseTab::Activity => None,
+            CaseTab::Overview | CaseTab::Activity => None,
         }
     }
 

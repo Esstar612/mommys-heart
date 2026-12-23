@@ -10,7 +10,7 @@ use crate::helpers::format::encode_query;
 use crate::server_fns::err_text;
 use crate::server_fns::legal_memos::{
     file_legal_memo_document, legal_memo_document, start_new_memo_version, LegalMemo,
-    MemoFiledDocument, MemoReview, MemoVersionEntry, ReviewCheck, VersionEvent, MEMO_FOLDER,
+    MemoFiledDocument, MemoReview, MemoVersionEntry, ReviewCheck, VersionEvent,
 };
 
 const FILING_CHECKS: u32 = 3;
@@ -132,11 +132,16 @@ pub(super) fn LockedCard(memo: LegalMemo, filed: Filed, on_changed: Callback<()>
                 if filed.loading.get() {
                     return view! { <p class=format!("{HINT} mt-3")>"Checking SharePoint\u{2026}"</p> }.into_any();
                 }
-                if filed.document.with(Option::is_some) {
+                if let Some(doc) = filed.document.get() {
+                    let folder = doc
+                        .relative_path
+                        .rsplit_once('/')
+                        .map(|(folder, _)| folder.split('/').collect::<Vec<_>>().join(" / "))
+                        .unwrap_or_default();
                     return view! {
                         <p class="mt-3 flex items-center gap-2 text-[13.5px]">
                             <span class="text-ok-700">{icon(Icon::Check, "h-4 w-4 flex-none")}</span>
-                            {format!("Saved to SharePoint: {}", MEMO_FOLDER.join(" / "))}
+                            {format!("Saved to SharePoint: {folder}")}
                         </p>
                     }
                     .into_any();

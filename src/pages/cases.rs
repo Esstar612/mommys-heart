@@ -2827,7 +2827,12 @@ pub fn CaseDetail(
                     .into_any()
             }
             CaseTab::CareerBuilding => {
-                tab_note("Career building work isn't tracked here yet.").into_any()
+                tab_note(if can_read_case_material {
+                    "Career building work isn't tracked here yet. Its documents are below."
+                } else {
+                    "Career building work isn't tracked here yet."
+                })
+                .into_any()
             }
             CaseTab::ClientCommunications => view! {
                 <p class="px-1 text-sm text-slate-400">

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tokio::sync::RwLock;
 
-use super::{DocumentEntry, DocumentRole, DocumentStore, FolderRef, GrantedPermission};
+use super::{DocumentEntry, DocumentRole, DocumentStore, FolderRef, GrantedPermission, NewFile};
 use crate::server::config::SharePointConfig;
 
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
@@ -374,6 +374,34 @@ impl DocumentStore for GraphStore {
             .await
             .map_err(|e| format!("upload failed: {e}"))?;
         json_or_error(response).await.map(|_| ())
+    }
+
+    async fn create_file(
+        &self,
+        parent_id: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> Result<NewFile, String> {
+        let url = format!(
+            "{}/items/{parent_id}:/{}:/content?@microsoft.graph.conflictBehavior=fail",
+            self.drive(),
+            encode_path_segment(filename)
+        );
+        let token = self.token().await?;
+        let response = self
+            .http
+            .put(&url)
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| format!("upload failed: {e}"))?;
+        if response.status() == reqwest::StatusCode::CONFLICT {
+            return Ok(NewFile::NameTaken);
+        }
+        json_or_error(response).await.map(|_| NewFile::Created)
     }
 
     async fn download(&self, item_id: &str) -> Result<(Vec<u8>, String), String> {

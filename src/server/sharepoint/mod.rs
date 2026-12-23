@@ -62,6 +62,12 @@ pub struct GrantedPermission {
     pub permission_id: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewFile {
+    Created,
+    NameTaken,
+}
+
 /// Read access, or read and write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentRole {
@@ -134,6 +140,14 @@ pub trait DocumentStore: Send + Sync {
         bytes: Vec<u8>,
         content_type: &str,
     ) -> Result<(), String>;
+
+    async fn create_file(
+        &self,
+        parent_id: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> Result<NewFile, String>;
 
     /// The full bytes of a file, with its content type.
     async fn download(&self, item_id: &str) -> Result<(Vec<u8>, String), String>;
