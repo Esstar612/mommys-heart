@@ -2827,6 +2827,7 @@ pub fn CaseDetail(
                     show_legal_drafts=state.is_volunteer_or_admin() && can_read_case_material
                     can_edit_plan=can_edit
                     can_note_plan=can_note
+                    accepts_changes=accepts_changes
                     on_open_intake=Callback::new(move |_| select_tab.run(CaseTab::Intake))
                     on_open_notes=Callback::new(move |_| select_tab.run(CaseTab::CaseNotes))
                 />

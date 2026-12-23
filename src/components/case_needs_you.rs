@@ -171,6 +171,7 @@ pub fn YourTasks(
                 Ok(()) => plan.outcome_saved(&id, TaskOutcome::Completed, ""),
                 Err(e) => {
                     let _ = error.try_set(err_text(e));
+                    plan.reload();
                 }
             }
         });

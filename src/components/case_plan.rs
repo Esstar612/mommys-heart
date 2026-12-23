@@ -25,7 +25,7 @@ const CHIP: &str = "inline-flex min-h-9 cursor-pointer items-center rounded-full
 const CHIP_ON: &str = "border-[#e9a866] bg-[#fdf0e1] text-[#7c2d12]";
 const CHIP_OFF: &str = "border-[#d9ccb8] bg-slate-900 text-[#4a4038]";
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct PlanRow {
     title: String,
     added: String,
@@ -180,6 +180,10 @@ pub fn CasePlanCard(
     let on_outcome = Callback::new(move |(task_id, outcome, notes): (String, TaskOutcome, String)| {
         plan.outcome_saved(&task_id, outcome, &notes);
     });
+    let on_outcome_failed = Callback::new(move |message: String| {
+        error.set(message);
+        changed();
+    });
     let item = move |row: PlanRow| {
         let can_update =
             can_edit || (can_note && viewer_id.with_value(|v| *v == row.task.assignee_id));
@@ -190,42 +194,45 @@ pub fn CasePlanCard(
                 can_update=can_update
                 on_saved=on_saved
                 on_outcome=on_outcome
+                on_outcome_failed=on_outcome_failed
             />
         }
     };
 
-    let open_list = move || {
-        let (open, closed) = rows.get();
-        if open.is_empty() && closed.is_empty() {
-            let message = if loading.get() {
-                "Loading\u{2026}".to_string()
-            } else if !load_error.get().is_empty() {
-                load_error.get()
-            } else {
-                "No approved actions yet.".to_string()
-            };
-            return view! { <p class="py-4 text-sm text-slate-500">{message}</p> }.into_any();
-        }
-        view! {
-            <ul class="mt-4 mb-3 flex flex-col gap-3">{open.into_iter().map(item).collect::<Vec<_>>()}</ul>
-        }
-        .into_any()
+    let has_rows = move || rows.with(|(open, closed)| !open.is_empty() || !closed.is_empty());
+    let open_list = view! {
+        <Show
+            when=has_rows
+            fallback=move || {
+                let message = if loading.get() {
+                    "Loading\u{2026}".to_string()
+                } else if !load_error.get().is_empty() {
+                    load_error.get()
+                } else {
+                    "No approved actions yet.".to_string()
+                };
+                view! { <p class="py-4 text-sm text-slate-500">{message}</p> }
+            }
+        >
+            <ul class="mt-4 mb-3 flex flex-col gap-3">
+                <For each=move || rows.get().0 key=|row| row.clone() children=item />
+            </ul>
+        </Show>
     };
 
-    let closed_list = move || {
-        let closed = rows.get().1;
-        (!closed.is_empty()).then(|| {
-            let count = closed.len();
-            view! {
-                <details class="group border-t border-slate-800 pt-3">
-                    <summary class="flex min-h-10 cursor-pointer list-none items-center gap-2 font-bold text-[#4a4038] [&::-webkit-details-marker]:hidden">
-                        <svg class="h-4 w-4 transition-transform group-open:rotate-90" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
-                        {format!("Closed ({count})")}
-                    </summary>
-                    <ul class="mt-2 mb-2 flex flex-col gap-3">{closed.into_iter().map(item).collect::<Vec<_>>()}</ul>
-                </details>
-            }
-        })
+    let closed_count = move || rows.with(|(_, closed)| closed.len());
+    let closed_list = view! {
+        <Show when=move || closed_count() != 0>
+            <details class="group border-t border-slate-800 pt-3">
+                <summary class="flex min-h-10 cursor-pointer list-none items-center gap-2 font-bold text-[#4a4038] [&::-webkit-details-marker]:hidden">
+                    <svg class="h-4 w-4 transition-transform group-open:rotate-90" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
+                    {move || format!("Closed ({})", closed_count())}
+                </summary>
+                <ul class="mt-2 mb-2 flex flex-col gap-3">
+                    <For each=move || rows.get().1 key=|row| row.clone() children=item />
+                </ul>
+            </details>
+        </Show>
     };
 
     let summary = move || {
@@ -265,9 +272,7 @@ pub fn CasePlanCard(
             <Show when=move || !error.get().is_empty()>
                 <p role="alert" class="mt-3 text-sm text-rose-300">{move || error.get()}</p>
             </Show>
-            <Show when=move || {
-                !load_error.get().is_empty() && rows.with(|(open, closed)| !open.is_empty() || !closed.is_empty())
-            }>
+            <Show when=move || !load_error.get().is_empty() && has_rows()>
                 <p role="alert" class="mt-3 text-sm text-rose-300">{move || load_error.get()}</p>
             </Show>
             {open_list}
@@ -290,6 +295,7 @@ fn TaskItem(
     can_update: bool,
     on_saved: Callback<()>,
     on_outcome: Callback<(String, TaskOutcome, String)>,
+    on_outcome_failed: Callback<String>,
 ) -> impl IntoView {
     let PlanRow { title, added, task } = row;
     let panel = RwSignal::new(Panel::Closed);
@@ -354,7 +360,7 @@ fn TaskItem(
                     let _ = on_outcome.try_run((id, chosen, notes));
                 }
                 Err(e) => {
-                    let _ = error.try_set(err_text(e));
+                    let _ = on_outcome_failed.try_run(err_text(e));
                 }
             }
         });

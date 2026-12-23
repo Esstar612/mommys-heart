@@ -71,6 +71,7 @@ pub fn CaseOverview(
     show_legal_drafts: bool,
     can_edit_plan: bool,
     can_note_plan: bool,
+    accepts_changes: bool,
     on_open_intake: Callback<()>,
     on_open_notes: Callback<()>,
 ) -> impl IntoView {
@@ -92,7 +93,8 @@ pub fn CaseOverview(
     let ai = show_plan.then(|| AiOverview::new(case_id.clone()));
     let plan = show_plan.then(|| SharedPlan::new(case_id.clone()));
     let my_tasks = Memo::new(move |_| {
-        plan.map(|plan| plan.actions.with(|a| tasks_for(a, &viewer_id.get_value())))
+        plan.filter(|_| accepts_changes)
+            .map(|plan| plan.actions.with(|a| tasks_for(a, &viewer_id.get_value())))
             .unwrap_or_default()
     });
     let memo_drafts = RwSignal::new(Vec::<LegalMemoSummary>::new());
@@ -345,6 +347,9 @@ pub fn CaseOverview(
     };
 
     let my_drafts = Memo::new(move |_| {
+        if !accepts_changes {
+            return Vec::new();
+        }
         let case_id = case_sv.get_value();
         let viewer = viewer_id.get_value();
         let mut items: Vec<DraftItem> = drafts

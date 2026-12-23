@@ -28,14 +28,14 @@ coded_enum!(AttemptResult {
     WaitingOnOthers => ("waiting_on_others", "Waiting on someone else"),
 });
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TaskAttempt {
     pub result: AttemptResult,
     pub note: String,
     pub recorded_on: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CaseTask {
     pub id: String,
     pub assignee_id: String,
