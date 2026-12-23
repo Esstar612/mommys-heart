@@ -352,14 +352,7 @@ pub async fn replace(
             return Ok(None);
         }
 
-        // The submitted visibility wins over whatever each row claims: this call
-        // replaces exactly one list, so every row in it belongs to that list.
-        //
-        // Questionnaire sections are not this call's to write. They belong to
-        // `replace_section`, which validates the answers first, so rows the caller
-        // submits for them are dropped and the stored ones carried through
-        // untouched. Same reasoning as scoping this to one visibility: a write made
-        // from one list must not clobber a list it never loaded.
+        // Questionnaire sections are written only by `replace_section`, which validates them.
         let mut replacement: Vec<CaseProperty> = clean(edit.properties)
             .into_iter()
             .filter(|p| !is_questionnaire_section(&p.section))
