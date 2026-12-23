@@ -7,7 +7,9 @@ use crate::server_fns::case_closing::{
 };
 use crate::server_fns::case_plan::{PlanAssignee, TaskOutcome};
 use crate::server_fns::cases::CaseStatus;
-use crate::server_fns::closing_notes::{CloseOutcome, ClosingNoteContent, CASE_CHANGED_ERROR};
+use crate::server_fns::closing_notes::{
+    CloseOutcome, ClosingNoteContent, CASE_CHANGED_ERROR, REFERRAL_CHANGED_ERROR,
+};
 use crate::server_fns::users::User;
 
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -106,6 +108,35 @@ pub async fn pending_referral_revision(
     .await
 }
 
+pub async fn close_revision(
+    db: impl sqlx::PgExecutor<'_>,
+    case_id: &str,
+) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT md5(concat_ws('|', c.status,
+                    (SELECT n::text FROM closing_notes n
+                     WHERE n.case_id = c.id AND n.state = 'draft'),
+                    (SELECT string_agg(r::text, '|' ORDER BY r.seq) FROM case_referrals r
+                     WHERE r.case_id = c.id AND r.tracking_started_on IS NULL)))
+         FROM cases c WHERE c.id = $1",
+    )
+    .bind(case_id)
+    .fetch_optional(db)
+    .await
+    .map(Option::unwrap_or_default)
+}
+
+async fn require_close_revision(
+    tx: &mut Tx<'_>,
+    case_id: &str,
+    expected: &str,
+) -> Result<(), sqlx::Error> {
+    if close_revision(&mut **tx, case_id).await? != expected {
+        return Err(sqlx::Error::Protocol(CASE_CHANGED_ERROR.into()));
+    }
+    Ok(())
+}
+
 pub async fn client_name(case_id: &str) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT btrim(u.first_name || ' ' || u.last_name)
@@ -128,6 +159,8 @@ struct CaseRow {
 }
 
 pub async fn close_state(case_id: &str) -> Result<Option<CloseState>, sqlx::Error> {
+    let revision = close_revision(pool(), case_id).await?;
+    let referral_revision = pending_referral_revision(pool(), case_id).await?;
     let row = sqlx::query_as::<_, CaseRow>(
         "SELECT c.name AS case_name, c.status, btrim(u.first_name || ' ' || u.last_name) AS client_name,
                 n.id AS note_id, n.author_name AS note_author, n.outcome AS note_outcome
@@ -150,6 +183,8 @@ pub async fn close_state(case_id: &str) -> Result<Option<CloseState>, sqlx::Erro
         draft_note_id: r.note_id.unwrap_or_default(),
         draft_author: r.note_author.unwrap_or_default(),
         draft_outcome: r.note_outcome.as_deref().and_then(CloseOutcome::from_slug),
+        revision,
+        referral_revision,
         referrals: case_referrals(case_id).await?,
         assignees: Vec::new(),
         can_close: false,
@@ -162,6 +197,7 @@ pub async fn close_state(case_id: &str) -> Result<Option<CloseState>, sqlx::Erro
 pub async fn save_outcome(
     case_id: &str,
     expected: CaseStatus,
+    referral_revision: &str,
     outcome: CloseOutcome,
     referral: Option<&CleanReferral>,
     may_start_note: bool,
@@ -171,6 +207,9 @@ pub async fn save_outcome(
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, actor_id).await?;
     lock_case_in(&mut tx, case_id, expected).await?;
+    if pending_referral_revision(&mut *tx, case_id).await? != referral_revision {
+        return Err(sqlx::Error::Protocol(REFERRAL_CHANGED_ERROR.into()));
+    }
     let draft: Option<(String, Option<String>)> = sqlx::query_as(
         "SELECT id, outcome FROM closing_notes
          WHERE case_id = $1 AND state = 'draft' FOR UPDATE",
@@ -366,12 +405,10 @@ pub async fn discard_pending_referrals_in(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn keep_pending(
     case_id: &str,
     expected: CaseStatus,
-    expected_note_id: &str,
-    expected_referral_id: &str,
+    revision: &str,
     assignee: &PlanAssignee,
     review_on: &str,
     actor_id: &str,
@@ -380,24 +417,7 @@ pub async fn keep_pending(
     let mut tx = pool().begin().await?;
     audit::set_actor_in_transaction(&mut tx, actor_id).await?;
     lock_case_in(&mut tx, case_id, expected).await?;
-    let note_id: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM closing_notes WHERE case_id = $1 AND state = 'draft' FOR UPDATE",
-    )
-    .bind(case_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let referral_id: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM case_referrals
-         WHERE case_id = $1 AND tracking_started_on IS NULL FOR UPDATE",
-    )
-    .bind(case_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if note_id.unwrap_or_default() != expected_note_id
-        || referral_id.unwrap_or_default() != expected_referral_id
-    {
-        return Err(sqlx::Error::Protocol(CASE_CHANGED_ERROR.into()));
-    }
+    require_close_revision(&mut tx, case_id, revision).await?;
     let kept = if expected == CaseStatus::PendingReview {
         "kept awaiting review"
     } else {
@@ -549,6 +569,13 @@ pub async fn set_referral_status(
             "This referral isn't tracked, so its status can't be updated.".into(),
         ));
     }
+    let previous = ReferralStatus::from_slug(&previous).unwrap_or(ReferralStatus::ReferralMade);
+    if previous.is_final() {
+        return Err(sqlx::Error::Protocol(format!(
+            "This referral is already marked {}, so its status can't be changed.",
+            previous.label()
+        )));
+    }
     let today = crate::helpers::dates::today();
     sqlx::query(
         "UPDATE case_referrals SET status = $2, status_note = $3, status_updated_on = $4::date
@@ -571,16 +598,13 @@ pub async fn set_referral_status(
         )
         .await?;
     }
-    let previous = ReferralStatus::from_slug(&previous)
-        .map(|s| s.label())
-        .unwrap_or_default();
     audit::record_in_transaction_with_visibility(
         &mut tx,
         audit::Entity::Case,
         case_id,
         actor,
         &format!("referral: {provider}"),
-        previous,
+        previous.label(),
         status.label(),
         Visibility::VolunteerOnly,
     )

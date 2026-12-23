@@ -263,6 +263,7 @@ pub(super) fn ClosingEditor(
     let note_id = StoredValue::new(note.id.clone());
     let case_sv = StoredValue::new(note.case_id.clone());
     let declining = note.declining();
+    let case_status = note.case_status;
     let has_referral = note.has_referral();
     let referral_revision = StoredValue::new(note.referral_revision.clone());
     let can_finalize = note.can_finalize;
@@ -361,7 +362,7 @@ pub(super) fn ClosingEditor(
         finalizing.set(true);
         message.set(String::new());
         spawn_local(async move {
-            match finalize_closing_note(id, b, o, c, r, rr).await {
+            match finalize_closing_note(id, b, o, c, r, rr, case_status).await {
                 Ok(()) => {
                     autosave.saved_through(snapshot);
                     let _ = on_changed.try_run(());
@@ -387,10 +388,11 @@ pub(super) fn ClosingEditor(
         let (Some(id), Some(case_id)) = (note_id.try_get_value(), case_sv.try_get_value()) else {
             return;
         };
+        let r = revision.with_value(|r| r.borrow().clone());
         deleting.set(true);
         message.set(String::new());
         spawn_local(async move {
-            match delete_closing_note_draft(id).await {
+            match delete_closing_note_draft(id, r).await {
                 Ok(()) => {
                     let _ = autosave.dirty.try_set(false);
                     let href = back_href(&case_id);

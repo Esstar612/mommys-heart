@@ -180,16 +180,9 @@ pub fn CloseCasePage() -> impl IntoView {
         error.set(String::new());
         let id = case_id.get_value();
         let review = (review_on.get_untracked(), assignee_id.get_untracked());
-        let expected = close_state.with_untracked(|s| {
+        let (revision, referral_revision) = close_state.with_untracked(|s| {
             s.as_ref()
-                .map(|s| {
-                    (
-                        s.draft_note_id.clone(),
-                        s.pending_referral()
-                            .map(|r| r.id.clone())
-                            .unwrap_or_default(),
-                    )
-                })
+                .map(|s| (s.revision.clone(), s.referral_revision.clone()))
                 .unwrap_or_default()
         });
         let referral = ReferralInput {
@@ -209,14 +202,12 @@ pub fn CloseCasePage() -> impl IntoView {
         };
         spawn_local(async move {
             let result = match picked {
-                Choice::Pending => {
-                    keep_case_pending(id.clone(), review.0, review.1, expected.0, expected.1)
-                        .await
-                        .map(|()| CaseTab::Closing.href(&id))
-                }
+                Choice::Pending => keep_case_pending(id.clone(), review.0, review.1, revision)
+                    .await
+                    .map(|()| CaseTab::Closing.href(&id)),
                 Choice::Outcome(outcome) => {
                     let referral = outcome.is_referral().then_some(referral);
-                    save_close_outcome(id.clone(), outcome, referral)
+                    save_close_outcome(id.clone(), outcome, referral, referral_revision)
                         .await
                         .map(|note_id| closing_note_href(&id, &note_id))
                 }

@@ -1,6 +1,7 @@
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::helpers::format::date_long;
 use crate::server_fns::case_plan::PlanAssignee;
 use crate::server_fns::cases::CaseStatus;
 use crate::server_fns::closing_notes::CloseOutcome;
@@ -64,6 +65,33 @@ impl CaseReferral {
             None => "Consent not recorded",
         }
     }
+
+    pub fn summary(&self) -> String {
+        let mut parts = vec![
+            self.kind.label().to_string(),
+            format!("referred {}", date_long(&self.referred_on)),
+            format!("told by {}", self.how_told.label().to_lowercase()),
+            self.consent_label().to_string(),
+        ];
+        if !self.provider_detail.is_empty() {
+            parts.insert(0, self.provider_detail.clone());
+        }
+        parts.push(if !self.track {
+            "Not tracked".to_string()
+        } else if self.follow_up_on.is_empty() {
+            format!("Tracked by {}", self.follow_up_assignee_name)
+        } else {
+            format!(
+                "Follow-up by {} on {}",
+                self.follow_up_assignee_name,
+                date_long(&self.follow_up_on)
+            )
+        });
+        if !self.note.trim().is_empty() {
+            parts.push(format!("Note: {}", self.note.trim()));
+        }
+        parts.join(" \u{b7} ")
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -88,6 +116,8 @@ pub struct CloseState {
     pub draft_note_id: String,
     pub draft_author: String,
     pub draft_outcome: Option<CloseOutcome>,
+    pub revision: String,
+    pub referral_revision: String,
     pub referrals: Vec<CaseReferral>,
     pub assignees: Vec<PlanAssignee>,
     pub can_close: bool,
@@ -152,6 +182,7 @@ pub async fn save_close_outcome(
     case_id: String,
     outcome: CloseOutcome,
     referral: Option<ReferralInput>,
+    referral_revision: String,
 ) -> Result<String, ServerFnError> {
     use crate::server::db::{case_closing, case_plan};
     use crate::server::permissions::{has_information_management_access, require_user};
@@ -181,6 +212,7 @@ pub async fn save_close_outcome(
     case_closing::save_outcome(
         &case_id,
         status,
+        &referral_revision,
         outcome,
         referral.as_ref(),
         may_start,
@@ -196,8 +228,7 @@ pub async fn keep_case_pending(
     case_id: String,
     review_on: String,
     assignee_id: String,
-    expected_note_id: String,
-    expected_referral_id: String,
+    revision: String,
 ) -> Result<(), ServerFnError> {
     use crate::server::db::{case_closing, case_plan};
     use crate::server::permissions::require_user;
@@ -220,8 +251,7 @@ pub async fn keep_case_pending(
     case_closing::keep_pending(
         &case_id,
         status,
-        &expected_note_id,
-        &expected_referral_id,
+        &revision,
         &assignee,
         &review_on,
         &user.id,

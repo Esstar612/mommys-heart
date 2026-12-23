@@ -132,14 +132,10 @@ fn note_blocks(note: &ClosingNote, client: &str) -> Vec<Block> {
         heading(&mut out, "Referrals");
         for r in &note.referrals {
             out.push(Block::Body(format!(
-                "{} \u{b7} {} \u{b7} {}",
+                "{} \u{b7} {}",
                 r.provider_name,
-                date_long(&r.referred_on),
-                r.consent_label()
+                r.summary()
             )));
-            if !r.note.trim().is_empty() {
-                out.push(Block::Body(format!("Note: {}", r.note.trim())));
-            }
         }
     }
     heading(&mut out, "Safety check");

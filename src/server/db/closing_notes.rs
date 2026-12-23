@@ -224,6 +224,7 @@ pub async fn save_draft(
 pub async fn delete_draft(
     note_id: &str,
     case_id: &str,
+    revision: &str,
     actor_id: &str,
     actor: &str,
     closer_status: Option<CaseStatus>,
@@ -232,6 +233,7 @@ pub async fn delete_draft(
     audit::set_actor_in_transaction(&mut tx, actor_id).await?;
     let locked = lock(&mut tx, note_id).await?;
     require_open(Some(&locked.case_status))?;
+    require_revision(&locked, revision)?;
     match closer_status {
         None => require_author(&locked, actor_id)?,
         Some(expected) if locked.case_status != expected.slug() => {

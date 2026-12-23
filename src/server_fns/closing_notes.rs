@@ -486,7 +486,10 @@ pub async fn save_closing_note_draft(
 }
 
 #[server(prefix = "/api")]
-pub async fn delete_closing_note_draft(note_id: String) -> Result<(), ServerFnError> {
+pub async fn delete_closing_note_draft(
+    note_id: String,
+    revision: String,
+) -> Result<(), ServerFnError> {
     use crate::server::db::closing_notes;
     use crate::server::permissions::require_user;
 
@@ -500,6 +503,7 @@ pub async fn delete_closing_note_draft(note_id: String) -> Result<(), ServerFnEr
     closing_notes::delete_draft(
         &note_id,
         &header.case_id,
+        &revision,
         &user.id,
         &user.full_name(),
         closer,
@@ -516,6 +520,7 @@ pub async fn finalize_closing_note(
     content: ClosingNoteContent,
     revision: String,
     referral_revision: String,
+    case_status: CaseStatus,
 ) -> Result<(), ServerFnError> {
     use crate::server::db::closing_notes;
     use crate::server::notifications::{notify_case, notify_case_decision, Audience};
@@ -525,6 +530,9 @@ pub async fn finalize_closing_note(
     let user = require_user().await?;
     let case_id = authorize_read(&user, &note_id).await?.case_id;
     let status = authorize_close(&user, &case_id).await?;
+    if status != case_status {
+        return Err(ServerFnError::new(CASE_CHANGED_ERROR));
+    }
     validate_draft(&content, &crate::helpers::dates::today()).map_err(ServerFnError::new)?;
     let done = closing_notes::finalize(
         &note_id,

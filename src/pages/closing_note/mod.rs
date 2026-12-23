@@ -307,6 +307,7 @@ fn NoteView(
                 n.content,
                 n.revision,
                 n.referral_revision,
+                n.case_status,
             )
             .await {
                 Ok(()) => {
@@ -328,11 +329,12 @@ fn NoteView(
         if busy.get_untracked() {
             return;
         }
-        let (id, case_id) = pending.with_value(|n| (n.id.clone(), n.case_id.clone()));
+        let (id, case_id, revision) =
+            pending.with_value(|n| (n.id.clone(), n.case_id.clone(), n.revision.clone()));
         deleting.set(true);
         message.set(String::new());
         spawn_local(async move {
-            match delete_closing_note_draft(id).await {
+            match delete_closing_note_draft(id, revision).await {
                 Ok(()) => {
                     let href = back_href(&case_id);
                     navigate.try_with_value(|go| go(&href, Default::default()));

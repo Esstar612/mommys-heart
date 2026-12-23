@@ -3,7 +3,7 @@ use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::use_navigate;
 
-use crate::components::case_closing::{referral_summary, ReferralStatusEditor};
+use crate::components::case_closing::ReferralStatusEditor;
 use crate::components::case_overview::month_day;
 use crate::components::design::{
     icon, EdgeTable, Icon, StatusPill, Tone, VolunteersOnlyBadge, BTN, BTN_PRIMARY, CARD,
@@ -118,7 +118,7 @@ pub fn ClosingTab(case_id: String) -> impl IntoView {
                 <ul class="mt-1">
                     {state.referrals.into_iter().map(|r| {
                         let tracked = r.is_tracked();
-                        let summary = referral_summary(&r);
+                        let summary = r.summary();
                         view! {
                             <li class=format!("{ROWLINE} flex-wrap")>
                                 <span class="min-w-0 flex-[1_1_260px]">
