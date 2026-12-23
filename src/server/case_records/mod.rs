@@ -1,5 +1,6 @@
 pub mod closing_note;
 pub mod legal_memo;
+pub mod service_agreement;
 
 use crate::server::docx::{Block, DOCX_MIME};
 use crate::server::sharepoint;

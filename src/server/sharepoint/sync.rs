@@ -74,6 +74,7 @@ pub async fn ensure_case_folder(case_id: &str) -> Result<db::CaseFolderRef, Stri
     db::mark_template_applied(case_id)
         .await
         .map_err(|e| format!("database error: {e}"))?;
+    crate::server::case_records::service_agreement::file_in_background(case_id.to_string());
 
     Ok(db::CaseFolderRef {
         item_id: case_folder.item_id,
@@ -628,6 +629,7 @@ const ACCESS_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60
 async fn retry_incomplete_access() {
     loop {
         apply_template_to_existing().await;
+        crate::server::case_records::service_agreement::file_pending().await;
         match db::cases_needing_access_retry().await {
             Ok(case_ids) => {
                 for case_id in &case_ids {

@@ -137,3 +137,30 @@ pub async fn for_case(case_id: &str) -> Result<Option<ClientAgreementRecord>, sq
     .fetch_optional(crate::server::db::pool())
     .await
 }
+
+pub async fn active_unfiled(
+    kind: &str,
+    only_case: Option<&str>,
+    after_user_id: &str,
+    limit: i64,
+) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT a.user_id, a.case_id
+         FROM client_agreements a
+         JOIN cases c ON c.id = a.case_id
+         LEFT JOIN case_record_files f ON f.kind = $1 AND f.record_id = a.user_id
+         WHERE f.record_id IS NULL
+           AND c.drive_item_id <> ''
+           AND c.status IN ('pending_review', 'open', 'monitor')
+           AND ($2::text IS NULL OR a.case_id = $2)
+           AND a.user_id > $3
+         ORDER BY a.user_id
+         LIMIT $4",
+    )
+    .bind(kind)
+    .bind(only_case)
+    .bind(after_user_id)
+    .bind(limit)
+    .fetch_all(crate::server::db::pool())
+    .await
+}
