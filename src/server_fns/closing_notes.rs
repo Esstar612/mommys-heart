@@ -139,6 +139,7 @@ pub struct ClosingNoteSummary {
     pub author_name: String,
     pub finalized_by_name: String,
     pub finalized_at: String,
+    pub created_at: String,
     pub updated_at: String,
 }
 

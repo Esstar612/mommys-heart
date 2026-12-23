@@ -37,6 +37,7 @@ const SMALL_BUTTON: &str = "rounded-full border border-slate-700 bg-slate-900 px
 const LINK: &str = "text-sm font-semibold text-primary-300 underline-offset-2 hover:underline";
 const RECENT_LIMIT: usize = 4;
 const MAX_TILES: usize = 3;
+const DRAFT_PAGE: i64 = 100;
 
 #[derive(Clone, PartialEq)]
 struct DraftItem {
@@ -126,16 +127,12 @@ pub fn CaseOverview(
         spawn_local(async move {
             let recent =
                 list_case_notes(case_id.clone(), CaseNoteListFilters::default(), 0, 20).await;
-            let draft_filter = CaseNoteListFilters {
-                state: Some(CaseNoteState::Draft),
-                ..CaseNoteListFilters::default()
-            };
-            let own_drafts = list_case_notes(case_id, draft_filter, 0, 100).await;
+            let own_drafts = own_note_drafts(case_id).await;
             let _ = notes_loading.try_set(false);
             match (recent, own_drafts) {
                 (Ok(recent), Ok(own_drafts)) => {
                     let _ = notes.try_set(recent.items);
-                    let _ = drafts.try_set(own_drafts.items);
+                    let _ = drafts.try_set(own_drafts);
                 }
                 (Err(e), _) | (_, Err(e)) => {
                     let _ = notes_error.try_set(err_text(e));
@@ -353,13 +350,12 @@ pub fn CaseOverview(
         let mut items: Vec<DraftItem> = drafts
             .get()
             .into_iter()
-            .filter(|n| n.author_user_id == viewer)
             .map(|n| DraftItem {
                 href: format!("/cases/{case_id}/notes/{}", n.id),
                 line: format!("Case note from {}", month_day(&n.activity_date)),
                 title: format!("Your note from {} is still a draft", month_day(&n.activity_date)),
                 text: "Only you and admins can see it until it's finalized.",
-                at: n.activity_date.get(..10).unwrap_or_default().to_string(),
+                at: n.created_at,
             })
             .collect();
         items.extend(
@@ -385,7 +381,7 @@ pub fn CaseOverview(
                         } else {
                             "Finish it and send it for attorney review."
                         },
-                        at: m.updated_on.clone(),
+                        at: m.created_at.clone(),
                     }
                 }),
         );
@@ -399,7 +395,7 @@ pub fn CaseOverview(
                     line: "Closing note".to_string(),
                     title: "Your closing note is still a draft".to_string(),
                     text: "Finish it to close or decline the case.",
-                    at: c.updated_at.get(..10).unwrap_or_default().to_string(),
+                    at: c.created_at,
                 }),
         );
         items.sort_by(|a, b| a.at.cmp(&b.at));
@@ -477,10 +473,18 @@ pub fn CaseOverview(
     };
 
     let needs_loading = move || {
-        notes_loading.get() || drafts_loading.get() || plan.is_some_and(|plan| plan.loading.get())
+        notes_loading.get()
+            || drafts_loading.get()
+            || plan.is_some_and(|plan| plan.loading.get())
+            || ai.is_some_and(|ai| ai.data.with(Option::is_none) && ai.load_error.with(String::is_empty))
     };
     let needs_error = move || {
-        [Some(notes_error), Some(drafts_error), plan.map(|plan| plan.error)]
+        [
+            Some(notes_error),
+            Some(drafts_error),
+            plan.map(|plan| plan.error),
+            ai.map(|ai| ai.load_error),
+        ]
             .into_iter()
             .flatten()
             .map(|error| error.get())
@@ -831,6 +835,25 @@ pub fn CaseOverview(
                 {recent_activity}
             </aside>
         </div>
+    }
+}
+
+async fn own_note_drafts(case_id: String) -> Result<Vec<CaseNoteListItem>, ServerFnError> {
+    let filters = CaseNoteListFilters {
+        state: Some(CaseNoteState::Draft),
+        mine_only: true,
+        ..CaseNoteListFilters::default()
+    };
+    let mut items = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = list_case_notes(case_id.clone(), filters.clone(), offset, DRAFT_PAGE).await?;
+        let fetched = i64::try_from(page.items.len()).unwrap_or(DRAFT_PAGE);
+        items.extend(page.items);
+        offset += fetched;
+        if fetched < DRAFT_PAGE || offset >= page.total {
+            return Ok(items);
+        }
     }
 }
 

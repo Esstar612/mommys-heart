@@ -177,6 +177,9 @@ pub fn CasePlanCard(
     // One callback for every row, so a save that finishes after another
     // save rebuilt the list still reloads it.
     let on_saved = Callback::new(move |_| changed());
+    let on_outcome = Callback::new(move |(task_id, outcome, notes): (String, TaskOutcome, String)| {
+        plan.outcome_saved(&task_id, outcome, &notes);
+    });
     let item = move |row: PlanRow| {
         let can_update =
             can_edit || (can_note && viewer_id.with_value(|v| *v == row.task.assignee_id));
@@ -186,6 +189,7 @@ pub fn CasePlanCard(
                 today=today.get_value()
                 can_update=can_update
                 on_saved=on_saved
+                on_outcome=on_outcome
             />
         }
     };
@@ -285,6 +289,7 @@ fn TaskItem(
     today: String,
     can_update: bool,
     on_saved: Callback<()>,
+    on_outcome: Callback<(String, TaskOutcome, String)>,
 ) -> impl IntoView {
     let PlanRow { title, added, task } = row;
     let panel = RwSignal::new(Panel::Closed);
@@ -337,12 +342,22 @@ fn TaskItem(
             return;
         }
         busy.set(true);
-        let request = record_task_outcome(
-            task_id.get_value(),
-            outcome.get_untracked(),
-            outcome_notes.get_untracked(),
-        );
-        spawn_local(async move { finish(request.await) });
+        let id = task_id.get_value();
+        let chosen = outcome.get_untracked();
+        let notes = outcome_notes.get_untracked();
+        let request = record_task_outcome(id.clone(), chosen, notes.clone());
+        spawn_local(async move {
+            let result = request.await;
+            let _ = busy.try_set(false);
+            match result {
+                Ok(()) => {
+                    let _ = on_outcome.try_run((id, chosen, notes));
+                }
+                Err(e) => {
+                    let _ = error.try_set(err_text(e));
+                }
+            }
+        });
     };
 
     let due = task.follow_up_on.clone();

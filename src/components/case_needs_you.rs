@@ -63,6 +63,22 @@ impl SharedPlan {
             }
         });
     }
+
+    pub fn outcome_saved(self, task_id: &str, outcome: TaskOutcome, notes: &str) {
+        let today = now_stamp()[..10].to_string();
+        let _ = self.actions.try_update(|actions| {
+            if let Some(task) = actions
+                .iter_mut()
+                .flat_map(|action| action.tasks.iter_mut())
+                .find(|task| task.id == task_id)
+            {
+                task.outcome = Some(outcome);
+                task.outcome_notes = notes.trim().to_string();
+                task.outcome_recorded_on = today;
+            }
+        });
+        self.reload();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -148,10 +164,11 @@ pub fn YourTasks(
         busy.set(Some(id.clone()));
         error.set(String::new());
         spawn_local(async move {
-            let result = record_task_outcome(id, TaskOutcome::Completed, String::new()).await;
+            let result =
+                record_task_outcome(id.clone(), TaskOutcome::Completed, String::new()).await;
             let _ = busy.try_set(None);
             match result {
-                Ok(()) => plan.reload(),
+                Ok(()) => plan.outcome_saved(&id, TaskOutcome::Completed, ""),
                 Err(e) => {
                     let _ = error.try_set(err_text(e));
                 }
