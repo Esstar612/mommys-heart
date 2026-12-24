@@ -64,6 +64,24 @@ pub async fn send_password_reset(
     .await
 }
 
+pub async fn send_agreement_link(
+    to_email: &str,
+    to_name: &str,
+    sign_url: &str,
+    days: i64,
+) -> Result<(), String> {
+    let brand = Brand::from_env();
+    let rendered = templates::agreement_link(&brand, to_name, sign_url, days);
+    deliver(
+        to_email,
+        to_name,
+        &rendered,
+        &format!("service agreement link {sign_url}"),
+        EmailKind::Standard,
+    )
+    .await
+}
+
 /// Send a rendered auth email.
 async fn deliver(
     to_email: &str,

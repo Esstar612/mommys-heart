@@ -1275,6 +1275,51 @@ pub fn password_reset(brand: &Brand, reset_url: &str) -> RenderedEmail {
     }
 }
 
+pub fn agreement_link(brand: &Brand, first_name: &str, sign_url: &str, days: i64) -> RenderedEmail {
+    let theme = Theme {
+        accent: palette::color("primary-500"),
+        emoji: "\u{270D}\u{FE0F}",
+    };
+    let subject = format!("[{}] Please sign your service agreement", brand.name);
+    let greeting = if first_name.trim().is_empty() {
+        "Hello,".to_string()
+    } else {
+        format!("Hello {},", first_name.trim())
+    };
+    let callout = format!(
+        "{greeting} before {brand} can start services with you, we need your signed service agreement. \
+         Read and sign it using the button below. This link expires in {days} days.",
+        greeting = escape(&greeting),
+        brand = escape(&brand.name),
+    );
+    let html = layout(
+        brand,
+        &theme,
+        &LayoutParts {
+            preheader: "Read and sign your service agreement.",
+            eyebrow: "Service agreement",
+            heading: "Please sign your service agreement",
+            callout_html: &callout,
+            cta: Some((sign_url, "Read and sign")),
+            body_note: &format!(
+                "If the button doesn't work, paste this link into your browser: {sign_url}"
+            ),
+            footer_html: "If you weren't expecting this, you can ignore this email.",
+        },
+    );
+    let plain = format!(
+        "{greeting}\n\nBefore {brand} can start services with you, we need your signed service agreement. \
+         Read and sign it here (the link expires in {days} days):\n{sign_url}\n\n\
+         If you weren't expecting this, you can ignore this email.",
+        brand = brand.name,
+    );
+    RenderedEmail {
+        subject,
+        html,
+        plain_text: plain,
+    }
+}
+
 /// The pieces that vary between templates; everything else is shared chrome.
 struct LayoutParts<'a> {
     /// Hidden preview text shown by inboxes next to the subject.

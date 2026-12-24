@@ -18,7 +18,7 @@ pub fn file_in_background(case_id: String) {
 }
 
 pub async fn file_for_case(case_id: &str) -> Result<(), FileError> {
-    let unfiled = client_agreements::active_unfiled(KIND, Some(case_id), "", 1)
+    let unfiled = client_agreements::active_unfiled(KIND, Some(case_id), 0, 1)
         .await
         .map_err(db_error)?;
     if unfiled.is_empty() {
@@ -28,10 +28,10 @@ pub async fn file_for_case(case_id: &str) -> Result<(), FileError> {
 }
 
 pub async fn file_pending() {
-    let mut after = String::new();
+    let mut after = 0;
     loop {
         let pending =
-            match client_agreements::active_unfiled(KIND, None, &after, super::BACKFILL_LIMIT)
+            match client_agreements::active_unfiled(KIND, None, after, super::BACKFILL_LIMIT)
                 .await
             {
                 Ok(pending) => pending,
@@ -40,7 +40,7 @@ pub async fn file_pending() {
                     return;
                 }
             };
-        let Some((last, _)) = pending.last().cloned() else {
+        let Some(&(last, _)) = pending.last() else {
             return;
         };
         for (_, case_id) in pending {
@@ -92,7 +92,7 @@ async fn file(case_id: &str) -> Result<(), FileError> {
     let relative_path = format!("{}/{file_name}", folder.join("/"));
     case_record_files::record(
         KIND,
-        &record.user_id,
+        &record.id.to_string(),
         FILED_VERSION,
         case_id,
         &relative_path,

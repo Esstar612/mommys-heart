@@ -205,6 +205,28 @@ impl ClientAgreementDetails {
         }
     }
 
+    pub fn signed_by_link(&self) -> Self {
+        let mut signed = self.normalized();
+        if signed.has_minor_section() {
+            signed.guardian_name = signed.legal_name.clone();
+            signed.guardian_signature = signed.signature_name.clone();
+        }
+        signed
+    }
+
+    pub fn link_errors(&self) -> Vec<FieldError<DetailsField>> {
+        use DetailsField::*;
+        self.field_errors()
+            .into_iter()
+            .filter(|error| {
+                matches!(
+                    error.field,
+                    Consent | LegalName | Signature | MinorName | GuardianRelationship | GuardianEmail
+                )
+            })
+            .collect()
+    }
+
     /// The first field error's message, for the server to return.
     pub fn validate(&self) -> Result<(), String> {
         match self.field_errors().into_iter().next() {

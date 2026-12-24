@@ -31,7 +31,7 @@ async fn download(AuthUser(viewer): AuthUser, Path(case_id): Path<String>) -> Re
     let Ok(Some(record)) = client_agreements::for_case(&case_id).await else {
         return missing();
     };
-    let is_signer = viewer.id == record.user_id;
+    let is_signer = record.user_id.as_deref() == Some(viewer.id.as_str());
     let is_staff = has_information_management_access(&viewer)
         && viewer.role.has_volunteer_privileges()
         && require_cap(&viewer, &case_id, CaseCapability::ViewEvidence)

@@ -2828,6 +2828,7 @@ pub fn CaseDetail(
                     properties=Signal::from(overview_properties)
                     client_first_name=client_first_name.get_value()
                     show_intake=state.is_volunteer_or_admin() && can_read_case_material
+                    show_agreement=state.is_volunteer_or_admin() && has_information_management_access && can_edit
                     show_case_info=can_read_case_material
                     show_people=has_information_management_access
                     show_team=state.is_volunteer_or_admin()

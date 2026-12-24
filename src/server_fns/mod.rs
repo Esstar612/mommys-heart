@@ -17,6 +17,7 @@
 
 pub mod admin_activity;
 pub mod admin_requests;
+pub mod agreement_links;
 pub mod ai_case;
 pub mod audit;
 pub mod auth;

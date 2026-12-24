@@ -43,6 +43,14 @@ impl ClientSafety {
         }
     }
 
+    pub fn email_is_unsafe(&self) -> bool {
+        self.is_unsafe("Email")
+    }
+
+    pub fn text_is_unsafe(&self) -> bool {
+        self.is_unsafe("Text")
+    }
+
     fn is_unsafe(&self, method: &str) -> bool {
         self.unsafe_methods
             .iter()

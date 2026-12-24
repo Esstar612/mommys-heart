@@ -1,0 +1,343 @@
+use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::helpers::client_details::ClientAgreementDetails;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgreementRequest {
+    pub client_first_name: String,
+    pub email: String,
+    pub email_blocked: Option<String>,
+    pub text_unsafe: bool,
+    pub last_email: Option<EmailedLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EmailedLink {
+    pub sent_on: String,
+    pub expires_on: String,
+    pub opened: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum LinkStatus {
+    Ready { expires_on: String },
+    Used,
+    Expired,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignedReceipt {
+    pub signed_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgreementLink {
+    pub url: String,
+    pub expires_on: String,
+}
+
+pub const LINK_UNUSABLE: &str = "This link can't be used to sign any more.";
+
+#[cfg(feature = "ssr")]
+async fn authorize(case_id: &str) -> Result<crate::server_fns::users::User, ServerFnError> {
+    use crate::server::permissions::{require_cap, require_user};
+    use crate::server_fns::capabilities::CaseCapability;
+
+    let user = require_user().await?;
+    crate::server::permissions::require_information_management_access(&user)?;
+    crate::server_fns::crm::require_staff(&user)?;
+    require_cap(&user, case_id, CaseCapability::EditCase).await?;
+    Ok(user)
+}
+
+#[cfg(feature = "ssr")]
+async fn client_safety(
+    case_id: &str,
+    contact_id: &str,
+) -> Result<crate::helpers::client_safety::ClientSafety, sqlx::Error> {
+    use crate::helpers::case_questionnaires::GENERAL_QUESTIONNAIRE;
+    use crate::helpers::client_safety::ClientSafety;
+    use crate::server::db::pool;
+
+    let answers: Vec<(String, String)> = sqlx::query_as(
+        "SELECT p.key, p.value
+         FROM case_properties p
+         WHERE p.section = $3 AND p.key = 'Unsafe contact methods'
+           AND (p.case_id = $1 OR p.case_id IN (
+               SELECT cc.case_id FROM case_contacts cc
+               WHERE cc.contact_id = $2 AND cc.role = 'client'))",
+    )
+    .bind(case_id)
+    .bind(contact_id)
+    .bind(GENERAL_QUESTIONNAIRE.section)
+    .fetch_all(pool())
+    .await?;
+    let mut safety = ClientSafety::default();
+    for (key, value) in answers {
+        safety.add_answer(&key, &value);
+    }
+    Ok(safety)
+}
+
+#[cfg(feature = "ssr")]
+async fn email_block(
+    case_id: &str,
+    client: &crate::server::db::agreement_links::CaseClient,
+) -> Result<Option<String>, sqlx::Error> {
+    use crate::server::db::contact_mail;
+
+    if client.email.trim().is_empty() {
+        return Ok(Some("There is no email on file for the client.".to_string()));
+    }
+    let blocked = "The client's safety settings say not to email them.".to_string();
+    if client.do_not_contact
+        || !contact_mail::do_not_contact_addresses(std::slice::from_ref(&client.email))
+            .await?
+            .is_empty()
+    {
+        return Ok(Some(blocked));
+    }
+    let safety = client_safety(case_id, &client.contact_id).await?;
+    Ok(safety.email_is_unsafe().then_some(blocked))
+}
+
+#[cfg(feature = "ssr")]
+fn sign_url(token: &str) -> String {
+    let base = crate::server::config::Brand::from_env().app_url;
+    format!("{}/sign-agreement?token={token}", base.trim_end_matches('/'))
+}
+
+#[cfg(feature = "ssr")]
+async fn issue(
+    case_id: &str,
+    user: &crate::server_fns::users::User,
+    emailed_to: Option<&str>,
+) -> Result<(String, String), ServerFnError> {
+    use crate::helpers::visibility::Visibility;
+    use crate::server::db::{agreement_links, audit, pool};
+
+    if !agreement_links::needs_agreement(case_id)
+        .await
+        .map_err(ServerFnError::new)?
+    {
+        return Err(ServerFnError::new(
+            "This case already has a signed service agreement, or is no longer active.",
+        ));
+    }
+    let client = agreement_links::case_client(case_id)
+        .await
+        .map_err(ServerFnError::new)?;
+    let token = crate::server::auth::generate_token();
+    let expires_on = agreement_links::create(
+        &token,
+        case_id,
+        client.as_ref().map(|c| c.contact_id.as_str()),
+        &user.id,
+        emailed_to,
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    if let Err(error) = audit::record_with_visibility(
+        pool(),
+        audit::Entity::Case,
+        case_id,
+        &user.full_name(),
+        "service_agreement_link",
+        "",
+        if emailed_to.is_some() { "link emailed to the client" } else { "link copied" },
+        Visibility::VolunteerOnly,
+    )
+    .await
+    {
+        tracing::warn!("could not record the service agreement link for {case_id}: {error}");
+    }
+    Ok((sign_url(&token), expires_on))
+}
+
+#[server(prefix = "/api")]
+pub async fn load_agreement_request(case_id: String) -> Result<Option<AgreementRequest>, ServerFnError> {
+    use crate::server::db::agreement_links;
+
+    authorize(&case_id).await?;
+    if !agreement_links::needs_agreement(&case_id)
+        .await
+        .map_err(ServerFnError::new)?
+    {
+        return Ok(None);
+    }
+    let Some(client) = agreement_links::case_client(&case_id)
+        .await
+        .map_err(ServerFnError::new)?
+    else {
+        return Ok(Some(AgreementRequest {
+            client_first_name: String::new(),
+            email: String::new(),
+            email_blocked: Some("No client is linked to this case yet.".to_string()),
+            text_unsafe: false,
+            last_email: None,
+        }));
+    };
+    let email_blocked = email_block(&case_id, &client)
+        .await
+        .map_err(ServerFnError::new)?;
+    let text_unsafe = client_safety(&case_id, &client.contact_id)
+        .await
+        .map_err(ServerFnError::new)?
+        .text_is_unsafe();
+    let last_email = agreement_links::last_emailed(&case_id)
+        .await
+        .map_err(ServerFnError::new)?
+        .filter(|link| email_blocked.is_none() && link.emailed_to.eq_ignore_ascii_case(&client.email))
+        .map(|link| EmailedLink {
+            sent_on: link.sent_on,
+            expires_on: link.expires_on,
+            opened: link.opened,
+        });
+    Ok(Some(AgreementRequest {
+        client_first_name: client.first_name.clone(),
+        email: if email_blocked.is_some() { String::new() } else { client.email.clone() },
+        email_blocked,
+        text_unsafe,
+        last_email,
+    }))
+}
+
+#[server(prefix = "/api")]
+pub async fn copy_agreement_link(case_id: String) -> Result<AgreementLink, ServerFnError> {
+    let user = authorize(&case_id).await?;
+    let (url, expires_on) = issue(&case_id, &user, None).await?;
+    Ok(AgreementLink { url, expires_on })
+}
+
+#[server(prefix = "/api")]
+pub async fn email_agreement_link(case_id: String) -> Result<String, ServerFnError> {
+    use crate::server::db::agreement_links::{self, LINK_TTL_DAYS};
+
+    let user = authorize(&case_id).await?;
+    let client = agreement_links::case_client(&case_id)
+        .await
+        .map_err(ServerFnError::new)?
+        .ok_or_else(|| ServerFnError::new("No client is linked to this case yet."))?;
+    if let Some(reason) = email_block(&case_id, &client)
+        .await
+        .map_err(ServerFnError::new)?
+    {
+        return Err(ServerFnError::new(reason));
+    }
+    let (url, _) = issue(&case_id, &user, Some(&client.email)).await?;
+    crate::server::email::auth_notifications::send_agreement_link(
+        &client.email,
+        &client.first_name,
+        &url,
+        LINK_TTL_DAYS,
+    )
+    .await
+    .map_err(|error| {
+        tracing::warn!("could not email the service agreement link for {case_id}: {error}");
+        ServerFnError::new("We couldn't send the email. Copy the link instead, or try again.")
+    })?;
+    Ok(format!("Sent to {}.", client.email))
+}
+
+#[server(prefix = "/api")]
+pub async fn open_agreement_link(token: String) -> Result<LinkStatus, ServerFnError> {
+    use crate::server::db::agreement_links::{self, LinkState};
+
+    let state = agreement_links::open(token.trim())
+        .await
+        .map_err(ServerFnError::new)?;
+    Ok(match state {
+        LinkState::Ready { expires_on } => LinkStatus::Ready { expires_on },
+        LinkState::Used => LinkStatus::Used,
+        LinkState::Expired => LinkStatus::Expired,
+    })
+}
+
+#[server(prefix = "/api")]
+pub async fn sign_with_agreement_link(
+    token: String,
+    terms_version: String,
+    details: ClientAgreementDetails,
+) -> Result<SignedReceipt, ServerFnError> {
+    use crate::server::db::{agreement_links, audit, client_agreements, pool};
+    use crate::server::notifications::{notify_case, Audience};
+    use crate::server_fns::settings::NotificationKind;
+
+    if !crate::helpers::terms::is_current(terms_version.trim()) {
+        return Err(ServerFnError::new(
+            "Please read and accept the service agreement before signing.",
+        ));
+    }
+    let mut details = details.signed_by_link();
+    if let Some(error) = details.link_errors().into_iter().next() {
+        return Err(ServerFnError::new(error.message));
+    }
+    let failed = |error: sqlx::Error| {
+        tracing::error!(%error, "signing a service agreement by link failed");
+        ServerFnError::new("Something went wrong saving your agreement. Please try again.")
+    };
+
+    let mut tx = pool().begin().await.map_err(failed)?;
+    let Some(link) = agreement_links::claim_in(&mut tx, token.trim())
+        .await
+        .map_err(failed)?
+    else {
+        return Err(ServerFnError::new(LINK_UNUSABLE));
+    };
+    let contact: Option<(Option<String>, String, String)> = match &link.contact_id {
+        Some(contact_id) => sqlx::query_as(
+            "SELECT c.user_id, COALESCE(NULLIF(btrim(c.email), ''), u.email, ''), c.phone
+             FROM contacts c LEFT JOIN users u ON u.id = c.user_id
+             WHERE c.id = $1",
+        )
+        .bind(contact_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(failed)?,
+        None => None,
+    };
+    let (user_id, email, phone) = contact.unwrap_or_default();
+    details.email = email;
+    details.phone = phone;
+    client_agreements::insert_for_case_in(
+        &mut tx,
+        &link.case_id,
+        user_id.as_deref(),
+        link.contact_id.as_deref(),
+        terms_version.trim(),
+        &details,
+    )
+    .await
+    .map_err(failed)?;
+    audit::record_in_transaction(
+        &mut tx,
+        audit::Entity::Case,
+        &link.case_id,
+        &details.legal_name,
+        "service_agreement",
+        "",
+        "signed online",
+    )
+    .await
+    .map_err(failed)?;
+    let signed_at: String = sqlx::query_scalar(
+        "SELECT to_char(now() AT TIME ZONE $1, 'FMMonth FMDD \"at\" FMHH12:MI AM')",
+    )
+    .bind(client_agreements::ORGANIZATION_TIME_ZONE)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(failed)?;
+    tx.commit().await.map_err(failed)?;
+
+    notify_case(
+        link.case_id.clone(),
+        String::new(),
+        details.legal_name.clone(),
+        NotificationKind::CaseData,
+        "signed the service agreement online".to_string(),
+        Audience::StaffOnly,
+    );
+    crate::server::case_records::service_agreement::file_in_background(link.case_id);
+    Ok(SignedReceipt { signed_at })
+}
