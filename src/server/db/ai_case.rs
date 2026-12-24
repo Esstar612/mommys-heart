@@ -1348,7 +1348,12 @@ pub const CASE_DETAIL_EXCLUDED_FIELDS: [&str; 8] = [
     "message transcript export",
 ];
 
-pub async fn newer_info(case_id: &str, since: DateTime<Utc>) -> Result<NewerInfo, sqlx::Error> {
+pub struct RecordsThrough {
+    pub at: DateTime<Utc>,
+    pub read_closing_notes: bool,
+}
+
+pub async fn newer_info(case_id: &str, since: &RecordsThrough) -> Result<NewerInfo, sqlx::Error> {
     let (notes, contacts, status_changes, legal_memos, closing_notes, tasks, case_details): (
         i64,
         i64,
@@ -1370,7 +1375,7 @@ pub async fn newer_info(case_id: &str, since: DateTime<Utc>) -> Result<NewerInfo
              (SELECT count(*) FROM legal_memo_versions v JOIN legal_memos m ON m.id = v.memo_id
               WHERE m.case_id = $1 AND v.event = 'approved' AND v.created_at > $2),
              (SELECT count(*) FROM closing_notes
-              WHERE case_id = $1 AND state = 'finalized' AND finalized_at > $2),
+              WHERE case_id = $1 AND state = 'finalized' AND (finalized_at > $2 OR NOT $4)),
              (SELECT count(*) FROM case_tasks t JOIN case_plan_actions a ON a.id = t.action_id
               WHERE a.case_id = $1 AND a.source_kind <> 'ai_plan' AND t.created_at > $2)
            + (SELECT count(*) FROM audit_log
@@ -1382,8 +1387,9 @@ pub async fn newer_info(case_id: &str, since: DateTime<Utc>) -> Result<NewerInfo
                 AND field NOT LIKE 'legal memo %' AND field NOT LIKE 'referral: %')",
     )
     .bind(case_id)
-    .bind(since)
+    .bind(since.at)
     .bind(&CASE_DETAIL_EXCLUDED_FIELDS[..])
+    .bind(since.read_closing_notes)
     .fetch_one(pool())
     .await?;
     Ok(NewerInfo {
@@ -1401,16 +1407,19 @@ pub async fn newer_info(case_id: &str, since: DateTime<Utc>) -> Result<NewerInfo
 pub async fn part_records_through(
     case_id: &str,
     part: AiPart,
-) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
-    let latest: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(&format!(
-        "SELECT records_through FROM {} WHERE case_id = $1 AND status = 'ready'
+) -> Result<Option<RecordsThrough>, sqlx::Error> {
+    let latest: Option<(Option<DateTime<Utc>>, bool)> = sqlx::query_as(&format!(
+        "SELECT records_through, read_closing_notes FROM {} WHERE case_id = $1 AND status = 'ready'
          ORDER BY version_no DESC LIMIT 1",
         part_table(part)
     ))
     .bind(case_id)
     .fetch_optional(pool())
     .await?;
-    Ok(latest.map(|through| through.unwrap_or(DateTime::UNIX_EPOCH)))
+    Ok(latest.map(|(through, read_closing_notes)| RecordsThrough {
+        at: through.unwrap_or(DateTime::UNIX_EPOCH),
+        read_closing_notes,
+    }))
 }
 
 pub async fn latest_part_run(

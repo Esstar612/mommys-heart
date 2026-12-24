@@ -512,7 +512,7 @@ pub async fn ai_overview(case_id: String) -> Result<CaseAiOverview, ServerFnErro
             .await
             .map_err(db_error)?
         {
-            *slot = ai_case::newer_info(&case_id, since).await.map_err(db_error)?;
+            *slot = ai_case::newer_info(&case_id, &since).await.map_err(db_error)?;
         }
     }
     let [summary_newer, plan_newer] = part_newer;
@@ -560,7 +560,7 @@ pub async fn start_ai_generation(
             .await
             .map_err(db_error)?
             .is_some_and(|r| r.status == AiRunStatus::Failed);
-        let newer = ai_case::newer_info(&case_id, since).await.map_err(db_error)?;
+        let newer = ai_case::newer_info(&case_id, &since).await.map_err(db_error)?;
         if !failed && newer.count == 0 {
             return Err(ServerFnError::new(NOTHING_NEW));
         }
