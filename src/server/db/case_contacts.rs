@@ -21,6 +21,8 @@ struct CaseContactRow {
     note: String,
     is_primary: bool,
     contact_archived: bool,
+    has_staff_login: bool,
+    on_case_team: bool,
 }
 
 impl From<CaseContactRow> for CaseContact {
@@ -38,6 +40,8 @@ impl From<CaseContactRow> for CaseContact {
             note: row.note,
             is_primary: row.is_primary,
             contact_archived: row.contact_archived,
+            has_staff_login: row.has_staff_login,
+            on_case_team: row.on_case_team,
         }
     }
 }
@@ -78,19 +82,31 @@ struct StoredLink {
 
 /// Everyone linked to a case, primary first then most recently added.
 pub async fn list(case_id: &str) -> Result<Vec<CaseContact>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, CaseContactRow>(
+    let rows = sqlx::query_as::<_, CaseContactRow>(&format!(
         "SELECT cc.id, cc.case_id, cc.contact_id,
                 coalesce(nullif(btrim(coalesce(nullif(c.preferred_name, ''), c.first_name)
                     || ' ' || c.last_name), ''), nullif(o.name, ''), c.id) AS contact_name,
                 o.name AS organization_name, c.job_title,
                 c.email, c.phone, cc.role, cc.note, cc.is_primary,
-                c.archived AS contact_archived
+                c.archived AS contact_archived,
+                staff.id IS NOT NULL AS has_staff_login,
+                EXISTS (SELECT 1 FROM case_assignments ca
+                        WHERE ca.case_id = cc.case_id AND ca.user_id = staff.id) AS on_case_team
          FROM case_contacts cc
          JOIN contacts c ON c.id = cc.contact_id
          LEFT JOIN organizations o ON o.id = c.organization_id
+         LEFT JOIN LATERAL (
+             SELECT u.id FROM users u
+             WHERE u.role IN {}
+               AND (u.id = c.user_id
+                    OR (btrim(c.email) <> '' AND lower(u.email) = lower(btrim(c.email))))
+             ORDER BY u.id = c.user_id DESC, u.id
+             LIMIT 1
+         ) staff ON true
          WHERE cc.case_id = $1
          ORDER BY cc.is_primary DESC, cc.seq DESC",
-    )
+        crate::server_fns::users::AccountRole::STAFF_ROLES_SQL
+    ))
     .bind(case_id)
     .fetch_all(pool())
     .await?;

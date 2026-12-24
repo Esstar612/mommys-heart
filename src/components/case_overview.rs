@@ -640,6 +640,13 @@ pub fn CaseOverview(
                                     None
                                 };
                                 let note = c.note.trim().to_string();
+                                let staff_tag = if c.on_case_team {
+                                    Some(("On Case team", "This person has a CRM login and is already on the Case team."))
+                                } else if c.has_staff_login {
+                                    Some(("Has CRM login", "This person has a Mommy's Heart login. To let them open the case, add them to the Case team."))
+                                } else {
+                                    None
+                                };
                                 view! {
                                     <li class="border-t border-[#f3ece1] py-3 first:border-t-0">
                                         <div class="flex items-start justify-between gap-2.5">
@@ -648,6 +655,11 @@ pub fn CaseOverview(
                                                 <span class=format!("mt-[3px] inline-block rounded-full px-2 text-xs font-bold leading-[19px] {}", c.role.tag_classes())>
                                                     {c.role.label()}
                                                 </span>
+                                                {staff_tag.map(|(label, title)| view! {
+                                                    <span title=title class="ml-1.5 mt-[3px] inline-block rounded-full bg-[#fef3c7] px-2 text-xs font-bold leading-[19px] text-[#7a4a06]">
+                                                        {label}
+                                                    </span>
+                                                })}
                                             </span>
                                             {can_edit_people.then(|| view! {
                                                 <button

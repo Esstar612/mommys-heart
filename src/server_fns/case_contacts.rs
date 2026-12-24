@@ -92,6 +92,10 @@ pub struct CaseContact {
     pub note: String,
     pub is_primary: bool,
     pub contact_archived: bool,
+    #[serde(default)]
+    pub has_staff_login: bool,
+    #[serde(default)]
+    pub on_case_team: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
