@@ -363,6 +363,9 @@ pub struct AgreementOnFile {
     pub uploaded: bool,
     pub recorded_by_name: String,
     pub recorded_on: String,
+    pub recorded_short: String,
+    pub signed_on: Option<String>,
+    pub view_href: String,
     pub can_undo: bool,
 }
 
@@ -391,6 +394,35 @@ async fn case_folder_item(case_id: &str) -> Result<String, ServerFnError> {
         ));
     }
     Ok(folder.item_id)
+}
+
+#[cfg(feature = "ssr")]
+async fn signed_date(raw: &str, confirmed: bool) -> Result<String, ServerFnError> {
+    use crate::server::db::{client_agreements::ORGANIZATION_TIME_ZONE, pool};
+
+    if !confirmed {
+        return Err(ServerFnError::new(
+            "Open the file and confirm it's signed by the client or their parent or guardian.",
+        ));
+    }
+    let date = chrono::NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d")
+        .map_err(|_| ServerFnError::new("Enter the date the client signed it."))?
+        .format("%Y-%m-%d")
+        .to_string();
+    let plausible: bool = sqlx::query_scalar(
+        "SELECT $1::date BETWEEN DATE '2000-01-01' AND (now() AT TIME ZONE $2)::date",
+    )
+    .bind(&date)
+    .bind(ORGANIZATION_TIME_ZONE)
+    .fetch_one(pool())
+    .await
+    .map_err(ServerFnError::new)?;
+    if !plausible {
+        return Err(ServerFnError::new(
+            "Check the signed date. It can't be in the future or before 2000.",
+        ));
+    }
+    Ok(date)
 }
 
 #[cfg(feature = "ssr")]
@@ -434,7 +466,10 @@ async fn record_on_file(
         &user.full_name(),
         "service_agreement",
         "",
-        &format!("signed copy on file ({how}): {}", record.relative_path),
+        &format!(
+            "signed copy on file ({how}, signed {}): {}",
+            record.signed_on, record.relative_path
+        ),
         Visibility::VolunteerOnly,
     )
     .await
@@ -479,12 +514,18 @@ pub async fn agreement_folder_files(case_id: String) -> Result<AgreementFolder, 
 }
 
 #[server(prefix = "/api")]
-pub async fn choose_signed_agreement(case_id: String, item_id: String) -> Result<(), ServerFnError> {
+pub async fn choose_signed_agreement(
+    case_id: String,
+    item_id: String,
+    signed_on: String,
+    confirmed: bool,
+) -> Result<(), ServerFnError> {
     use crate::server::case_records::service_agreement;
     use crate::server::db::agreements_on_file::{NewOnFile, EXISTING_FILE};
     use crate::server::sharepoint;
 
     let user = authorize(&case_id).await?;
+    let signed_on = signed_date(&signed_on, confirmed).await?;
     let case_item = case_folder_item(&case_id).await?;
     let store = sharepoint::store().map_err(ServerFnError::new)?;
     let missing = || ServerFnError::new("That file is no longer in the case folder. Refresh and try again.");
@@ -510,6 +551,7 @@ pub async fn choose_signed_agreement(case_id: String, item_id: String) -> Result
             file_name: &file.name,
             recorded_by: &user.id,
             recorded_by_name: &user.full_name(),
+            signed_on: &signed_on,
         },
     )
     .await
@@ -532,6 +574,8 @@ pub async fn upload_signed_agreement(
         .into_inner()
         .ok_or_else(|| ServerFnError::new("Malformed upload."))?;
     let mut case_id = String::new();
+    let mut signed_on = String::new();
+    let mut confirmed = false;
     let mut file: Option<(String, Vec<u8>)> = None;
     while let Some(field) = multipart
         .next_field()
@@ -548,6 +592,8 @@ pub async fn upload_signed_agreement(
                 file = Some((name, bytes.to_vec()));
             }
             Some("case_id") => case_id = field.text().await.unwrap_or_default(),
+            Some("signed_on") => signed_on = field.text().await.unwrap_or_default(),
+            Some("confirmed") => confirmed = field.text().await.is_ok_and(|v| v == "true"),
             _ => {
                 let _ = field.bytes().await;
             }
@@ -556,6 +602,7 @@ pub async fn upload_signed_agreement(
 
     let case_id = case_id.trim().to_string();
     let user = authorize(&case_id).await?;
+    let signed_on = signed_date(&signed_on, confirmed).await?;
     let (raw_name, bytes) = file.ok_or_else(|| ServerFnError::new("Choose a file to upload."))?;
     let content_type = validate_upload(&bytes, MAX_SIZE_BYTES, SIGNED_COPY_MIME, "a PDF or an image")
         .map_err(ServerFnError::new)?;
@@ -610,6 +657,7 @@ pub async fn upload_signed_agreement(
             file_name: &file_name,
             recorded_by: &user.id,
             recorded_by_name: &user.full_name(),
+            signed_on: &signed_on,
         },
     )
     .await?;
@@ -628,6 +676,7 @@ fn may_undo(user: &crate::server_fns::users::User, recorded_by: Option<&str>) ->
 
 #[server(prefix = "/api")]
 pub async fn load_agreement_on_file(case_id: String) -> Result<Option<AgreementOnFile>, ServerFnError> {
+    use crate::helpers::format::encode_query;
     use crate::server::db::agreements_on_file::{self, UPLOADED};
     use crate::server::permissions::{require_cap, require_user};
     use crate::server_fns::capabilities::CaseCapability;
@@ -644,6 +693,11 @@ pub async fn load_agreement_on_file(case_id: String) -> Result<Option<AgreementO
     };
     let can_undo = may_undo(&user, on_file.recorded_by.as_deref())
         && require_cap(&user, &case_id, CaseCapability::EditCase).await.is_ok();
+    let view_href = format!(
+        "/api/cases/{}/documents/download?path={}",
+        encode_query(&case_id),
+        encode_query(&on_file.relative_path)
+    );
     Ok(Some(AgreementOnFile {
         file_name: on_file.file_name,
         folder: on_file
@@ -654,6 +708,9 @@ pub async fn load_agreement_on_file(case_id: String) -> Result<Option<AgreementO
         uploaded: on_file.method == UPLOADED,
         recorded_by_name: on_file.recorded_by_name,
         recorded_on: on_file.recorded_on,
+        recorded_short: on_file.recorded_short,
+        signed_on: on_file.signed_on,
+        view_href,
         can_undo,
     }))
 }
