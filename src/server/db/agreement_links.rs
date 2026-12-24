@@ -117,7 +117,7 @@ pub struct EmailedLink {
     pub sent_on: String,
     pub emailed_to: String,
     pub expires_on: String,
-    pub opened: bool,
+    pub opened_on: Option<String>,
 }
 
 pub async fn last_emailed(case_id: &str) -> Result<Option<EmailedLink>, sqlx::Error> {
@@ -125,7 +125,7 @@ pub async fn last_emailed(case_id: &str) -> Result<Option<EmailedLink>, sqlx::Er
         "SELECT to_char(created_at AT TIME ZONE $2, 'Mon FMDD') AS sent_on,
                 emailed_to,
                 to_char(expires_at AT TIME ZONE $2, 'Mon FMDD') AS expires_on,
-                opened_at IS NOT NULL AS opened
+                to_char(opened_at AT TIME ZONE $2, 'Mon FMDD') AS opened_on
          FROM agreement_links
          WHERE case_id = $1 AND emailed_to IS NOT NULL AND used_at IS NULL AND expires_at > now()
          ORDER BY created_at DESC

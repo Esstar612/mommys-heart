@@ -16,7 +16,7 @@ pub struct AgreementRequest {
 pub struct EmailedLink {
     pub sent_on: String,
     pub expires_on: String,
-    pub opened: bool,
+    pub opened_on: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -192,7 +192,7 @@ pub async fn load_agreement_request(case_id: String) -> Result<Option<AgreementR
         .map(|link| EmailedLink {
             sent_on: link.sent_on,
             expires_on: link.expires_on,
-            opened: link.opened,
+            opened_on: link.opened_on,
         });
     Ok(Some(AgreementRequest {
         client_first_name: client.first_name.clone(),
@@ -238,6 +238,27 @@ pub async fn email_agreement_link(case_id: String) -> Result<String, ServerFnErr
         ServerFnError::new("We couldn't send the email. Copy the link instead, or try again.")
     })?;
     Ok(format!("Sent to {}.", client.email))
+}
+
+#[server(prefix = "/api")]
+pub async fn preview_agreement_link(case_id: String) -> Result<LinkStatus, ServerFnError> {
+    use crate::server::db::{agreement_links, client_agreements::ORGANIZATION_TIME_ZONE, pool};
+
+    authorize(&case_id).await?;
+    if !agreement_links::needs_agreement(&case_id)
+        .await
+        .map_err(ServerFnError::new)?
+    {
+        return Ok(LinkStatus::Used);
+    }
+    let expires_at = chrono::Utc::now() + chrono::Duration::days(agreement_links::LINK_TTL_DAYS);
+    let expires_on: String = sqlx::query_scalar("SELECT to_char($1 AT TIME ZONE $2, 'FMMonth FMDD')")
+        .bind(expires_at)
+        .bind(ORGANIZATION_TIME_ZONE)
+        .fetch_one(pool())
+        .await
+        .map_err(ServerFnError::new)?;
+    Ok(LinkStatus::Ready { expires_on })
 }
 
 #[server(prefix = "/api")]

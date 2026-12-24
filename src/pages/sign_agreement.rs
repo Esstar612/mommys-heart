@@ -12,7 +12,9 @@ use crate::helpers::terms::{TERMS_SECTIONS, TERMS_VERSION};
 use crate::pages::case_signup::AgreementWording;
 use crate::server_fns::agreement_links::{LinkStatus, SignedReceipt};
 #[cfg(feature = "hydrate")]
-use crate::server_fns::agreement_links::{open_agreement_link, sign_with_agreement_link};
+use crate::server_fns::agreement_links::{
+    open_agreement_link, preview_agreement_link, sign_with_agreement_link,
+};
 #[cfg(feature = "hydrate")]
 use crate::server_fns::err_text;
 use crate::server_fns::settings::org_public_phone;
@@ -224,6 +226,9 @@ fn NameField(
 pub fn SignAgreementPage() -> impl IntoView {
     let query = leptos_router::hooks::use_query_map();
     let token = StoredValue::new(query.with_untracked(|q| q.get("token").unwrap_or_default()));
+    let preview_case = StoredValue::new(query.with_untracked(|q| q.get("preview")));
+    let previewing = preview_case.with_value(Option::is_some);
+    let preview_error = RwSignal::new(String::new());
     let phone_resource = Resource::new(|| (), |_| async { org_public_phone().await.ok().flatten() });
     let phone = Signal::derive(move || phone_resource.get().flatten());
     let status = RwSignal::new(None::<LinkStatus>);
@@ -237,13 +242,22 @@ pub fn SignAgreementPage() -> impl IntoView {
     Effect::new(move |_| {
         #[cfg(feature = "hydrate")]
         spawn_local(async move {
-            let found = open_agreement_link(token.get_value())
-                .await
-                .unwrap_or(LinkStatus::Expired);
+            let found = match preview_case.get_value() {
+                Some(case_id) => match preview_agreement_link(case_id).await {
+                    Ok(found) => found,
+                    Err(error) => {
+                        preview_error.set(err_text(error));
+                        return;
+                    }
+                },
+                None => open_agreement_link(token.get_value())
+                    .await
+                    .unwrap_or(LinkStatus::Expired),
+            };
             status.set(Some(found));
         });
         #[cfg(not(feature = "hydrate"))]
-        let _ = (token, status);
+        let _ = (token, status, preview_case, preview_error);
     });
     on_cleanup(|| read_aloud(false));
 
@@ -278,7 +292,7 @@ pub fn SignAgreementPage() -> impl IntoView {
         bind(|d| d.guardian_email.clone(), |d, v| d.guardian_email = v);
 
     let submit = move || {
-        if pending.get_untracked() {
+        if previewing || pending.get_untracked() {
             return;
         }
         attempted.set(true);
@@ -311,6 +325,15 @@ pub fn SignAgreementPage() -> impl IntoView {
         view! {
             <main class="mx-auto grid max-w-[1120px] items-start gap-[18px] px-4 pb-8 pt-[18px] sm:px-8 sm:pb-14 sm:pt-9 lg:grid-cols-[minmax(0,1fr)_420px] lg:gap-10">
                 <div class="flex flex-col gap-[18px] lg:gap-5">
+                    {previewing.then(|| view! {
+                        <p class="flex items-start gap-2 rounded-xl border border-[#8fc1ea] bg-[#f4f9fe] px-3.5 py-2.5 text-[14px] text-[#1a5d99]" role="note">
+                            {icon(Icon::Info, "mt-[3px] h-4 w-4 flex-none")}
+                            <span>
+                                <b>"Staff preview. "</b>
+                                "This is what the client sees when they open their link. Signing is turned off here, and no link was used or created."
+                            </span>
+                        </p>
+                    })}
                     <div>
                         <h1 class="font-serif text-[28px] font-semibold leading-[1.15] sm:text-[36px]">"Sign your agreement"</h1>
                         <p class="mt-2 text-[16px]">
@@ -488,7 +511,7 @@ pub fn SignAgreementPage() -> impl IntoView {
                             <button
                                 type="submit"
                                 class=format!("{BTN_PRIMARY} min-h-[52px] w-full text-[16.5px]")
-                                prop:disabled=move || pending.get()
+                                prop:disabled=move || previewing || pending.get()
                             >
                                 {move || if pending.get() { "Signing\u{2026}" } else { "Sign agreement" }}
                             </button>
@@ -567,7 +590,14 @@ pub fn SignAgreementPage() -> impl IntoView {
                 match status.get() {
                     None => view! {
                         <main class="mx-auto max-w-[560px] px-4 pt-9">
-                            <p class=HINT role="status">"Loading\u{2026}"</p>
+                            {move || {
+                                let message = preview_error.get();
+                                if message.is_empty() {
+                                    view! { <p class=HINT role="status">"Loading\u{2026}"</p> }.into_any()
+                                } else {
+                                    view! { <p class=ERRMSG role="alert">{message}</p> }.into_any()
+                                }
+                            }}
                         </main>
                     }
                     .into_any(),

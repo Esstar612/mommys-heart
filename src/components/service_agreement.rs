@@ -224,6 +224,7 @@ fn client_name(request: &AgreementRequest) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 enum Source {
     Upload,
     Folder(String),
@@ -239,6 +240,7 @@ struct Picked {
 #[cfg(feature = "hydrate")]
 fn open_file_picker(file_ref: NodeRef<leptos::html::Input>) {
     if let Some(input) = file_ref.get_untracked() {
+        input.set_value("");
         input.click();
     }
 }
@@ -416,12 +418,11 @@ pub fn AgreementNeedsYouItem(case_id: String, need: AgreementNeed) -> impl IntoV
             }
         });
     };
-    let change = move |_| {
-        if picked.with_untracked(|p| p.as_ref().is_some_and(|p| p.source == Source::Upload)) {
-            open_file_picker(file_ref);
-        } else {
-            picked.set(None);
-        }
+    let back_to_choice = move |_| {
+        error.set(String::new());
+        picked.set(None);
+        signed_on.set(String::new());
+        confirmed.set(false);
     };
     let save = move |_| {
         if busy.get_untracked() {
@@ -614,7 +615,7 @@ pub fn AgreementNeedsYouItem(case_id: String, need: AgreementNeed) -> impl IntoV
                         <span class="block text-sm font-semibold text-slate-200 [overflow-wrap:anywhere]">{choice.name}</span>
                         <span class="text-[13.5px] text-slate-500">{choice.detail}</span>
                     </span>
-                    <button type="button" class=format!("{LINK} text-[13.5px] underline") on:click=change>"Change"</button>
+                    <button type="button" class=format!("{LINK} text-[13.5px] underline") on:click=back_to_choice>"Change"</button>
                 </div>
                 <div class=FIELD>
                     <label class=LBL for="agreement-signed-on">{format!("Date {who} signed it")}</label>
@@ -638,7 +639,7 @@ pub fn AgreementNeedsYouItem(case_id: String, need: AgreementNeed) -> impl IntoV
                     <span>{format!("I opened it and it's signed by {who}, or by {who}'s parent or guardian.")}</span>
                 </label>
                 <div class="flex justify-end gap-2">
-                    <button type="button" class=BTN_SM on:click=stop_adding>"Cancel"</button>
+                    <button type="button" class=BTN_SM on:click=back_to_choice>"Cancel"</button>
                     <button
                         type="button"
                         class=primary_sm
@@ -676,7 +677,7 @@ pub fn AgreementNeedsYouItem(case_id: String, need: AgreementNeed) -> impl IntoV
                         {format!(
                             "To {email} \u{b7} Expires {} \u{b7} {}",
                             sent.expires_on,
-                            if sent.opened { "Opened" } else { "Not opened yet" },
+                            sent.opened_on.map(|on| format!("Opened {on}")).unwrap_or_else(|| "Not opened yet".to_string()),
                         )}
                     </p>
                 </div>
@@ -706,6 +707,23 @@ pub fn AgreementNeedsYouItem(case_id: String, need: AgreementNeed) -> impl IntoV
             .into_any(),
         };
         let emailed = request.last_email.is_some();
+        let preview_href = format!(
+            "/sign-agreement?preview={}",
+            crate::helpers::format::encode_query(&case_id.get_value())
+        );
+        let preview_label = format!("See what {who} sees");
+        let preview = move || (emailed || copied.with(Option::is_some)).then(|| view! {
+            <p class="mt-2 text-[13.5px]">
+                <a
+                    href=preview_href.clone()
+                    target="_blank"
+                    rel="noopener"
+                    class="text-primary-300 underline underline-offset-[3px] hover:text-primary-800"
+                >
+                    {preview_label.clone()}
+                </a>
+            </p>
+        });
         let note = move || {
             if let Some(link) = copied.get() {
                 let how = if text_unsafe {
@@ -768,6 +786,7 @@ pub fn AgreementNeedsYouItem(case_id: String, need: AgreementNeed) -> impl IntoV
             </p>
             {actions}
             {note}
+            {preview}
             {fallback}
             {error_line}
             <div class="mt-3.5 border-t border-[#f1c4bc] pt-3">
