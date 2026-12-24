@@ -18,6 +18,7 @@ use crate::components::design::{
 use crate::components::guard::require_login;
 use crate::components::layout::Layout;
 use crate::components::loading::Loading;
+use crate::pages::case_notes::CASE_PLAN_ANCHOR;
 use crate::server_fns::ai_case::{
     ai_action_detail, decide_action, ActionDecision, ActionDetail, ApprovalTaskInput,
     EligibilityStatus, FactKind, LEGAL_MEMO_RESTRICTED,
@@ -607,7 +608,7 @@ fn review_panel(
             })
             .collect_view();
         let has_tasks = !d.tasks.is_empty();
-        let plan_href = CaseTab::Overview.href(&detail.case_id);
+        let plan_href = format!("{}#{CASE_PLAN_ANCHOR}", CaseTab::Overview.href(&detail.case_id));
         view! {
             <div role="status" id=DECISION_STATUS_ID tabindex="-1" class="mt-4 flex flex-col gap-2 rounded-[14px] bg-[#f8fbfe] p-4 focus:outline-2 focus:outline-info-600">
                 <p class="flex flex-wrap items-center gap-2">
@@ -620,7 +621,7 @@ fn review_panel(
                 {has_tasks.then(|| view! {
                     <p class="text-[13.5px] font-bold">"Tasks created"</p>
                     <ul class="flex list-disc flex-col gap-1 pl-[18px] text-[13.5px]">{tasks}</ul>
-                    <A href=plan_href attr:class="text-[13.5px] font-semibold text-primary-300 underline-offset-[3px] hover:underline">"See them in the Approved case plan"</A>
+                    <A href=plan_href attr:class="text-[13.5px] font-semibold text-primary-300 underline-offset-[3px] hover:underline">"See them on the case to-do list"</A>
                 })}
             </div>
         }
@@ -779,7 +780,7 @@ fn decision_form(
                 {move || {
                     let n = checked_count();
                     format!(
-                        "Approving adds this to the Approved case plan and creates {}.",
+                        "Approving adds this to the case to-do list and creates {}.",
                         if n == 1 { "the 1 checked task".to_string() } else { format!("the {n} checked tasks") }
                     )
                 }}

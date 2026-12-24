@@ -458,14 +458,14 @@ fn decision_item(action: &ActionView) -> AnyView {
 
 fn dropped_note(action: &ActionView) -> String {
     match ActionStatus::of(action) {
-        ActionStatus::Completed => "Completed. It stays in the Approved case plan.".to_string(),
+        ActionStatus::Completed => "Completed. It stays on the case to-do list.".to_string(),
         ActionStatus::Declined => format!(
             "Rejected {}. Not proposed again because staff rejected it.",
             action.decision.as_ref().map(|d| month_day(&d.decided_at)).unwrap_or_default()
         ),
         ActionStatus::Pending => "It was never decided and isn't proposed now.".to_string(),
         ActionStatus::Deferred => "Deferred. Not proposed in the current version.".to_string(),
-        _ => "Approved. It stays in the Approved case plan.".to_string(),
+        _ => "Approved. It stays on the case to-do list.".to_string(),
     }
 }
 

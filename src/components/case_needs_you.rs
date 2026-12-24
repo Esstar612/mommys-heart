@@ -6,7 +6,7 @@ use crate::components::design::{icon, Icon};
 use crate::helpers::dates::parse_iso;
 use crate::helpers::format::month_day;
 use crate::server_fns::case_plan::{
-    list_case_plan, record_task_outcome, CasePlanAction, TaskOutcome,
+    list_case_plan, record_task_outcome, CasePlanAction, PlanSource, TaskOutcome,
 };
 use crate::server_fns::err_text;
 use crate::state::now_stamp;
@@ -103,12 +103,21 @@ fn day_number(date: &str) -> Option<i64> {
     Some(days_from_civil(i64::from(y), i64::from(m), i64::from(d)))
 }
 
-fn due_of(date: &str, today: &str) -> Due {
+pub fn due_of(date: &str, today: &str) -> Due {
     match (day_number(date), day_number(today)) {
         (Some(due), Some(now)) if due < now => Due::Overdue(now - due),
         (Some(due), Some(now)) if due == now => Due::Today,
         (Some(_), Some(_)) => Due::Later,
         _ => Due::None,
+    }
+}
+
+pub fn source_line(action: &CasePlanAction) -> String {
+    let added = month_day(&action.added_on);
+    match action.source {
+        PlanSource::AiPlan => format!("From the AI plan, approved by {}, {added}", action.added_by_name),
+        _ if !action.source_label.is_empty() => action.source_label.clone(),
+        _ => format!("Added by {}, {added}", action.added_by_name),
     }
 }
 
@@ -118,11 +127,7 @@ pub fn tasks_for(plan: &[CasePlanAction], viewer_id: &str) -> Vec<MyTask> {
     let mut tasks: Vec<MyTask> = plan
         .iter()
         .flat_map(|action| {
-            let from = if action.source_label.is_empty() {
-                format!("Added by {}, {}", action.added_by_name, month_day(&action.added_on))
-            } else {
-                action.source_label.clone()
-            };
+            let from = source_line(action);
             action
                 .tasks
                 .iter()

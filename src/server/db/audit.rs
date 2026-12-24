@@ -62,12 +62,25 @@ impl From<AuditRow> for ChangeLogEntry {
             id: r.id,
             actor_user_id: r.actor_user_id.unwrap_or_default(),
             actor: r.actor,
-            field: r.field,
+            field: shown_field(r.field),
             old_value: r.old_value,
             new_value: r.new_value,
             at: r.at,
         }
     }
+}
+
+fn shown_field(field: String) -> String {
+    if field == "case plan" {
+        return "case to-do list".to_string();
+    }
+    for (stored, shown) in [("task assignee: ", "to-do assignee: "), ("task: ", "to-do: ")] {
+        if let Some(rest) = field.strip_prefix(stored) {
+            let rest = if rest == "a task from a case note" { "a to-do from a case note" } else { rest };
+            return format!("{shown}{rest}");
+        }
+    }
+    field
 }
 
 // REQ-AUD-001..004: callers choose whether restricted metadata is visible;

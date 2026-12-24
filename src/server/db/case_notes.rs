@@ -1011,6 +1011,7 @@ async fn finalize_in(
             NewPlanAction {
                 case_id,
                 title: &follow_up.title,
+                why: "",
                 source: PlanSource::Note,
                 source_id: Some(note_id),
                 source_label: &source_label,

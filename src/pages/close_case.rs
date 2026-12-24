@@ -382,9 +382,9 @@ pub fn CloseCasePage() -> impl IntoView {
                 </div>
                 <p class=format!("{HINT} sm:col-span-2")>
                     {move || if awaiting() {
-                        "The case stays awaiting review. A task goes on the case plan for the review."
+                        "The case stays awaiting review. The review goes on the case to-do list."
                     } else {
-                        "The case stays open. A task goes on the case plan for the review."
+                        "The case stays open. The review goes on the case to-do list."
                     }}
                 </p>
             </div>

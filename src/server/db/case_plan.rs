@@ -15,6 +15,7 @@ pub struct NewPlanTask {
 pub struct NewPlanAction<'a> {
     pub case_id: &'a str,
     pub title: &'a str,
+    pub why: &'a str,
     pub source: PlanSource,
     pub source_id: Option<&'a str>,
     pub source_label: &'a str,
@@ -28,6 +29,7 @@ pub struct NewPlanAction<'a> {
 struct PlanRow {
     action_id: String,
     title: String,
+    why: String,
     added_by_name: String,
     added_on: String,
     source_kind: String,
@@ -39,6 +41,8 @@ struct PlanRow {
     outcome: Option<String>,
     outcome_notes: Option<String>,
     outcome_recorded_on: Option<String>,
+    outcome_recorded_by: Option<String>,
+    attempt_count: Option<i64>,
     attempt_result: Option<String>,
     attempt_note: Option<String>,
     attempt_on: Option<String>,
@@ -52,13 +56,15 @@ pub struct TaskOwner {
 
 pub async fn list(case_id: &str) -> Result<Vec<CasePlanAction>, sqlx::Error> {
     let rows = sqlx::query_as::<_, PlanRow>(
-        "SELECT a.id AS action_id, a.title, a.added_by_name,
+        "SELECT a.id AS action_id, a.title, a.why, a.added_by_name,
                 to_char(a.added_on, 'YYYY-MM-DD') AS added_on,
                 a.source_kind, a.source_label,
                 t.id AS task_id, t.assignee_id, t.assignee_name,
                 to_char(t.follow_up_on, 'YYYY-MM-DD') AS follow_up_on,
                 t.outcome, t.outcome_notes,
                 to_char(t.outcome_recorded_on, 'YYYY-MM-DD') AS outcome_recorded_on,
+                t.outcome_recorded_by,
+                (SELECT count(*) FROM case_task_attempts c WHERE c.task_id = t.id) AS attempt_count,
                 at.result AS attempt_result, at.note AS attempt_note,
                 to_char(at.recorded_on, 'YYYY-MM-DD') AS attempt_on
          FROM case_plan_actions a
@@ -84,6 +90,7 @@ pub async fn list(case_id: &str) -> Result<Vec<CasePlanAction>, sqlx::Error> {
             actions.push(CasePlanAction {
                 id: row.action_id,
                 title: row.title,
+                why: row.why,
                 added_by_name: row.added_by_name,
                 added_on: row.added_on,
                 source: PlanSource::from_slug(&row.source_kind).unwrap_or(PlanSource::Staff),
@@ -100,6 +107,8 @@ pub async fn list(case_id: &str) -> Result<Vec<CasePlanAction>, sqlx::Error> {
                 outcome: row.outcome.as_deref().and_then(TaskOutcome::from_slug),
                 outcome_notes: row.outcome_notes.unwrap_or_default(),
                 outcome_recorded_on: row.outcome_recorded_on.unwrap_or_default(),
+                outcome_recorded_by: row.outcome_recorded_by.unwrap_or_default(),
+                attempt_count: row.attempt_count.unwrap_or(0).try_into().unwrap_or(0),
                 last_attempt: row
                     .attempt_result
                     .as_deref()
@@ -141,20 +150,16 @@ pub async fn assignees(case_id: &str) -> Result<Vec<PlanAssignee>, sqlx::Error> 
 pub async fn add_action(
     case_id: &str,
     title: &str,
+    why: &str,
     assignee: &PlanAssignee,
     follow_up_on: &str,
     actor_user_id: &str,
     actor: &str,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool().begin().await?;
-    add_task_action_in(
+    add_action_in(
         &mut tx,
-        case_id,
-        title,
-        assignee,
-        follow_up_on,
-        actor_user_id,
-        actor,
+        staff_action(case_id, title, why, assignee, follow_up_on, actor_user_id, actor),
     )
     .await?;
     tx.commit().await
@@ -174,8 +179,8 @@ pub async fn add_action_in(
     sqlx::query(
         "INSERT INTO case_plan_actions
              (id, case_id, title, added_by_id, added_by_name, added_on,
-              source_kind, source_id, source_label)
-         VALUES ($1, $2, $3, $4, $5, $6::date, $7, $8, $9)",
+              source_kind, source_id, source_label, why)
+         VALUES ($1, $2, $3, $4, $5, $6::date, $7, $8, $9, $10)",
     )
     .bind(&action_id)
     .bind(action.case_id)
@@ -186,6 +191,7 @@ pub async fn add_action_in(
     .bind(action.source.slug())
     .bind(action.source_id)
     .bind(action.source_label)
+    .bind(action.why)
     .execute(&mut **tx)
     .await?;
     for task in &action.tasks {
@@ -468,24 +474,37 @@ pub(crate) async fn add_task_action_in(
 ) -> Result<String, sqlx::Error> {
     let action_id = add_action_in(
         tx,
-        NewPlanAction {
-            case_id,
-            title,
-            source: PlanSource::Staff,
-            source_id: None,
-            source_label: "",
-            tasks: vec![NewPlanTask {
-                assignee: assignee.clone(),
-                follow_up_on: follow_up_on.to_string(),
-            }],
-            audit_text: format!("added \"{title}\", assigned to {}", assignee.name),
-            actor_user_id,
-            actor,
-        },
+        staff_action(case_id, title, "", assignee, follow_up_on, actor_user_id, actor),
     )
     .await?;
     sqlx::query_scalar("SELECT id FROM case_tasks WHERE action_id = $1")
         .bind(&action_id)
         .fetch_one(&mut **tx)
         .await
+}
+
+fn staff_action<'a>(
+    case_id: &'a str,
+    title: &'a str,
+    why: &'a str,
+    assignee: &PlanAssignee,
+    follow_up_on: &str,
+    actor_user_id: &'a str,
+    actor: &'a str,
+) -> NewPlanAction<'a> {
+    NewPlanAction {
+        case_id,
+        title,
+        why,
+        source: PlanSource::Staff,
+        source_id: None,
+        source_label: "",
+        tasks: vec![NewPlanTask {
+            assignee: assignee.clone(),
+            follow_up_on: follow_up_on.to_string(),
+        }],
+        audit_text: format!("added \"{title}\", assigned to {}", assignee.name),
+        actor_user_id,
+        actor,
+    }
 }

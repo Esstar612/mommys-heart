@@ -44,6 +44,8 @@ pub struct CaseTask {
     pub outcome: Option<TaskOutcome>,
     pub outcome_notes: String,
     pub outcome_recorded_on: String,
+    pub outcome_recorded_by: String,
+    pub attempt_count: u32,
     pub last_attempt: Option<TaskAttempt>,
 }
 
@@ -51,6 +53,7 @@ pub struct CaseTask {
 pub struct CasePlanAction {
     pub id: String,
     pub title: String,
+    pub why: String,
     pub added_by_name: String,
     pub added_on: String,
     pub source: PlanSource,
@@ -110,6 +113,7 @@ pub async fn list_note_follow_up_assignees(
 pub async fn add_plan_action(
     case_id: String,
     title: String,
+    why: String,
     assignee_id: String,
     follow_up_on: String,
 ) -> Result<(), ServerFnError> {
@@ -121,12 +125,13 @@ pub async fn add_plan_action(
     let user = require_user().await?;
     crate::server_fns::crm::require_staff(&user)?;
     require_cap(&user, &case_id, CaseCapability::EditCase).await?;
-    let title = clean_text(&title, "action", MAX_SHORT_TEXT).map_err(ServerFnError::new)?;
+    let title = clean_text(&title, "to-do", MAX_SHORT_TEXT).map_err(ServerFnError::new)?;
     if title.is_empty() {
-        return Err(ServerFnError::new("Describe the action."));
+        return Err(ServerFnError::new("Say what needs doing."));
     }
-    let follow_up_on = clean_date(&follow_up_on, "follow-up date").map_err(ServerFnError::new)?;
-    reject_past(&follow_up_on, "The follow-up date")?;
+    let why = clean_text(&why, "why", MAX_SHORT_TEXT).map_err(ServerFnError::new)?;
+    let follow_up_on = clean_date(&follow_up_on, "due date").map_err(ServerFnError::new)?;
+    reject_past(&follow_up_on, "The due date")?;
     let assignee = case_plan::assignees(&case_id)
         .await
         .map_err(ServerFnError::new)?
@@ -136,6 +141,7 @@ pub async fn add_plan_action(
     case_plan::add_action(
         &case_id,
         &title,
+        &why,
         &assignee,
         &follow_up_on,
         &user.id,

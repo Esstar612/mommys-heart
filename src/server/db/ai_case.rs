@@ -1095,6 +1095,7 @@ pub async fn decide(decision: NewDecision<'_>) -> Result<(), sqlx::Error> {
                     NewPlanAction {
                         case_id: decision.case_id,
                         title: &title,
+                        why: "",
                         source: PlanSource::AiPlan,
                         source_id: Some(decision.action_id),
                         source_label: &source_label,

@@ -322,7 +322,7 @@ fn push_contact_note(out: &mut Vec<Block>, detail: &CaseNoteDetail) {
             out.push(Block::Field(
                 follow_up.title.clone(),
                 format!(
-                    "Assigned to {}, due {}. Added to the Approved case plan.",
+                    "Assigned to {}, due {}. Added to the case to-do list.",
                     placeholder(&follow_up.assignee_name),
                     placeholder(&date_long(&follow_up.due_on))
                 ),

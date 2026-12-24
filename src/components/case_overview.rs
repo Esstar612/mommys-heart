@@ -816,7 +816,7 @@ pub fn CaseOverview(
         <div class="grid items-start gap-7 xl:grid-cols-[minmax(0,1fr)_300px]">
             <div class="min-w-0 space-y-6">
                 {needs_you}
-                {plan.map(|plan| view! { <CasePlanCard case_id=case_sv.get_value() plan=plan can_edit=can_edit_plan can_note=can_note_plan /> })}
+                {plan.map(|plan| view! { <CasePlanCard case_id=case_sv.get_value() plan=plan ai=ai client_first_name=client_first_name.clone() can_edit=can_edit_plan can_note=can_note_plan /> })}
                 {ai.map(|ai| view! {
                     <AiSummaryCard ai=ai />
                     <AiPlanCard ai=ai />

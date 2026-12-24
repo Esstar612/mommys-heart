@@ -1,0 +1,1 @@
+ALTER TABLE case_plan_actions ADD COLUMN why TEXT NOT NULL DEFAULT '';

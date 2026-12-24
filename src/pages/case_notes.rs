@@ -2025,7 +2025,7 @@ fn CaseNoteEditor(
         if !has_rows {
             return view! {
                 <p class=format!("mt-2 text-[13.5px] {MUTED}")>
-                    "Anything you or someone else needs to do next. It becomes a task in the Approved case plan."
+                    "Anything you or someone else needs to do next. It goes on the case to-do list."
                 </p>
                 <button type="button" class=format!("{BTN} mt-3") on:click=add_follow_up>
                     {icon(Icon::Plus, "h-4 w-4 flex-none")}
@@ -2040,7 +2040,7 @@ fn CaseNoteEditor(
             </div>
             <p class=format!("mt-2.5 flex items-center gap-1.5 text-[13.5px] {MUTED}")>
                 <svg class="h-4 w-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M8 12l3 3 5-6"></path></svg>
-                "Added to the Approved case plan as a task when you finalize."
+                "Added to the case to-do list when you finalize."
             </p>
             <Show when=move || row_keys.with(|keys| keys.len() < MAX_FOLLOW_UPS)>
                 <button type="button" class=format!("{BTN_SM} mt-2.5") on:click=add_follow_up>
@@ -2481,9 +2481,9 @@ fn NoteConfirmation(detail: CaseNoteDetail, context: CaseNoteContext) -> impl In
         .map(|task| {
             let plan_href = plan_href.clone();
             view! {
-                <section class=format!("{} px-[22px] pt-[18px] pb-5", CARD.replace("border-slate-800", "border-peach-200")) aria-label="Task added to the Approved case plan">
+                <section class=format!("{} px-[22px] pt-[18px] pb-5", CARD.replace("border-slate-800", "border-peach-200")) aria-label="Added to the case to-do list">
                     <div class=CARD_HEAD>
-                        <h2 class=format!("{SERIF_H2} min-w-0 flex-1")>"Task added to the Approved case plan"</h2>
+                        <h2 class=format!("{SERIF_H2} min-w-0 flex-1")>"Added to the case to-do list"</h2>
                         <StatusPill label="Created" tone=Tone::Green icon_kind=Icon::Check />
                     </div>
                     <div class="mt-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
@@ -2493,7 +2493,7 @@ fn NoteConfirmation(detail: CaseNoteDetail, context: CaseNoteContext) -> impl In
                                 {format!("Assigned to {} · Due {} · From this note", task.assignee_name, short_stamp(&task.due_on))}
                             </p>
                         </div>
-                        <a class=BTN_SM href=plan_href>"View in case plan"</a>
+                        <a class=BTN_SM href=plan_href>"View in to-do list"</a>
                     </div>
                 </section>
             }

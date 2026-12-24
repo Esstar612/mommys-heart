@@ -130,7 +130,7 @@ pub fn plan_changes(current: &PlanView, previous: &PlanView) -> Vec<PlanChange> 
             continue;
         }
         let detail = match ActionStatus::of(action) {
-            ActionStatus::Completed => "Completed. It stays in the Approved case plan.".to_string(),
+            ActionStatus::Completed => "Completed. It stays on the case to-do list.".to_string(),
             ActionStatus::Declined => format!("{}. Not proposed again because staff rejected it.", decided_line(action)),
             ActionStatus::Pending => "Not proposed again. It was never decided.".to_string(),
             _ => format!("{}. It stays as decided.", decided_line(action)),

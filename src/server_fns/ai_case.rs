@@ -72,7 +72,7 @@ coded_enum!(SourceKind {
     CaseInfo => ("case_info", "Case information"),
     People => ("people", "People on this case"),
     StatusHistory => ("status_history", "Case status history"),
-    Task => ("task", "Approved case plan"),
+    Task => ("task", "Case to-do list"),
     Intake => ("intake", "Intake answers"),
     LegalMemo => ("legal_memo", "Legal memos"),
 });
