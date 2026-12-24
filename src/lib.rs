@@ -21,6 +21,7 @@ pub mod components {
     pub mod admin_volunteers;
     pub mod ai_case;
     pub mod autosave;
+    pub mod case_add_contact;
     pub mod case_closing;
     pub mod case_contacts;
     pub mod case_needs_you;

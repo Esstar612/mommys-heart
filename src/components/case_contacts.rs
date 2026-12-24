@@ -1,18 +1,12 @@
-//! The "People on this case" panel.
-//!
-//! Rendered only for staff. Reads follow `ViewCase`; every mutation remains
-//! anchored to the stored case's `EditCase` capability.
-
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 
 use crate::helpers::format::badge_pill;
 use crate::server_fns::case_contacts::{
-    add_case_contact, list_case_contacts, remove_case_contact, update_case_contact, CaseContact,
-    CaseContactRole,
+    list_case_contacts, remove_case_contact, update_case_contact, CaseContact, CaseContactRole,
+    NOTE_LIMIT,
 };
-use crate::server_fns::contacts::{search_active_contacts, ActiveContactSummary};
 use crate::server_fns::err_text;
 use crate::state::AppState;
 
@@ -54,14 +48,15 @@ pub(crate) fn CaseLinkFields(
                     prop:value=move || role.get()
                     on:change=move |event| role.set(event_target_value(&event))
                 >
-                    {CaseContactRole::ALL
-                        .iter()
+                    {CaseContactRole::PICKER
+                        .into_iter()
+                        .chain(CaseContactRole::SPECIFIC)
                         .map(|item| view! { <option value=item.slug()>{item.label()}</option> })
                         .collect_view()}
                 </select>
             </label>
             <label class="block">
-                <span class=LABEL>"Note"</span>
+                <span class=LABEL>"Short note"</span>
                 <textarea
                     id=note_id.get_value()
                     rows="2"
@@ -70,6 +65,14 @@ pub(crate) fn CaseLinkFields(
                     prop:value=move || note.get()
                     on:input=move |event| note.set(event_target_value(&event))
                 ></textarea>
+                <span class="mt-1 flex justify-between gap-2 text-xs text-slate-500">
+                    <span>"A line or two, like the best time to call. Updates and handoff messages go in a case note."</span>
+                    <span class=move || {
+                        if note.with(|n| n.chars().count()) > NOTE_LIMIT { "shrink-0 font-semibold text-rose-300" } else { "shrink-0" }
+                    }>
+                        {move || format!("{} / {NOTE_LIMIT}", note.with(|n| n.chars().count()))}
+                    </span>
+                </span>
             </label>
             <label class="flex items-center gap-2 text-sm text-slate-300">
                 <input
@@ -98,11 +101,14 @@ fn CaseContactRow(
     let name = person.contact_name.clone();
     let href = format!("/contacts/{}", person.contact_id);
     let meta = {
-        let mut parts = vec![if person.organization_name.is_empty() {
-            "No organization".to_string()
-        } else {
-            person.organization_name.clone()
-        }];
+        let mut parts: Vec<String> = [&person.job_title, &person.organization_name]
+            .into_iter()
+            .filter(|v| !v.trim().is_empty())
+            .cloned()
+            .collect();
+        if parts.is_empty() {
+            parts.push("No organization".to_string());
+        }
         if !person.email.is_empty() {
             parts.push(person.email.clone());
         }
@@ -301,38 +307,21 @@ pub fn CaseContactsPanel(
     case_id: String,
     can_edit: bool,
     #[prop(into, optional)] highlight: MaybeProp<String>,
+    #[prop(optional)] refresh: Option<RwSignal<u32>>,
+    #[prop(optional)] on_add: Option<Callback<()>>,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
-    let id = StoredValue::new(case_id.clone());
-    let add_region_id = StoredValue::new(format!("case-contact-add-{case_id}"));
-    let search_id = StoredValue::new(format!("case-contact-search-{case_id}"));
-    let results_id = StoredValue::new(format!("case-contact-results-{case_id}"));
-    let add_prefix = StoredValue::new(format!("case-contact-new-{case_id}"));
-
+    let id = StoredValue::new(case_id);
     let people = RwSignal::new(Vec::<CaseContact>::new());
     let loading = RwSignal::new(true);
     let error = RwSignal::new(String::new());
     let reload = RwSignal::new(0u32);
 
-    let adding = RwSignal::new(false);
-    let searching = RwSignal::new(false);
-    let busy = RwSignal::new(false);
-    let search_generation = RwSignal::new(0u64);
-    let picker_open = RwSignal::new(false);
-    let active_result = RwSignal::new(None::<usize>);
-    let search_query = RwSignal::new(String::new());
-    let debounced_search_query = RwSignal::new(String::new());
-    let debounce_generation = RwSignal::new(0u64);
-    let search_results = RwSignal::new(Vec::<ActiveContactSummary>::new());
-    let selected_contact_id = RwSignal::new(String::new());
-    let selected_label = RwSignal::new(String::new());
-
-    let role = RwSignal::new(CaseContactRole::default().slug().to_string());
-    let note = RwSignal::new(String::new());
-    let is_primary = RwSignal::new(false);
-
     Effect::new(move |_| {
         reload.track();
+        if let Some(refresh) = refresh {
+            refresh.track();
+        }
         loading.set(true);
         spawn_local(async move {
             match list_case_contacts(id.get_value()).await {
@@ -346,193 +335,13 @@ pub fn CaseContactsPanel(
         });
     });
 
-    Effect::new(move |_| {
-        if !adding.get() || !picker_open.get() {
-            searching.set(false);
-            return;
-        }
-        let query = debounced_search_query.get().trim().to_string();
-        if query.is_empty() {
-            search_results.set(Vec::new());
-            active_result.set(None);
-            searching.set(false);
-            return;
-        }
-        search_generation.update(|generation| *generation += 1);
-        let generation = search_generation.get_untracked();
-        searching.set(true);
-        spawn_local(async move {
-            let response = search_active_contacts(query).await;
-            if search_generation.get_untracked() != generation {
-                return;
-            }
-            match response {
-                Ok(list) => {
-                    search_results.set(list);
-                    error.set(String::new());
-                }
-                Err(e) => {
-                    search_results.set(Vec::new());
-                    error.set(err_text(e));
-                }
-            }
-            active_result.set(None);
-            searching.set(false);
-        });
-    });
-
-    let toggle_adding = move |_| {
-        if busy.get_untracked() {
-            return;
-        }
-        let opening = !adding.get_untracked();
-        adding.set(opening);
-        picker_open.set(opening);
-        error.set(String::new());
-        search_query.set(String::new());
-        debounced_search_query.set(String::new());
-        search_results.set(Vec::new());
-        active_result.set(None);
-        selected_contact_id.set(String::new());
-        selected_label.set(String::new());
-        role.set(CaseContactRole::default().slug().to_string());
-        note.set(String::new());
-        is_primary.set(false);
-    };
-
-    let submit = move |_| {
-        if busy.get_untracked() {
-            return;
-        }
-        let chosen = selected_contact_id.get_untracked();
-        if chosen.is_empty() {
-            error.set("Choose a person to add.".into());
-            return;
-        }
-        busy.set(true);
-        error.set(String::new());
-        spawn_local(async move {
-            let result = add_case_contact(
-                id.get_value(),
-                chosen,
-                CaseContactRole::from_slug(&role.get_untracked()).unwrap_or_default(),
-                note.get_untracked(),
-                is_primary.get_untracked(),
-            )
-            .await;
-            match result {
-                Ok(()) => {
-                    adding.set(false);
-                    picker_open.set(false);
-                    search_query.set(String::new());
-                    debounced_search_query.set(String::new());
-                    search_results.set(Vec::new());
-                    active_result.set(None);
-                    selected_contact_id.set(String::new());
-                    selected_label.set(String::new());
-                    role.set(CaseContactRole::default().slug().to_string());
-                    note.set(String::new());
-                    is_primary.set(false);
-                    reload.update(|value| *value += 1);
-                }
-                Err(e) => error.set(err_text(e)),
-            }
-            busy.set(false);
-        });
-    };
-
-    let search_result_list = move || {
-        if !picker_open.get() {
-            return ().into_any();
-        }
-        if search_query.get().trim().is_empty() {
-            return view! {
-                <div
-                    id=results_id.get_value()
-                    role="listbox"
-                    class="absolute z-10 mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-500"
-                >
-                    "Type a name or organization to search active people."
-                </div>
-            }
-            .into_any();
-        }
-        if searching.get() {
-            return view! {
-                <div
-                    id=results_id.get_value()
-                    role="listbox"
-                    class="absolute z-10 mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-500"
-                >
-                    "Searching…"
-                </div>
-            }
-            .into_any();
-        }
-        let items = search_results.get();
-        if items.is_empty() {
-            return view! {
-                <div
-                    id=results_id.get_value()
-                    role="listbox"
-                    class="absolute z-10 mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-500"
-                >
-                    "No matching people."
-                </div>
-            }
-            .into_any();
-        }
-        let rows = items
-            .into_iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let option_id = format!("{}-{index}", results_id.get_value());
-                let option_label = item.label.clone();
-                let selected_id = item.id.clone();
-                let select = move |_| {
-                    selected_contact_id.set(selected_id.clone());
-                    selected_label.set(option_label.clone());
-                    picker_open.set(false);
-                    active_result.set(None);
-                };
-                view! {
-                    <button
-                        id=option_id
-                        type="button"
-                        role="option"
-                        tabindex="-1"
-                        aria-selected=move || (active_result.get() == Some(index)).to_string()
-                        on:click=select
-                        class=move || if active_result.get() == Some(index) {
-                            "block w-full truncate bg-slate-800 px-3 py-1.5 text-left text-sm text-slate-100"
-                        } else {
-                            "block w-full truncate px-3 py-1.5 text-left text-sm text-slate-200 hover:bg-slate-800"
-                        }
-                    >
-                        {item.label}
-                    </button>
-                }
-            })
-            .collect_view();
-        view! {
-            <div
-                id=results_id.get_value()
-                role="listbox"
-                class="absolute z-10 mt-1 max-h-48 w-full overflow-y-auto rounded-xl border border-slate-700 bg-slate-900"
-            >
-                {rows}
-            </div>
-        }
-        .into_any()
-    };
-
     let rows = move || {
         let list = people.get();
         if list.is_empty() {
             let message = if loading.get() {
-                "Loading people…"
+                "Loading contacts…"
             } else {
-                "Nobody has been linked to this case yet."
+                "No contacts on this case yet."
             };
             return view! { <p class="text-sm text-slate-500">{message}</p> }.into_any();
         }
@@ -556,140 +365,25 @@ pub fn CaseContactsPanel(
             .into_any()
     };
 
-    Effect::new(move |_| {
-        let value = search_query.get();
-        debounce_generation.update(|generation| *generation += 1);
-        let generation = debounce_generation.get_untracked();
-        set_timeout(
-            move || {
-                if debounce_generation.try_get_untracked() == Some(generation) {
-                    let _ = debounced_search_query.try_set(value);
-                }
-            },
-            std::time::Duration::from_millis(300),
-        );
-    });
-
     view! {
-        <div
-            class=PANEL
-            aria-busy=move || (loading.get() || searching.get() || busy.get()).to_string()
-        >
+        <div class=PANEL aria-busy=move || loading.get().to_string()>
             <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <div>
-                    <h2 class="text-lg font-semibold text-slate-100">"People on this case"</h2>
+                    <h2 class="text-lg font-semibold text-slate-100">"All contacts on this case"</h2>
                     <p class="mt-1 text-sm text-slate-500">
-                        "Attorneys, caseworkers, emergency contacts, and anyone else involved."
+                        "Family, referrers and outside workers. They can't log in or see the case."
                     </p>
                 </div>
-                <Show when=move || can_edit>
+                {on_add.filter(|_| can_edit).map(|add| view! {
                     <button
                         type="button"
-                        on:click=toggle_adding
-                        aria-expanded=move || adding.get().to_string()
-                        aria-controls=add_region_id.get_value()
+                        on:click=move |_| add.run(())
                         class="shrink-0 rounded-full bg-primary-500 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-600"
                     >
-                        {move || if adding.get() { "Cancel" } else { "+ Add person" }}
+                        "+ Add contact"
                     </button>
-                </Show>
+                })}
             </div>
-
-            <Show when=move || adding.get()>
-                <div id=add_region_id.get_value() class="mt-4 space-y-3 border-t border-slate-800 pt-4">
-                    <div class="relative">
-                        <label class="block">
-                            <span class=LABEL>"Person"</span>
-                            <input
-                                id=search_id.get_value()
-                                type="search"
-                                role="combobox"
-                                aria-autocomplete="list"
-                                aria-expanded=move || picker_open.get().to_string()
-                                aria-controls=results_id.get_value()
-                                aria-activedescendant=move || {
-                                    active_result
-                                        .get()
-                                        .map(|index| format!("{}-{index}", results_id.get_value()))
-                                }
-                                class=INPUT
-                                placeholder="Search by name or organization"
-                                prop:disabled=move || busy.get()
-                                prop:value=move || {
-                                    let label = selected_label.get();
-                                    if label.is_empty() { search_query.get() } else { label }
-                                }
-                                on:focus=move |_| {
-                                    picker_open.set(true);
-                                    active_result.set(None);
-                                }
-                                on:input=move |event| {
-                                    selected_contact_id.set(String::new());
-                                    selected_label.set(String::new());
-                                    search_query.set(event_target_value(&event));
-                                    picker_open.set(true);
-                                    active_result.set(None);
-                                }
-                                on:keydown=move |event: leptos::ev::KeyboardEvent| {
-                                    let count = search_results.get_untracked().len();
-                                    match event.key().as_str() {
-                                        "ArrowDown" if count > 0 => {
-                                            event.prevent_default();
-                                            active_result.update(|active| {
-                                                *active = Some(active.map_or(0, |index| (index + 1).min(count - 1)));
-                                            });
-                                        }
-                                        "ArrowUp" if count > 0 => {
-                                            event.prevent_default();
-                                            active_result.update(|active| {
-                                                *active = Some(active.map_or(count - 1, |index| index.saturating_sub(1)));
-                                            });
-                                        }
-                                        "Enter" => {
-                                            if let Some(index) = active_result.get_untracked() {
-                                                event.prevent_default();
-                                                if let Some(item) = search_results.get_untracked().get(index).cloned() {
-                                                    selected_contact_id.set(item.id);
-                                                    selected_label.set(item.label);
-                                                    picker_open.set(false);
-                                                    active_result.set(None);
-                                                }
-                                            }
-                                        }
-                                        "Escape" => {
-                                            picker_open.set(false);
-                                            active_result.set(None);
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            />
-                        </label>
-                        {search_result_list}
-                    </div>
-
-                    <CaseLinkFields
-                        id_prefix=add_prefix.get_value()
-                        role
-                        note
-                        is_primary
-                        disabled=busy
-                    />
-
-                    <p class="text-xs text-slate-500">
-                        "Not finding them? Add the person under Contacts first."
-                    </p>
-
-                    <button
-                        type="button"
-                        on:click=submit
-                        prop:disabled=move || busy.get() || selected_contact_id.get().is_empty()
-                        class="rounded-full bg-primary-500 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-50"
-                    >
-                        {move || if busy.get() { "Adding…" } else { "Add to case" }}
-                    </button>
-                </div>
-            </Show>
 
             <Show when=move || !error.get().is_empty()>
                 <p class="mt-3 text-sm text-rose-300" role="alert">{move || error.get()}</p>

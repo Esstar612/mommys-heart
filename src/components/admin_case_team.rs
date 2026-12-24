@@ -43,6 +43,7 @@ pub fn CaseTeam(
     is_site_admin: bool,
     reload: RwSignal<u32>,
     #[prop(optional)] on_close: Option<Callback<Option<String>>>,
+    #[prop(default = None)] preselect: Option<(String, String)>,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let case_id = StoredValue::new(case_id);
@@ -184,6 +185,7 @@ pub fn CaseTeam(
             .collect::<Vec<_>>()
     });
 
+    let preselect = StoredValue::new(preselect);
     let start_edit = move || {
         let rows = team
             .get_untracked()
@@ -198,8 +200,16 @@ pub fn CaseTeam(
             })
             .collect::<Vec<_>>();
         draft.set(rows);
-        selected.set(Vec::new());
-        search.set(String::new());
+        match preselect.get_value() {
+            Some((user_id, query)) => {
+                selected.set(vec![user_id]);
+                search.set(query);
+            }
+            None => {
+                selected.set(Vec::new());
+                search.set(String::new());
+            }
+        }
         note.set(String::new());
         feedback.set(None);
         editing.set(true);

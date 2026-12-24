@@ -10,9 +10,10 @@ use crate::components::case_needs_you::{
 };
 use crate::components::case_plan::CasePlanCard;
 use crate::components::case_questionnaires::intake_status;
-use crate::components::design::{icon, Icon, BTN, BTN_PRIMARY};
+use crate::components::case_add_contact::AddContactDrawer;
+use crate::components::design::{icon, Icon, BTN, BTN_PRIMARY, BTN_SM};
 use crate::helpers::format::{
-    access_label, badge_pill, initials, is_long_answer, reflow_pasted_text,
+    access_label, initials, is_long_answer, reflow_pasted_text,
 };
 pub(crate) use crate::helpers::format::month_day;
 use crate::helpers::visibility::Visibility;
@@ -33,7 +34,6 @@ const CARD: &str =
     "rounded-card border border-slate-800 bg-slate-900 px-[22px] pt-5 pb-[22px] shadow-card";
 const CARD_HEAD: &str =
     "-mx-[22px] flex items-center justify-between gap-2 border-b border-slate-800 px-[22px] pb-3.5";
-const SMALL_BUTTON: &str = "rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-semibold text-slate-200 hover:bg-slate-950";
 const LINK: &str = "text-sm font-semibold text-primary-300 underline-offset-2 hover:underline";
 const RECENT_LIMIT: usize = 4;
 const MAX_TILES: usize = 3;
@@ -48,13 +48,12 @@ struct DraftItem {
     at: String,
 }
 
-/// One row of the Overview's team card; `role` is only known to admins.
 #[derive(Clone)]
 struct TeamRow {
     user_id: String,
     name: String,
     capabilities: Vec<crate::server_fns::capabilities::CaseCapability>,
-    role: Option<AccountRole>,
+    role: AccountRole,
 }
 
 #[component]
@@ -90,6 +89,9 @@ pub fn CaseOverview(
     let contacts = RwSignal::new(Vec::<CaseContact>::new());
     let contacts_error = RwSignal::new(String::new());
     let managing_people = RwSignal::new(false);
+    let adding_contact = RwSignal::new(false);
+    let contacts_version = RwSignal::new(0u32);
+    let team_preselect = RwSignal::new(None::<(String, String)>);
     let focused_person = RwSignal::new(None::<String>);
     let open_people_panel = move |person: Option<String>| {
         let target = person.as_deref().map(person_row_dom_id);
@@ -200,7 +202,7 @@ pub fn CaseOverview(
                                 name: m.full_name(),
                                 user_id: m.user_id,
                                 capabilities: m.capabilities,
-                                role: Some(m.role),
+                                role: m.role,
                             })
                             .collect::<Vec<_>>()
                     })
@@ -212,7 +214,7 @@ pub fn CaseOverview(
                                 user_id: m.user_id,
                                 name: m.name,
                                 capabilities: m.capabilities,
-                                role: None,
+                                role: m.role,
                             })
                             .collect::<Vec<_>>()
                     })
@@ -235,35 +237,52 @@ pub fn CaseOverview(
     }
     let close_team_editor = Callback::new(move |saved: Option<String>| {
         editing_team.set(false);
+        team_preselect.set(None);
         if let Some(message) = saved {
             team_notice.set(message);
             team_reload.update(|value| *value += 1);
         }
     });
+    let explain_access = RwSignal::new(false);
+    let team_client = if client_first_name.is_empty() {
+        "the client's".to_string()
+    } else {
+        format!("{client_first_name}'s")
+    };
     let team_summary = move || {
         if !show_team {
             return ().into_any();
         }
+        let team_client = team_client.clone();
         view! {
-            <section id="case-team" class=CARD aria-labelledby="team-heading">
+            <section id=TEAM_CARD_ID tabindex="-1" class=format!("{CARD} scroll-mt-24 focus:outline-none") aria-labelledby="team-heading">
                 <div class=CARD_HEAD>
-                    <h2 id="team-heading" class="text-[19px] font-semibold">"Case team"</h2>
+                    <div class="flex min-w-0 items-center gap-2.5">
+                        <span class="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#fde7cf] text-[#b45309]">
+                            {icon(Icon::Lock, "h-4 w-4")}
+                        </span>
+                        <h2 id="team-heading" class="whitespace-nowrap font-serif text-[19px] font-semibold">"Case team"</h2>
+                    </div>
                     {move || can_edit_team().then(|| view! {
                         <button
                             type="button"
-                            class=format!("{SMALL_BUTTON} inline-flex items-center gap-1.5")
+                            class=BTN_SM
                             aria-label="Edit case team"
                             aria-expanded=move || editing_team.get().to_string()
                             on:click=move |_| {
                                 team_notice.set(String::new());
+                                team_preselect.set(None);
                                 editing_team.update(|open| *open = !*open);
                             }
                         >
-                            {icon(Icon::Pencil, "h-3.5 w-3.5")}
+                            {icon(Icon::Pencil, "h-4 w-4")}
                             "Edit"
                         </button>
                     })}
                 </div>
+                <p class=format!("{STRIP} border-[#f5cfa3] bg-[#fdf0e1] text-[#7c2d12]")>
+                    <b>"Mommy's Heart staff and volunteers"</b>
+                </p>
                 <Show when=move || !team_notice.get().is_empty()>
                     <p class="mt-3 text-sm text-emerald-300" role="status">{move || team_notice.get()}</p>
                 </Show>
@@ -274,23 +293,29 @@ pub fn CaseOverview(
                     if !team_error.get().is_empty() {
                         return view! { <p class="mt-3 text-sm text-rose-400">{team_error.get()}</p> }.into_any();
                     }
-                    let members = team.get();
+                    let members: Vec<TeamRow> = team
+                        .get()
+                        .into_iter()
+                        .filter(|m| m.role.has_volunteer_privileges())
+                        .collect();
                     if members.is_empty() {
                         return view! { <p class="mt-3 text-sm text-slate-500">"No one is assigned to this case yet."</p> }.into_any();
                     }
+                    let admin_view = can_edit_team();
                     view! {
-                        <ul class="mt-4 space-y-4">
+                        <ul>
                             {members
                                 .into_iter()
                                 .map(|member| {
-                                    let access = access_label(&member.capabilities);
-                                    let href = if member.role.is_some() {
+                                    let access = access_label(&member.capabilities).map(|(label, _)| label);
+                                    let href = if admin_view {
                                         format!("/admin/users/{}", member.user_id)
                                     } else {
                                         format!("/profile/{}", member.user_id)
                                     };
+                                    let is_you = viewer_id.with_value(|v| *v == member.user_id);
                                     view! {
-                                        <li class="flex items-center gap-3">
+                                        <li class=ROW>
                                             <span
                                                 aria-hidden="true"
                                                 class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#f3ece1] text-sm font-bold text-[#5b4f43]"
@@ -298,19 +323,20 @@ pub fn CaseOverview(
                                                 {initials(&member.name)}
                                             </span>
                                             <div class="min-w-0 flex-1">
-                                                <A
-                                                    href=href
-                                                    attr:class="block truncate font-bold hover:text-primary-300"
-                                                >
-                                                    {member.name}
-                                                </A>
-                                                {member.role.map(|role| view! {
-                                                    <span class="block text-xs text-slate-500">{role.label()}</span>
-                                                })}
+                                                <p class="font-bold leading-[1.3] wrap-anywhere">
+                                                    <A href=href attr:class="hover:text-primary-300">{member.name}</A>
+                                                    {is_you.then(|| view! { <span class="font-medium text-slate-500">" (you)"</span> })}
+                                                </p>
+                                                <p class="mt-[3px] flex flex-wrap items-center gap-1.5 text-[13.5px] text-slate-500">
+                                                    {member.role.label()}
+                                                    {access.map(|label| view! {
+                                                        <span class=format!("inline-flex items-center gap-[5px] whitespace-nowrap rounded-full px-[9px] py-px text-[12.5px] font-bold leading-5 {}", access_pill(label))>
+                                                            {icon(Icon::Lock, "h-3 w-3")}
+                                                            {label}
+                                                        </span>
+                                                    })}
+                                                </p>
                                             </div>
-                                            {access.map(|(label, colors)| view! {
-                                                <span class=badge_pill(colors)>{label}</span>
-                                            })}
                                         </li>
                                     }
                                 })
@@ -319,12 +345,36 @@ pub fn CaseOverview(
                     }
                         .into_any()
                 }}
+                <div class=FOOT>
+                    <p>
+                        {format!("Only people on this list, and admins, can open this case and see {team_client} private information. ")}
+                        <button
+                            type="button"
+                            class=FOOT_LINK
+                            aria-expanded=move || explain_access.get().to_string()
+                            on:click=move |_| explain_access.update(|open| *open = !*open)
+                        >
+                            "What each access level can do"
+                        </button>
+                    </p>
+                    <Show when=move || explain_access.get()>
+                        <dl class="mt-2 space-y-1.5">
+                            {ACCESS_LEVELS
+                                .iter()
+                                .map(|(level, what)| view! {
+                                    <div>
+                                        <dt class="inline font-bold text-slate-200">{*level}</dt>
+                                        <dd class="inline">{format!(": {what}")}</dd>
+                                    </div>
+                                })
+                                .collect_view()}
+                        </dl>
+                    </Show>
+                </div>
             </section>
         }
         .into_any()
     };
-
-
 
     let intake = Memo::new(move |_| properties.with(|all| intake_status(all)));
     let intake_item = move || {
@@ -545,70 +595,108 @@ pub fn CaseOverview(
         if !show_people {
             return ().into_any();
         }
-        let manage_everyone = move |_| open_people_panel(None);
         view! {
             <section class=CARD aria-labelledby="people-heading">
                 <div class=CARD_HEAD>
-                    <h2 id="people-heading" class="text-[19px] font-semibold">"People on this case"</h2>
+                    <div class="flex min-w-0 items-center gap-2.5">
+                        <span class="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#f3ece1] text-[#6b6157]">
+                            {icon(Icon::AddressBook, "h-4 w-4")}
+                        </span>
+                        <h2 id="people-heading" class="whitespace-nowrap font-serif text-[19px] font-semibold">"Contacts"</h2>
+                    </div>
                     {can_edit_people.then(|| view! {
-                        <button type="button" on:click=manage_everyone class=SMALL_BUTTON>"+ Add"</button>
+                        <button type="button" on:click=move |_| adding_contact.set(true) class=BTN_SM>
+                            {icon(Icon::Plus, "h-4 w-4")}
+                            "Add"
+                        </button>
                     })}
                 </div>
+                <p class=format!("{STRIP} border-[#ebe1d1] bg-[#f6f1e8] text-[#5b4f43]")>
+                    <span>
+                        <b>"Address book for this case."</b>
+                        " Family, referrers and outside workers. They can't log in or see the case."
+                    </span>
+                </p>
                 <Show when=move || !contacts_error.get().is_empty()>
                     <p class="mt-3 text-sm text-rose-400">{move || contacts_error.get()}</p>
                 </Show>
-                <ul class="mt-4 space-y-4">
+                <ul>
                     {move || {
-                        contacts
-                            .get()
-                            .into_iter()
+                        let list = contacts.get();
+                        if list.is_empty() && contacts_error.with(String::is_empty) {
+                            return view! { <li class="py-3 text-sm text-slate-500">"No contacts on this case yet."</li> }.into_any();
+                        }
+                        list.into_iter()
                             .map(|c| {
-                                let detail = person_detail(&c);
                                 let link_id = c.id.clone();
                                 let manage_label = format!("Manage {} on this case", c.contact_name);
                                 let contact_href = format!("/contacts/{}", c.contact_id);
+                                let who = contact_who(&c);
+                                let reach = if !c.phone.trim().is_empty() {
+                                    Some((format!("tel:{}", c.phone.trim()), c.phone.trim().to_string()))
+                                } else if !c.email.trim().is_empty() {
+                                    Some((format!("mailto:{}", c.email.trim()), c.email.trim().to_string()))
+                                } else {
+                                    None
+                                };
+                                let note = c.note.trim().to_string();
                                 view! {
-                                    <li class="flex items-start gap-3">
-                                        <span
-                                            aria-hidden="true"
-                                            class=format!("flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold {}", avatar_classes(c.role))
-                                        >
-                                            {initials(&c.contact_name)}
-                                        </span>
-                                        <div class="min-w-0 flex-1">
-                                            <A href=contact_href attr:class="block truncate font-bold hover:text-primary-300">{c.contact_name}</A>
-                                            <p class="text-sm text-slate-500">{detail}</p>
+                                    <li class="border-t border-[#f3ece1] py-3 first:border-t-0">
+                                        <div class="flex items-start justify-between gap-2.5">
+                                            <span class="min-w-0 pt-1">
+                                                <A href=contact_href attr:class="block font-bold leading-[1.3] wrap-anywhere hover:text-primary-300">{c.contact_name}</A>
+                                                <span class=format!("mt-[3px] inline-block rounded-full px-2 text-xs font-bold leading-[19px] {}", c.role.tag_classes())>
+                                                    {c.role.label()}
+                                                </span>
+                                            </span>
+                                            {can_edit_people.then(|| view! {
+                                                <button
+                                                    type="button"
+                                                    on:click=move |_| open_people_panel(Some(link_id.clone()))
+                                                    aria-label=manage_label
+                                                    class=format!("{BTN_SM} shrink-0 px-3")
+                                                >
+                                                    "Manage"
+                                                </button>
+                                            })}
                                         </div>
-                                        {can_edit_people.then(|| view! {
-                                            <button
-                                                type="button"
-                                                on:click=move |_| open_people_panel(Some(link_id.clone()))
-                                                aria-label=manage_label
-                                                class=SMALL_BUTTON
-                                            >
-                                                "Manage"
-                                            </button>
+                                        {(!who.is_empty()).then(|| view! { <p class="mt-1 text-[13.5px] text-slate-500">{who}</p> })}
+                                        {reach.map(|(href, text)| view! {
+                                            <p class="mt-1.5 text-[13.5px]">
+                                                <a href=href class="whitespace-nowrap text-slate-200 no-underline">{text}</a>
+                                            </p>
                                         })}
+                                        {(!note.is_empty()).then(|| view! { <ContactNote note=note /> })}
                                     </li>
                                 }
                             })
-                            .collect::<Vec<_>>()
+                            .collect_view()
+                            .into_any()
                     }}
                 </ul>
-                <button
-                    type="button"
-                    on:click=move |_| {
-                        if managing_people.get_untracked() {
-                            managing_people.set(false);
-                        } else {
-                            open_people_panel(None);
+                <p class=FOOT>
+                    {show_team.then(|| view! {
+                        "Adding someone from Mommy's Heart? Use "
+                        <button type="button" class=FOOT_LINK on:click=move |_| reveal_when_ready(TEAM_CARD_ID.to_string(), 0)>
+                            "Case team"
+                        </button>
+                        " instead. \u{b7} "
+                    })}
+                    <button
+                        type="button"
+                        class=FOOT_LINK
+                        aria-expanded=move || managing_people.get().to_string()
+                        on:click=move |_| {
+                            if managing_people.get_untracked() {
+                                managing_people.set(false);
+                            } else {
+                                open_people_panel(None);
+                            }
                         }
-                    }
-                    aria-expanded=move || managing_people.get().to_string()
-                    class=format!("mt-3.5 {LINK}")
-                >
-                    {move || if managing_people.get() { "Hide the full list" } else { "Manage everyone on this case" }}
-                </button>
+                    >
+                        {move || if managing_people.get() { "Hide all contacts" } else { "All contacts" }}
+                    </button>
+                </p>
             </section>
         }
         .into_any()
@@ -855,16 +943,21 @@ pub fn CaseOverview(
                             case_id=case_sv.get_value()
                             can_edit=can_edit_people
                             highlight=focused_person
+                            refresh=contacts_version
+                            on_add=Callback::new(move |_| adding_contact.set(true))
                         />
                     </div>
                 </Show>
                 <Show when=move || editing_team.get()>
-                    <CaseTeam
-                        case_id=case_sv.get_value()
-                        is_site_admin=is_site_admin
-                        reload=editor_reload
-                        on_close=close_team_editor
-                    />
+                    <div id=TEAM_EDITOR_ID tabindex="-1" class="scroll-mt-24 focus:outline-none">
+                        <CaseTeam
+                            case_id=case_sv.get_value()
+                            is_site_admin=is_site_admin
+                            reload=editor_reload
+                            on_close=close_team_editor
+                            preselect=team_preselect.get_untracked()
+                        />
+                    </div>
                 </Show>
                 {show_case_info.then_some(case_info)}
             </div>
@@ -873,6 +966,24 @@ pub fn CaseOverview(
                 {team_summary}
                 {recent_activity}
             </aside>
+            {(show_people && can_edit_people).then(|| view! {
+                <AddContactDrawer
+                    case_id=case_sv.get_value()
+                    open=adding_contact
+                    on_added=Callback::new(move |_| {
+                        load_contacts();
+                        contacts_version.update(|n| *n += 1);
+                    })
+                    on_see_team=Callback::new(move |_| reveal_when_ready(TEAM_CARD_ID.to_string(), 0))
+                    on_add_to_team=Callback::new(move |pick: (String, String)| {
+                        team_notice.set(String::new());
+                        team_preselect.set(Some(pick));
+                        editing_team.set(false);
+                        editing_team.set(true);
+                        reveal_when_ready(TEAM_EDITOR_ID.to_string(), 0);
+                    })
+                />
+            })}
         </div>
     }
 }
@@ -905,14 +1016,49 @@ pub(crate) fn avatar_classes(role: CaseContactRole) -> &'static str {
     }
 }
 
-fn person_detail(contact: &CaseContact) -> String {
-    let preferred = match contact.role {
-        CaseContactRole::Client => [&contact.phone, &contact.email, &contact.note],
-        _ => [&contact.organization_name, &contact.note, &contact.phone],
-    };
-    match preferred.into_iter().find(|v| !v.trim().is_empty()) {
-        Some(extra) => format!("{} \u{b7} {extra}", contact.role.label()),
-        None => contact.role.label().to_string(),
+fn contact_who(contact: &CaseContact) -> String {
+    let title = contact.job_title.trim();
+    let org = contact.organization_name.trim();
+    match (title.is_empty(), org.is_empty()) {
+        (true, _) => org.to_string(),
+        (false, true) => title.to_string(),
+        (false, false) if title.to_lowercase().contains(&org.to_lowercase()) => title.to_string(),
+        (false, false) => format!("{title}, {org}"),
+    }
+}
+
+fn access_pill(label: &str) -> &'static str {
+    match label {
+        "Contributor" => "bg-[#e3effa] text-[#1a5d99] shadow-[inset_0_0_0_1px_#cfe3f5]",
+        "Viewer" => "bg-[#f3ece1] text-[#5b4f43] shadow-[inset_0_0_0_1px_#e4d8c6]",
+        _ => "bg-[#fdf0e1] text-[#92400e] shadow-[inset_0_0_0_1px_#f5cfa3]",
+    }
+}
+
+const NOTE_CLAMP_CHARS: usize = 80;
+
+#[component]
+fn ContactNote(note: String) -> impl IntoView {
+    let long = note.chars().count() > NOTE_CLAMP_CHARS || note.lines().count() > 2;
+    let expanded = RwSignal::new(false);
+    view! {
+        <div class="mt-1.5 border-l-2 border-[#ebe1d1] pl-2.5 text-[13.5px] text-slate-500">
+            <p class=move || {
+                if long && !expanded.get() { "line-clamp-2 whitespace-pre-line wrap-anywhere" } else { "whitespace-pre-line wrap-anywhere" }
+            }>
+                {note}
+            </p>
+            {long.then(|| view! {
+                <button
+                    type="button"
+                    class="mt-0.5 text-[13px] font-bold text-primary-300"
+                    aria-expanded=move || expanded.get().to_string()
+                    on:click=move |_| expanded.update(|open| *open = !*open)
+                >
+                    {move || if expanded.get() { "Show less" } else { "Show full note" }}
+                </button>
+            })}
+        </div>
     }
 }
 
@@ -963,6 +1109,18 @@ fn legal_case_answers(properties: &[CaseProperty]) -> Vec<(&'static str, String)
 }
 
 const PEOPLE_PANEL_ID: &str = "case-people-panel";
+const TEAM_CARD_ID: &str = "case-team";
+const TEAM_EDITOR_ID: &str = "case-team-editor";
+const STRIP: &str = "mt-3.5 mb-1 flex items-start gap-2 rounded-xl border px-3 py-2.5 text-[13px] leading-[1.45]";
+const ROW: &str = "flex items-start gap-3 border-t border-[#f3ece1] py-3 first:border-t-0";
+const FOOT: &str = "mt-1.5 border-t border-[#efe6d8] pt-3 text-[13.5px] text-slate-500";
+const FOOT_LINK: &str = "text-left text-primary-300 underline underline-offset-[3px] hover:text-primary-800";
+const ACCESS_LEVELS: &[(&str, &str)] = &[
+    ("Viewer", "opens the case and reads its notes and documents."),
+    ("Contributor", "also adds notes, uploads documents and sends messages."),
+    ("Manager", "also edits the case, its contacts and its plan."),
+    ("Full access", "everything, including deleting documents and managing message channels."),
+];
 
 fn reveal_when_ready(target_id: String, attempt: u32) {
     #[cfg(feature = "hydrate")]

@@ -52,6 +52,7 @@ pub enum Icon {
     Checklist,
     Pause,
     FolderOff,
+    AddressBook,
 }
 
 pub fn icon(kind: Icon, class: &'static str) -> AnyView {
@@ -79,6 +80,7 @@ pub fn icon(kind: Icon, class: &'static str) -> AnyView {
         Icon::Document => view! { <path d="M6 3h9l4 4v14H6z"></path><path d="M9 12h7M9 16h5"></path> }.into_any(),
         Icon::Pause => view! { <path d="M9 6v12M15 6v12"></path> }.into_any(),
         Icon::FolderOff => view! { <path d="M4 7h5l2 2h9v10H4z"></path><path d="M3 4l18 17"></path> }.into_any(),
+        Icon::AddressBook => view! { <path d="M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6z"></path><path d="M4 7h3M4 12h3M4 17h3"></path><circle cx="12.5" cy="10" r="2.5"></circle><path d="M9 16c.7-1.8 2-2.7 3.5-2.7S15.3 14.2 16 16"></path> }.into_any(),
         Icon::Checklist => view! { <path d="M9 6h11"></path><path d="M9 12h11"></path><path d="M9 18h11"></path><path d="M4 6l1 1 2-2"></path><path d="M4 12l1 1 2-2"></path><path d="M4 18l1 1 2-2"></path> }.into_any(),
     };
     view! {
