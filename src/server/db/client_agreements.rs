@@ -182,7 +182,7 @@ pub async fn insert_for_case_in(
     Ok(())
 }
 
-pub async fn active_unfiled(
+pub async fn unfiled(
     kind: &str,
     only_case: Option<&str>,
     after_id: i64,
@@ -192,10 +192,10 @@ pub async fn active_unfiled(
         "SELECT a.id, a.case_id
          FROM client_agreements a
          JOIN cases c ON c.id = a.case_id
-         LEFT JOIN case_record_files f ON f.kind = $1 AND f.record_id = a.id::text
-         WHERE f.record_id IS NULL
+         WHERE NOT EXISTS (SELECT 1 FROM case_record_files f
+                           WHERE f.kind = $1 AND f.case_id = a.case_id)
            AND c.drive_item_id <> ''
-           AND c.status IN ('pending_review', 'open', 'monitor')
+           AND c.status IN ('pending_review', 'open', 'monitor', 'closed')
            AND ($2::text IS NULL OR a.case_id = $2)
            AND a.id > $3
          ORDER BY a.id

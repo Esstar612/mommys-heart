@@ -18,7 +18,7 @@ pub fn file_in_background(case_id: String) {
 }
 
 pub async fn file_for_case(case_id: &str) -> Result<(), FileError> {
-    let unfiled = client_agreements::active_unfiled(KIND, Some(case_id), 0, 1)
+    let unfiled = client_agreements::unfiled(KIND, Some(case_id), 0, 1)
         .await
         .map_err(db_error)?;
     if unfiled.is_empty() {
@@ -31,7 +31,7 @@ pub async fn file_pending() {
     let mut after = 0;
     loop {
         let pending =
-            match client_agreements::active_unfiled(KIND, None, after, super::BACKFILL_LIMIT)
+            match client_agreements::unfiled(KIND, None, after, super::BACKFILL_LIMIT)
                 .await
             {
                 Ok(pending) => pending,
