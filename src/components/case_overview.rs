@@ -4,7 +4,7 @@ use leptos_router::components::A;
 
 use crate::components::admin_case_team::CaseTeam;
 use crate::components::ai_case::{AiNeedsYouItem, AiOverview, AiPlanCard, AiSummaryCard};
-use crate::components::case_contacts::CaseContactsPanel;
+use crate::components::case_contacts::{person_row_dom_id, CaseContactsPanel};
 use crate::components::case_needs_you::{
     tasks_for, Due, SharedPlan, YourTasks, TILE, TILE_BUTTON, TILE_ICON, TILE_TEXT, TILE_TITLE,
 };
@@ -90,6 +90,13 @@ pub fn CaseOverview(
     let contacts = RwSignal::new(Vec::<CaseContact>::new());
     let contacts_error = RwSignal::new(String::new());
     let managing_people = RwSignal::new(false);
+    let focused_person = RwSignal::new(None::<String>);
+    let open_people_panel = move |person: Option<String>| {
+        let target = person.as_deref().map(person_row_dom_id);
+        focused_person.set(person);
+        managing_people.set(true);
+        reveal_when_ready(target.unwrap_or_else(|| PEOPLE_PANEL_ID.to_string()), 0);
+    };
     let ai = show_plan.then(|| AiOverview::new(case_id.clone()));
     let plan = show_plan.then(|| SharedPlan::new(case_id.clone()));
     let my_tasks = Memo::new(move |_| {
@@ -538,13 +545,13 @@ pub fn CaseOverview(
         if !show_people {
             return ().into_any();
         }
-        let manage = move |_| managing_people.set(true);
+        let manage_everyone = move |_| open_people_panel(None);
         view! {
             <section class=CARD aria-labelledby="people-heading">
                 <div class=CARD_HEAD>
                     <h2 id="people-heading" class="text-[19px] font-semibold">"People on this case"</h2>
                     {can_edit_people.then(|| view! {
-                        <button type="button" on:click=manage class=SMALL_BUTTON>"+ Add"</button>
+                        <button type="button" on:click=manage_everyone class=SMALL_BUTTON>"+ Add"</button>
                     })}
                 </div>
                 <Show when=move || !contacts_error.get().is_empty()>
@@ -557,6 +564,8 @@ pub fn CaseOverview(
                             .into_iter()
                             .map(|c| {
                                 let detail = person_detail(&c);
+                                let link_id = c.id.clone();
+                                let manage_label = format!("Manage {} on this case", c.contact_name);
                                 let contact_href = format!("/contacts/{}", c.contact_id);
                                 view! {
                                     <li class="flex items-start gap-3">
@@ -571,7 +580,14 @@ pub fn CaseOverview(
                                             <p class="text-sm text-slate-500">{detail}</p>
                                         </div>
                                         {can_edit_people.then(|| view! {
-                                            <button type="button" on:click=manage class=SMALL_BUTTON>"Manage"</button>
+                                            <button
+                                                type="button"
+                                                on:click=move |_| open_people_panel(Some(link_id.clone()))
+                                                aria-label=manage_label
+                                                class=SMALL_BUTTON
+                                            >
+                                                "Manage"
+                                            </button>
                                         })}
                                     </li>
                                 }
@@ -581,7 +597,13 @@ pub fn CaseOverview(
                 </ul>
                 <button
                     type="button"
-                    on:click=move |_| managing_people.update(|open| *open = !*open)
+                    on:click=move |_| {
+                        if managing_people.get_untracked() {
+                            managing_people.set(false);
+                        } else {
+                            open_people_panel(None);
+                        }
+                    }
                     aria-expanded=move || managing_people.get().to_string()
                     class=format!("mt-3.5 {LINK}")
                 >
@@ -822,7 +844,19 @@ pub fn CaseOverview(
                     <AiPlanCard ai=ai />
                 })}
                 <Show when=move || managing_people.get()>
-                    <CaseContactsPanel case_id=case_sv.get_value() can_edit=can_edit_people />
+                    <div
+                        id=PEOPLE_PANEL_ID
+                        tabindex="-1"
+                        role="region"
+                        aria-label="Manage people on this case"
+                        class="scroll-mt-24 focus:outline-none"
+                    >
+                        <CaseContactsPanel
+                            case_id=case_sv.get_value()
+                            can_edit=can_edit_people
+                            highlight=focused_person
+                        />
+                    </div>
                 </Show>
                 <Show when=move || editing_team.get()>
                     <CaseTeam
@@ -926,4 +960,31 @@ fn legal_case_answers(properties: &[CaseProperty]) -> Vec<(&'static str, String)
                 .map(|p| (*label, p.value.trim().to_string()))
         })
         .collect()
+}
+
+const PEOPLE_PANEL_ID: &str = "case-people-panel";
+
+fn reveal_when_ready(target_id: String, attempt: u32) {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        const MAX_ATTEMPTS: u32 = 30;
+        let found = document()
+            .get_element_by_id(&target_id)
+            .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
+        match found {
+            Some(element) => {
+                element.scroll_into_view();
+                let _ = element.focus();
+            }
+            None if attempt < MAX_ATTEMPTS => set_timeout(
+                move || reveal_when_ready(target_id, attempt + 1),
+                std::time::Duration::from_millis(100),
+            ),
+            None if target_id != PEOPLE_PANEL_ID => reveal_when_ready(PEOPLE_PANEL_ID.to_string(), 0),
+            None => {}
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = (target_id, attempt);
 }

@@ -21,6 +21,10 @@ pub(crate) const INPUT: &str =
     "w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-primary-500 focus:outline-none";
 pub(crate) const LABEL: &str = "text-xs font-medium text-slate-400";
 
+pub(crate) fn person_row_dom_id(link_id: &str) -> String {
+    format!("case-person-{link_id}")
+}
+
 #[component]
 pub(crate) fn CaseLinkFields(
     id_prefix: String,
@@ -87,6 +91,7 @@ fn CaseContactRow(
     person: CaseContact,
     can_edit: bool,
     can_link_person: bool,
+    highlighted: Signal<bool>,
     on_changed: Callback<()>,
 ) -> impl IntoView {
     let row_id = StoredValue::new(person.id.clone());
@@ -180,7 +185,15 @@ fn CaseContactRow(
 
     view! {
         <div
-            class="rounded-lg border border-slate-800 bg-slate-950 p-3"
+            id=person_row_dom_id(&row_id.get_value())
+            tabindex="-1"
+            class=move || {
+                if highlighted.get() {
+                    "scroll-mt-24 rounded-lg border border-primary-500/60 bg-slate-950 p-3 ring-1 ring-primary-500/40 focus:outline-none"
+                } else {
+                    "scroll-mt-24 rounded-lg border border-slate-800 bg-slate-950 p-3 focus:outline-none"
+                }
+            }
             aria-busy=move || busy.get().to_string()
         >
             <div class="flex flex-wrap items-start justify-between gap-3">
@@ -284,7 +297,11 @@ fn CaseContactRow(
 }
 
 #[component]
-pub fn CaseContactsPanel(case_id: String, can_edit: bool) -> impl IntoView {
+pub fn CaseContactsPanel(
+    case_id: String,
+    can_edit: bool,
+    #[prop(into, optional)] highlight: MaybeProp<String>,
+) -> impl IntoView {
     let state = expect_context::<AppState>();
     let id = StoredValue::new(case_id.clone());
     let add_region_id = StoredValue::new(format!("case-contact-add-{case_id}"));
@@ -522,11 +539,15 @@ pub fn CaseContactsPanel(case_id: String, can_edit: bool) -> impl IntoView {
         let can_link_person = state.has_information_management_access();
         list.into_iter()
             .map(|person| {
+                let link_id = person.id.clone();
+                let highlighted =
+                    Signal::derive(move || highlight.get().as_deref() == Some(link_id.as_str()));
                 view! {
                     <CaseContactRow
                         person
                         can_edit
                         can_link_person
+                        highlighted
                         on_changed=Callback::new(move |_: ()| reload.update(|value| *value += 1))
                     />
                 }
