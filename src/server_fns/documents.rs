@@ -453,6 +453,16 @@ pub async fn delete_case_document(case_id: String, path: String) -> Result<(), S
         ));
     }
 
+    if crate::server::db::agreements_on_file::for_case(&case_id)
+        .await
+        .map_err(filed_check_error)?
+        .is_some_and(|on_file| on_file.item_id == item_id)
+    {
+        return Err(ServerFnError::new(
+            "This is the case's signed service agreement on file. Undo that on the case's Intake tab first.",
+        ));
+    }
+
     let store = sharepoint::store().map_err(ServerFnError::new)?;
 
     // Whether this is a folder is read from the parent's listing rather than

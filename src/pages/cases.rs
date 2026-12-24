@@ -8,7 +8,7 @@ use crate::components::admin_case_team::CaseAccessDenied;
 use crate::components::admin_cases::{short_date, CaseRequestReview};
 use crate::components::case_number::CaseNumber;
 use crate::components::case_overview::CaseOverview;
-use crate::components::service_agreement::ServiceAgreementSigned;
+use crate::components::service_agreement::{AgreementRefresh, ServiceAgreementSigned};
 use crate::components::case_questionnaires::{intake_status, CaseIntakeTaskSummary};
 use crate::components::case_tabs::{CaseTab, CaseTabBar};
 use crate::components::change_log::ChangeLog;
@@ -1018,6 +1018,7 @@ pub fn CaseDetail(
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let case_id = summary.id.clone();
+    provide_context(AgreementRefresh::default());
 
     let owner = StoredValue::new(Owner::current().expect("component owner"));
 

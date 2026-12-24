@@ -38,6 +38,7 @@ pub async fn needs_agreement(case_id: &str) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT c.status IN ('pending_review', 'open', 'monitor')
                 AND NOT EXISTS(SELECT 1 FROM client_agreements a WHERE a.case_id = c.id)
+                AND NOT EXISTS(SELECT 1 FROM agreements_on_file f WHERE f.case_id = c.id)
          FROM cases c WHERE c.id = $1",
     )
     .bind(case_id)
@@ -79,7 +80,8 @@ pub struct ClaimedLink {
 
 const LIVE: &str = "l.used_at IS NULL AND l.expires_at > now()
                     AND c.status IN ('pending_review', 'open', 'monitor')
-                    AND NOT EXISTS(SELECT 1 FROM client_agreements a WHERE a.case_id = l.case_id)";
+                    AND NOT EXISTS(SELECT 1 FROM client_agreements a WHERE a.case_id = l.case_id)
+                    AND NOT EXISTS(SELECT 1 FROM agreements_on_file f WHERE f.case_id = l.case_id)";
 
 pub enum LinkState {
     Ready { expires_on: String },
@@ -93,7 +95,8 @@ pub async fn open(token: &str) -> Result<LinkState, sqlx::Error> {
          FROM cases c
          WHERE c.id = l.case_id AND l.token_hash = $1
          RETURNING l.used_at IS NOT NULL
-                       OR EXISTS(SELECT 1 FROM client_agreements a WHERE a.case_id = l.case_id),
+                       OR EXISTS(SELECT 1 FROM client_agreements a WHERE a.case_id = l.case_id)
+                       OR EXISTS(SELECT 1 FROM agreements_on_file f WHERE f.case_id = l.case_id),
                    l.expires_at > now(),
                    c.status IN ('pending_review', 'open', 'monitor'),
                    to_char(l.expires_at AT TIME ZONE $2, 'FMMonth FMDD')",

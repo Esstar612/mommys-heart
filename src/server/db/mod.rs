@@ -18,6 +18,7 @@ pub mod case_documents;
 pub mod case_intakes;
 pub mod case_note_documents;
 pub mod agreement_links;
+pub mod agreements_on_file;
 pub mod case_notes;
 pub mod case_plan;
 pub mod case_record_files;

@@ -341,3 +341,360 @@ pub async fn sign_with_agreement_link(
     crate::server::case_records::service_agreement::file_in_background(link.case_id);
     Ok(SignedReceipt { signed_at })
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FolderFile {
+    pub item_id: String,
+    pub name: String,
+    pub size_bytes: i64,
+    pub modified: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgreementFolder {
+    pub path: String,
+    pub files: Vec<FolderFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgreementOnFile {
+    pub file_name: String,
+    pub folder: String,
+    pub uploaded: bool,
+    pub recorded_by_name: String,
+    pub recorded_on: String,
+    pub can_undo: bool,
+}
+
+#[cfg(feature = "ssr")]
+const SIGNED_COPY_MIME: &[&str] = &[
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+];
+
+#[cfg(feature = "ssr")]
+fn folder_label(segments: &[String]) -> String {
+    segments.join(" / ")
+}
+
+#[cfg(feature = "ssr")]
+async fn case_folder_item(case_id: &str) -> Result<String, ServerFnError> {
+    let folder = crate::server::sharepoint::sync::ensure_folder_ref(case_id)
+        .await
+        .map_err(ServerFnError::new)?;
+    if !folder.is_ready() {
+        return Err(ServerFnError::new(
+            "This case's documents folder is not ready. Try again.",
+        ));
+    }
+    Ok(folder.item_id)
+}
+
+#[cfg(feature = "ssr")]
+async fn record_on_file(
+    user: &crate::server_fns::users::User,
+    record: crate::server::db::agreements_on_file::NewOnFile<'_>,
+) -> Result<(), ServerFnError> {
+    use crate::helpers::visibility::Visibility;
+    use crate::server::db::{agreements_on_file, audit, pool};
+
+    let failed = |error: sqlx::Error| {
+        tracing::error!(%error, "recording a service agreement on file failed");
+        ServerFnError::new("Something went wrong saving this. Please try again.")
+    };
+    let mut tx = pool().begin().await.map_err(failed)?;
+    let needed: Option<bool> = sqlx::query_scalar(
+        "SELECT c.status IN ('pending_review', 'open', 'monitor')
+                AND NOT EXISTS(SELECT 1 FROM client_agreements a WHERE a.case_id = c.id)
+         FROM cases c WHERE c.id = $1
+         FOR UPDATE OF c",
+    )
+    .bind(record.case_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(failed)?;
+    if needed != Some(true) || !agreements_on_file::insert_in(&mut tx, &record).await.map_err(failed)? {
+        return Err(ServerFnError::new(
+            "This case already has a signed service agreement, or is no longer active.",
+        ));
+    }
+    let how = if record.method == agreements_on_file::UPLOADED {
+        "uploaded"
+    } else {
+        "chosen from the case folder"
+    };
+    audit::record_in_transaction_by_with_visibility(
+        &mut tx,
+        audit::Entity::Case,
+        record.case_id,
+        &user.id,
+        &user.full_name(),
+        "service_agreement",
+        "",
+        &format!("signed copy on file ({how}): {}", record.relative_path),
+        Visibility::VolunteerOnly,
+    )
+    .await
+    .map_err(failed)?;
+    tx.commit().await.map_err(failed)
+}
+
+#[server(prefix = "/api")]
+pub async fn agreement_folder_files(case_id: String) -> Result<AgreementFolder, ServerFnError> {
+    use crate::server::case_records::service_agreement;
+    use crate::server::sharepoint;
+
+    authorize(&case_id).await?;
+    let case_item = case_folder_item(&case_id).await?;
+    let store = sharepoint::store().map_err(ServerFnError::new)?;
+    let Some((folder_item, segments)) = service_agreement::find_folder(store, &case_item)
+        .await
+        .map_err(ServerFnError::new)?
+    else {
+        return Ok(AgreementFolder {
+            path: "Intake / Service agreement and application".to_string(),
+            files: Vec::new(),
+        });
+    };
+    let files = store
+        .list_children(&folder_item)
+        .await
+        .map_err(ServerFnError::new)?
+        .into_iter()
+        .filter(|entry| !entry.is_folder)
+        .map(|entry| FolderFile {
+            item_id: entry.item_id,
+            name: entry.name,
+            size_bytes: entry.size_bytes,
+            modified: entry.modified,
+        })
+        .collect();
+    Ok(AgreementFolder {
+        path: folder_label(&segments),
+        files,
+    })
+}
+
+#[server(prefix = "/api")]
+pub async fn choose_signed_agreement(case_id: String, item_id: String) -> Result<(), ServerFnError> {
+    use crate::server::case_records::service_agreement;
+    use crate::server::db::agreements_on_file::{NewOnFile, EXISTING_FILE};
+    use crate::server::sharepoint;
+
+    let user = authorize(&case_id).await?;
+    let case_item = case_folder_item(&case_id).await?;
+    let store = sharepoint::store().map_err(ServerFnError::new)?;
+    let missing = || ServerFnError::new("That file is no longer in the case folder. Refresh and try again.");
+    let (folder_item, segments) = service_agreement::find_folder(store, &case_item)
+        .await
+        .map_err(ServerFnError::new)?
+        .ok_or_else(missing)?;
+    let file = store
+        .list_children(&folder_item)
+        .await
+        .map_err(ServerFnError::new)?
+        .into_iter()
+        .find(|entry| !entry.is_folder && entry.item_id == item_id)
+        .ok_or_else(missing)?;
+    let relative_path = format!("{}/{}", segments.join("/"), file.name);
+    record_on_file(
+        &user,
+        NewOnFile {
+            case_id: &case_id,
+            method: EXISTING_FILE,
+            item_id: &file.item_id,
+            relative_path: &relative_path,
+            file_name: &file.name,
+            recorded_by: &user.id,
+            recorded_by_name: &user.full_name(),
+        },
+    )
+    .await
+}
+
+#[server(prefix = "/api", input = leptos::server_fn::codec::MultipartFormData)]
+pub async fn upload_signed_agreement(
+    data: leptos::server_fn::codec::MultipartData,
+) -> Result<String, ServerFnError> {
+    use crate::server::case_records::service_agreement;
+    use crate::server::db::agreement_links;
+    use crate::server::db::agreements_on_file::{NewOnFile, UPLOADED};
+    use crate::server::sharepoint;
+    use crate::server_fns::documents::{
+        fitted_name, notify_documents_changed, sanitize_filename, validate_upload, MAX_NAME_ATTEMPTS,
+        MAX_SIZE_BYTES,
+    };
+
+    let mut multipart = data
+        .into_inner()
+        .ok_or_else(|| ServerFnError::new("Malformed upload."))?;
+    let mut case_id = String::new();
+    let mut file: Option<(String, Vec<u8>)> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ServerFnError::new(format!("Malformed upload: {e}")))?
+    {
+        match field.name() {
+            Some("file") => {
+                let name = field.file_name().unwrap_or("upload").to_string();
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|e| ServerFnError::new(format!("Could not read file: {e}")))?;
+                file = Some((name, bytes.to_vec()));
+            }
+            Some("case_id") => case_id = field.text().await.unwrap_or_default(),
+            _ => {
+                let _ = field.bytes().await;
+            }
+        }
+    }
+
+    let case_id = case_id.trim().to_string();
+    let user = authorize(&case_id).await?;
+    let (raw_name, bytes) = file.ok_or_else(|| ServerFnError::new("Choose a file to upload."))?;
+    let content_type = validate_upload(&bytes, MAX_SIZE_BYTES, SIGNED_COPY_MIME, "a PDF or an image")
+        .map_err(ServerFnError::new)?;
+    let case_item = case_folder_item(&case_id).await?;
+    let store = sharepoint::store().map_err(ServerFnError::new)?;
+    let case_lock = sharepoint::sync::lock_for(&case_id).await;
+    let _guard = case_lock.lock().await;
+    if !agreement_links::needs_agreement(&case_id)
+        .await
+        .map_err(ServerFnError::new)?
+    {
+        return Err(ServerFnError::new(
+            "This case already has a signed service agreement, or is no longer active.",
+        ));
+    }
+    let (parent, segments) = service_agreement::ensure_folder(store, &case_item)
+        .await
+        .map_err(ServerFnError::new)?;
+    let original = sanitize_filename(&raw_name);
+    let mut stored = None;
+    for copy in (1..=MAX_NAME_ATTEMPTS).map(|n| (n > 1).then_some(n)) {
+        let candidate = fitted_name(&original, copy);
+        sharepoint::clean_name(&candidate).map_err(ServerFnError::new)?;
+        let outcome = store
+            .create_file(&parent, &candidate, bytes.clone(), content_type)
+            .await
+            .map_err(|e| ServerFnError::new(format!("Could not save the file: {e}")))?;
+        if outcome == sharepoint::NewFile::Created {
+            stored = Some(candidate);
+            break;
+        }
+    }
+    let file_name = stored.ok_or_else(|| {
+        ServerFnError::new("Too many files already have this name. Rename it and try again.")
+    })?;
+    let item_id = store
+        .list_children(&parent)
+        .await
+        .map_err(ServerFnError::new)?
+        .into_iter()
+        .find(|entry| !entry.is_folder && entry.name == file_name)
+        .map(|entry| entry.item_id)
+        .unwrap_or_default();
+    let relative_path = format!("{}/{file_name}", segments.join("/"));
+    record_on_file(
+        &user,
+        NewOnFile {
+            case_id: &case_id,
+            method: UPLOADED,
+            item_id: &item_id,
+            relative_path: &relative_path,
+            file_name: &file_name,
+            recorded_by: &user.id,
+            recorded_by_name: &user.full_name(),
+        },
+    )
+    .await?;
+    notify_documents_changed(
+        &case_id,
+        &user,
+        format!("uploaded \"{file_name}\" to {}", folder_label(&segments)),
+    );
+    Ok(file_name)
+}
+
+#[cfg(feature = "ssr")]
+fn may_undo(user: &crate::server_fns::users::User, recorded_by: Option<&str>) -> bool {
+    user.role.has_operations_admin_permissions() || recorded_by == Some(user.id.as_str())
+}
+
+#[server(prefix = "/api")]
+pub async fn load_agreement_on_file(case_id: String) -> Result<Option<AgreementOnFile>, ServerFnError> {
+    use crate::server::db::agreements_on_file::{self, UPLOADED};
+    use crate::server::permissions::{require_cap, require_user};
+    use crate::server_fns::capabilities::CaseCapability;
+
+    let user = require_user().await?;
+    crate::server::permissions::require_information_management_access(&user)?;
+    crate::server_fns::crm::require_staff(&user)?;
+    require_cap(&user, &case_id, CaseCapability::ViewEvidence).await?;
+    let Some(on_file) = agreements_on_file::for_case(&case_id)
+        .await
+        .map_err(ServerFnError::new)?
+    else {
+        return Ok(None);
+    };
+    let can_undo = may_undo(&user, on_file.recorded_by.as_deref())
+        && require_cap(&user, &case_id, CaseCapability::EditCase).await.is_ok();
+    Ok(Some(AgreementOnFile {
+        file_name: on_file.file_name,
+        folder: on_file
+            .relative_path
+            .rsplit_once('/')
+            .map(|(folder, _)| folder.replace('/', " / "))
+            .unwrap_or_default(),
+        uploaded: on_file.method == UPLOADED,
+        recorded_by_name: on_file.recorded_by_name,
+        recorded_on: on_file.recorded_on,
+        can_undo,
+    }))
+}
+
+#[server(prefix = "/api")]
+pub async fn undo_agreement_on_file(case_id: String) -> Result<(), ServerFnError> {
+    use crate::helpers::visibility::Visibility;
+    use crate::server::db::{agreements_on_file, audit, pool};
+
+    let user = authorize(&case_id).await?;
+    let failed = |error: sqlx::Error| {
+        tracing::error!(%error, "undoing a service agreement on file failed");
+        ServerFnError::new("Something went wrong. Please try again.")
+    };
+    let on_file = agreements_on_file::for_case(&case_id)
+        .await
+        .map_err(failed)?
+        .ok_or_else(|| ServerFnError::new("There is no signed copy on file to undo."))?;
+    if !may_undo(&user, on_file.recorded_by.as_deref()) {
+        return Err(ServerFnError::new(format!(
+            "Only an admin or {} can undo this.",
+            on_file.recorded_by_name
+        )));
+    }
+    let mut tx = pool().begin().await.map_err(failed)?;
+    let removed = agreements_on_file::delete_in(&mut tx, &case_id)
+        .await
+        .map_err(failed)?
+        .ok_or_else(|| ServerFnError::new("There is no signed copy on file to undo."))?;
+    audit::record_in_transaction_by_with_visibility(
+        &mut tx,
+        audit::Entity::Case,
+        &case_id,
+        &user.id,
+        &user.full_name(),
+        "service_agreement",
+        &format!("signed copy on file: {}", removed.relative_path),
+        "no longer on file (undone)",
+        Visibility::VolunteerOnly,
+    )
+    .await
+    .map_err(failed)?;
+    tx.commit().await.map_err(failed)
+}

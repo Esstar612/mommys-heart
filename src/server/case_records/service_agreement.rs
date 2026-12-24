@@ -71,16 +71,10 @@ async fn file(case_id: &str) -> Result<(), FileError> {
         return Ok(());
     }
 
-    let folder = agreement_folder().await.map_err(FileError::Store)?;
     let store = sharepoint::store().map_err(FileError::Store)?;
-    let mut parent = case_folder.item_id;
-    for segment in &folder {
-        parent = store
-            .ensure_folder(&parent, segment)
-            .await
-            .map_err(FileError::Store)?
-            .item_id;
-    }
+    let (parent, folder) = ensure_folder(store, &case_folder.item_id)
+        .await
+        .map_err(FileError::Store)?;
 
     let file_name = file_name(&record.legal_name);
     let bytes = crate::server::client_agreement_pdf::render(&record);
@@ -109,6 +103,29 @@ async fn file(case_id: &str) -> Result<(), FileError> {
         ),
     }
     Ok(())
+}
+
+pub async fn ensure_folder(
+    store: &dyn sharepoint::DocumentStore,
+    case_item_id: &str,
+) -> Result<(String, Vec<String>), String> {
+    let folder = agreement_folder().await?;
+    let mut parent = case_item_id.to_string();
+    for segment in &folder {
+        parent = store.ensure_folder(&parent, segment).await?.item_id;
+    }
+    Ok((parent, folder))
+}
+
+pub async fn find_folder(
+    store: &dyn sharepoint::DocumentStore,
+    case_item_id: &str,
+) -> Result<Option<(String, Vec<String>)>, String> {
+    let folder = agreement_folder().await?;
+    Ok(store
+        .resolve_path(case_item_id, &folder.join("/"))
+        .await?
+        .map(|item_id| (item_id, folder)))
 }
 
 async fn agreement_folder() -> Result<Vec<String>, String> {
