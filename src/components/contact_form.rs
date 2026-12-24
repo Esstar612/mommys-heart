@@ -3,12 +3,14 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::components::A;
 
 use crate::server_fns::contacts::{
     create_contact, update_contact, Contact, ContactInput, ContactType, MAX_TYPES,
 };
 use crate::server_fns::err_text;
 use crate::server_fns::organizations::{search_active_organizations, ActiveOrganizationSummary};
+use crate::state::AppState;
 
 const INPUT: &str =
     "w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-primary-500 focus:outline-none";
@@ -75,9 +77,8 @@ pub fn ContactForm(
     let editing = StoredValue::new(existing_id.clone());
 
     let seed = contact.unwrap_or_default();
-    // REQ-CRM-047: linked-account identity is projected from `users` and cannot
-    // be edited through the independent CRM contact form.
     let account_owned_identity = seed.has_account();
+    let account_identity = account_owned_identity.then(|| view! { <AccountIdentity contact=seed.clone() /> });
     let initial_organization_name = if !seed.organization_name.is_empty() {
         seed.organization_name.clone()
     } else {
@@ -195,14 +196,17 @@ pub fn ContactForm(
 
     view! {
         <div class="space-y-4">
+            {account_identity}
             <div class="grid gap-3 sm:grid-cols-2">
-                <IdentityField label="Account first name" signal=first_name locked=account_owned_identity />
-                <IdentityField label="Account last name" signal=last_name locked=account_owned_identity />
+                {(!account_owned_identity).then(|| view! {
+                    {text_field("Account first name", first_name, "")}
+                    {text_field("Account last name", last_name, "")}
+                })}
                 {text_field("Preferred name", preferred_name, "")}
                 {text_field("Credentials", credentials, "MD, JD, LMSW\u{2026} shown after the name")}
-                <IdentityField label="Sign-in email" signal=email locked=account_owned_identity />
+                {(!account_owned_identity).then(|| text_field("Sign-in email", email, ""))}
                 {text_field("Secondary email", secondary_email, "A second address, such as a personal one")}
-                <IdentityField label="Account phone" signal=phone locked=account_owned_identity />
+                {(!account_owned_identity).then(|| text_field("Account phone", phone, ""))}
                 {text_field("Mobile", mobile, "")}
                 {text_field("Job title", job_title, "")}
                 {text_field("Source", source, "How we met them")}
@@ -272,12 +276,7 @@ pub fn ContactForm(
                 </Show>
             </div>
 
-            <IdentityField label="Account address" signal=address locked=account_owned_identity />
-            <Show when=move || account_owned_identity>
-                <p class="text-xs text-slate-500">
-                    "Account identity fields are read-only here. Change them on the linked profile; preferred name, credentials, secondary email, mobile, job title, and CRM fields remain editable."
-                </p>
-            </Show>
+            {(!account_owned_identity).then(|| text_field("Account address", address, ""))}
 
             <ContactTypeSelector
                 selected=Signal::derive(move || types.get())
@@ -337,21 +336,63 @@ pub fn ContactForm(
 }
 
 #[component]
-fn IdentityField(label: &'static str, signal: RwSignal<String>, locked: bool) -> impl IntoView {
+fn AccountIdentity(contact: Contact) -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let viewer_id = state
+        .current_user_summary
+        .with_untracked(|user| user.as_ref().map(|user| user.id.clone()))
+        .unwrap_or_default();
+    let is_own = !viewer_id.is_empty()
+        && (contact.user_id == viewer_id || contact.openable_profile_id == viewer_id);
+    let can_manage_users = state.has_operations_admin_permissions() && !contact.user_id.is_empty();
+    let first = if contact.first_name.trim().is_empty() {
+        "this person".to_string()
+    } else {
+        contact.first_name.trim().to_string()
+    };
+    let explanation = if is_own {
+        "These come from your CRM account, so they can't be changed here. Change your name, phone, and address on your profile.".to_string()
+    } else {
+        format!("These come from {first}'s CRM account, so they can't be changed here. Only {first} can change their name, phone, and address, on their own profile.")
+    };
+    let heading = if is_own { "From your CRM account" } else { "From their CRM account" };
+    let link = if is_own {
+        Some(("/profile".to_string(), "Edit on your profile"))
+    } else if can_manage_users {
+        Some((format!("/admin/users/{}", contact.user_id), "Change sign-in email in Manage users"))
+    } else {
+        None
+    };
+    let fields = [
+        ("Account first name", contact.first_name),
+        ("Account last name", contact.last_name),
+        ("Sign-in email", contact.email),
+        ("Account phone", contact.phone),
+        ("Account address", contact.address),
+    ];
     view! {
-        <label class="block">
-            <span class=LABEL>{label}</span>
-            <input
-                class=INPUT
-                prop:value=move || signal.get()
-                readonly=locked
-                aria-readonly=locked.to_string()
-                on:input=move |event| {
-                    if !locked {
-                        signal.set(event_target_value(&event));
-                    }
-                }
-            />
-        </label>
+        <section class="rounded-xl border border-slate-800 bg-slate-950/60 p-3" aria-labelledby="account-identity-heading">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+                <h3 id="account-identity-heading" class="text-sm font-medium text-slate-200">{heading}</h3>
+                {link.map(|(href, label)| view! {
+                    <A href=href attr:class="text-xs font-medium text-primary-300 hover:text-primary-200">{label}</A>
+                })}
+            </div>
+            <p class="mt-1 text-xs text-slate-500">{explanation}</p>
+            <dl class="mt-3 grid gap-3 sm:grid-cols-2">
+                {fields
+                    .into_iter()
+                    .map(|(label, value)| {
+                        let shown = if value.trim().is_empty() { "\u{2014}".to_string() } else { value };
+                        view! {
+                            <div class="min-w-0">
+                                <dt class=LABEL>{label}</dt>
+                                <dd class="mt-1 break-words text-sm text-slate-100">{shown}</dd>
+                            </div>
+                        }
+                    })
+                    .collect_view()}
+            </dl>
+        </section>
     }
 }
