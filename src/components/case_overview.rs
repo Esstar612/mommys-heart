@@ -423,12 +423,21 @@ pub fn CaseOverview(
     let ai_waiting = move || ai.is_some_and(|ai| ai.undecided() > 0);
     let intake_waiting = move || show_intake && intake.with(|(active, _)| *active > 0);
     let agreement_waiting = move || agreement.is_some_and(AgreementNeed::waiting);
-    let drafts_tile = move || {
-        let items = my_drafts.get();
-        let free = MAX_TILES
+    let free_without_agreement = move || {
+        MAX_TILES
             .saturating_sub(usize::from(intake_waiting()))
             .saturating_sub(usize::from(ai_waiting()))
-            .saturating_sub(usize::from(agreement_waiting()));
+    };
+    let agreement_aside = Memo::new(move |_| {
+        let drafts = my_drafts.with(Vec::len);
+        let free = free_without_agreement();
+        let draft_tiles = if drafts <= free { drafts } else { usize::from(drafts > 0) };
+        agreement_waiting() && draft_tiles >= free
+    });
+    let drafts_tile = move || {
+        let items = my_drafts.get();
+        let in_row = agreement_waiting() && !agreement_aside.get();
+        let free = free_without_agreement().saturating_sub(usize::from(in_row));
         if items.len() <= free {
             return items
                 .into_iter()
@@ -535,7 +544,9 @@ pub fn CaseOverview(
                     })}
                     <Show when=move || { other_count() > 0 }>
                         <div class="grid grid-cols-[repeat(auto-fit,minmax(min(220px,100%),1fr))] gap-3.5">
-                            {agreement.map(|need| view! { <AgreementNeedsYouItem case_id=case_sv.get_value() need=need /> })}
+                            {move || agreement.filter(|_| !agreement_aside.get()).map(|need| view! {
+                                <AgreementNeedsYouItem case_id=case_sv.get_value() need=need />
+                            })}
                             {intake_item}
                             {ai.map(|ai| view! { <AiNeedsYouItem ai=ai /> })}
                             {drafts_tile}
@@ -825,8 +836,13 @@ pub fn CaseOverview(
     };
 
     view! {
-        <div class="grid items-start gap-7 xl:grid-cols-[minmax(0,1fr)_300px]">
-            <div class="min-w-0 space-y-6">
+        <div class="grid items-start gap-7 xl:grid-cols-[minmax(0,1fr)_300px] xl:grid-rows-[auto_1fr] xl:gap-y-6">
+            {move || agreement.filter(|_| agreement_aside.get()).map(|need| view! {
+                <div class="order-first min-w-0 xl:order-none xl:col-start-2 xl:row-start-1">
+                    <AgreementNeedsYouItem case_id=case_sv.get_value() need=need />
+                </div>
+            })}
+            <div class="min-w-0 space-y-6 xl:col-start-1 xl:row-span-2 xl:row-start-1">
                 {needs_you}
                 {plan.map(|plan| view! { <CasePlanCard case_id=case_sv.get_value() plan=plan can_edit=can_edit_plan can_note=can_note_plan /> })}
                 {ai.map(|ai| view! {
@@ -846,7 +862,14 @@ pub fn CaseOverview(
                 </Show>
                 {show_case_info.then_some(case_info)}
             </div>
-            <aside class="space-y-6" aria-label="Case at a glance">
+            <aside
+                class=move || if agreement_aside.get() {
+                    "space-y-6 xl:col-start-2 xl:row-start-2"
+                } else {
+                    "space-y-6 xl:col-start-2 xl:row-span-2 xl:row-start-1"
+                }
+                aria-label="Case at a glance"
+            >
                 {people_summary}
                 {team_summary}
                 {recent_activity}

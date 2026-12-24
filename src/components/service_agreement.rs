@@ -471,6 +471,9 @@ pub fn AgreementNeedsYouItem(case_id: String, need: AgreementNeed) -> impl IntoV
             match undo_agreement_on_file(case_id.get_value()).await {
                 Ok(()) => {
                     reset_adding(true);
+                    if let Ok(found) = load_agreement_request(case_id.get_value()).await {
+                        let _ = need.request.try_set(found);
+                    }
                     let _ = need.saved.try_set(None);
                     refresh.bump();
                 }
@@ -688,7 +691,7 @@ pub fn AgreementNeedsYouItem(case_id: String, need: AgreementNeed) -> impl IntoV
             }
             .into_any(),
             None => view! {
-                <div class=if can_email { "mt-3.5 grid grid-cols-2 gap-2" } else { "mt-3.5 grid grid-cols-1 gap-2" }>
+                <div class=if can_email { "mt-3.5 grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-2" } else { "mt-3.5 grid grid-cols-1 gap-2" }>
                     <button type="button" class=BTN_PRIMARY on:click=copy prop:disabled=move || busy.get()>
                         {copy_label}
                     </button>
