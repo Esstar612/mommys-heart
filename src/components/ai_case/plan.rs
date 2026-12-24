@@ -3,17 +3,19 @@ use leptos_router::components::A;
 use leptos_router::hooks::use_navigate;
 
 use super::{
-    action_href, card_header, copy_with_status, CardMenu, eligibility_label, has_deadline, loading_card,
+    action_href, copy_with_status, AiBadge, CardMenu, MoreMenu, eligibility_label, has_deadline,
     month_day, newer_breakdown, newer_fact, pill, plan_badge, previous_decision_note,
     priority_tone, quoted, restricted_notice, source_label,
-    status_pill, when, when_long, with_role, ActionStatus, AiOverview, CardHeader, MenuItem,
-    AI_BODY, AI_CARD, AI_FOOT, BTN_BLUE, NOTICE, NOTICE_RED, NOTICE_YELLOW,
+    status_pill, when, when_long, with_role, ActionStatus, AiOverview, MenuItem,
+    BTN_BLUE, NOTICE, NOTICE_RED, NOTICE_YELLOW,
 };
 use crate::components::design::{icon, Icon, Tone};
 use crate::server_fns::ai_case::{
     ActionDecision, ActionView, AiPart, AiRunStatus, CaseAiOverview, PlanView, AI_NOT_CONFIGURED,
     SUMMARY_FIRST,
 };
+
+const LINK_SM: &str = "text-[13.5px] font-semibold text-primary-300 underline-offset-[3px] hover:underline";
 
 pub fn plan_history_href(case_id: &str) -> String {
     format!("/cases/{case_id}/ai/plan-history")
@@ -334,13 +336,19 @@ fn action_row(
     .into_any()
 }
 
+pub const SUGGESTIONS_ID: &str = "ai-plan";
+
 #[component]
-pub fn AiPlanCard(ai: AiOverview) -> impl IntoView {
+pub fn AiSuggestions(ai: AiOverview) -> impl IntoView {
     let expanded = RwSignal::new(false);
     let copied = RwSignal::new(String::new());
     move || match ai.data.get() {
         Some(ov) => plan_card(ai, ov, expanded, copied),
-        None => loading_card("AI Proposed Action Plan", ai),
+        None => {
+            let error = ai.load_error.get();
+            let text = if error.is_empty() { "Loading\u{2026}".to_string() } else { error };
+            view! { <p role="status" class="text-[13.5px] text-slate-500">{text}</p> }.into_any()
+        }
     }
 }
 
@@ -417,7 +425,7 @@ fn plan_card(
             } else if decided == total && total > 0 {
                 decision_tally(p)
             } else {
-                format!("{decided} of {total} actions")
+                format!("{decided} of {total} decided")
             };
             let label = if failed {
                 "Shown version"
@@ -450,15 +458,8 @@ fn plan_card(
 
     let first_change = to_review.iter().find_map(|c| c.action_id.clone()).map(|id| action_href(&case_id, &id));
     let menu = shown.clone().filter(|_| !generating).map(|p| {
-        let navigate = use_navigate();
-        let history = plan_history_href(&case_id);
         let text = plan_text(&p);
         let mut items = vec![
-            MenuItem {
-                label: "View plan history".to_string(),
-                disabled: false,
-                run: Callback::new(move |_| navigate(&history, Default::default())),
-            },
             MenuItem {
                 label: super::refresh_label(&ov, AiPart::Plan),
                 disabled: !can_start || summary_generating || super::nothing_new(&ov, AiPart::Plan),
@@ -495,16 +496,39 @@ fn plan_card(
         CardMenu { id: "ai-plan", label: "More plan actions", items }
     });
 
-    let header = card_header(CardHeader {
-        heading_id: "ai-plan-heading",
-        title: "AI Proposed Action Plan",
-        badge,
-        state,
-        facts,
-        facts_label: "About this plan",
-        sources_href: (shown.is_some() && !generating).then(|| super::sources_href(&case_id)),
-        menu,
+    let sources_href = (shown.is_some() && !generating).then(|| super::sources_href(&case_id));
+    let history_href = plan_history_href(&case_id);
+    let quiet_state = decided_state(&state.0, decided, total);
+    let state_pill = (!quiet_state).then(|| {
+        let (label, tone, kind) = state.clone();
+        view! { <span role="status" id="ai-plan-heading-status" tabindex="-1" class="rounded-full focus:outline-2 focus:outline-offset-2 focus:outline-info-600">{pill(label, tone, kind)}</span> }
     });
+    let compact = facts
+        .iter()
+        .map(|(label, value)| {
+            let (kind, text) = super::compact_fact(label, value);
+            view! {
+                <li class="flex min-w-0 items-start gap-1.5">
+                    {icon(kind, "mt-0.5 h-3.5 w-3.5 flex-none text-slate-500")}
+                    <span>{text}</span>
+                </li>
+            }
+        })
+        .collect_view();
+    let header = view! {
+        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <div class="flex min-w-0 flex-wrap items-center gap-2">
+                <AiBadge label=badge />
+                {state_pill}
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+                {sources_href.map(|href| view! { <A href=href attr:class=LINK_SM>"View sources"</A> })}
+                {shown.is_some().then(|| view! { <A href=history_href attr:class=LINK_SM>"Plan history"</A> })}
+                {menu.map(|m| view! { <MoreMenu id=m.id label=m.label items=m.items /> })}
+            </div>
+        </div>
+        <ul aria-label="About this plan" class="mt-2.5 flex flex-col gap-1 text-[13.5px] text-[#4b5563] sm:flex-row sm:flex-wrap sm:gap-x-[18px]">{compact}</ul>
+    };
 
     let start_button = move |label: &'static str, refresh: bool| {
         view! {
@@ -588,7 +612,7 @@ fn plan_card(
             view! { <p class="text-slate-500">"Someone who can edit this case can generate it."</p> }.into_any()
         };
         view! {
-            <p>"No proposed actions yet. Proposals never become tasks until a reviewer approves them."</p>
+            <p>"No AI suggestions yet. Nothing joins the to-do list until someone approves it."</p>
             {action}
         }
     });
@@ -683,34 +707,34 @@ fn plan_card(
         view! {
             {possibly_outdated}
             {empty}
-            <ol class="flex flex-col gap-3" aria-label="Proposed actions">{rows}</ol>
+            <ol class="flex flex-col gap-3" aria-label="Suggested to-dos">{rows}</ol>
         }
         .into_any()
     });
 
     let undecided = total > decided;
-    let footer = (shown.is_some() && ov.can_edit && !restricted && undecided && !failed && !generating).then(|| {
+    let footer = (shown.is_some() && !restricted && undecided && !failed && !generating).then(|| {
         view! {
-            <div class=AI_FOOT>
-                <p class="text-[13.5px] text-slate-500">
-                    "Nothing becomes a task until a reviewer approves it. Open an action to approve, edit, defer or reject it."
-                </p>
-            </div>
+            <p class="text-[12.5px] text-slate-500">
+                "Open one to see why it was suggested. It joins the to-do list once the right person approves it there."
+            </p>
         }
     });
 
     view! {
-        <section id="ai-plan" class=AI_CARD aria-labelledby="ai-plan-heading" aria-busy=generating.to_string()>
+        <div class="flex flex-col gap-3.5" aria-busy=generating.to_string()>
             {header}
-            <div class=AI_BODY>
-                {notice}
-                {empty_body}
-                {changes_panel}
-                {list}
-                <p class="text-[13.5px] font-semibold text-ok-700 empty:hidden" role="status" aria-live="polite">{move || copied.get()}</p>
-            </div>
+            {notice}
+            {empty_body}
+            {changes_panel}
+            {list}
+            <p class="text-[13.5px] font-semibold text-ok-700 empty:hidden" role="status" aria-live="polite">{move || copied.get()}</p>
             {footer}
-        </section>
+        </div>
     }
     .into_any()
+}
+
+fn decided_state(label: &str, decided: usize, total: usize) -> bool {
+    label == format!("{decided} of {total} decided")
 }

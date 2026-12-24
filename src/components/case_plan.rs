@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::components::ai_case::{focus_by_id, AiBadge, AiOverview, BTN_SOFT};
+use crate::components::ai_case::{focus_by_id, AiBadge, AiOverview, AiSuggestions, BTN_SOFT, SUGGESTIONS_ID};
 use crate::components::case_needs_you::{due_of, source_line, Due, SharedPlan};
 use crate::components::design::{icon, Icon, BTN_SM, FIELD, HINT, INPUT, LBL};
 use crate::helpers::format::month_day;
@@ -9,6 +9,7 @@ use crate::server_fns::case_plan::{
     add_plan_action, list_plan_assignees, log_task_attempt, record_task_outcome, AttemptResult,
     CasePlanAction, CaseTask, PlanAssignee, TaskOutcome,
 };
+use crate::server_fns::ai_case::AiRunStatus;
 use crate::server_fns::err_text;
 use crate::state::{now_stamp, AppState};
 
@@ -115,6 +116,13 @@ pub fn CasePlanCard(
             .with_untracked(|user| user.as_ref().map(|user| user.id.clone()))
             .unwrap_or_default(),
     );
+    let viewer_name = StoredValue::new(
+        state
+            .current_user_summary
+            .with_untracked(|user| user.as_ref().map(|user| user.full_name()))
+            .unwrap_or_default(),
+    );
+    let just_checked = RwSignal::new(Vec::<String>::new());
     let client = StoredValue::new(Client(client_first_name));
     let case_sv = StoredValue::new(case_id);
     let assignees = RwSignal::new(Vec::<PlanAssignee>::new());
@@ -180,7 +188,6 @@ pub fn CasePlanCard(
     let open_count = move || rows.with(|(open, _)| open.len());
     let done_count = move || rows.with(|(_, done)| done.len());
     let total = move || open_count() + done_count();
-    let suggested = move || ai.map(|ai| ai.undecided()).unwrap_or(0);
 
     let start_adding = move |prefill: String| {
         title.set(prefill);
@@ -270,7 +277,8 @@ pub fn CasePlanCard(
 
     let on_saved = Callback::new(move |_| changed());
     let on_outcome = Callback::new(move |(task_id, outcome, notes): (String, TaskOutcome, String)| {
-        plan.outcome_saved(&task_id, outcome, &notes);
+        just_checked.update(|ids| ids.push(task_id.clone()));
+        plan.outcome_saved(&task_id, outcome, &notes, &viewer_name.get_value());
     });
     let on_outcome_failed = Callback::new(move |message: String| {
         error.set(message);
@@ -306,36 +314,74 @@ pub fn CasePlanCard(
         }
     };
 
+    if let Some(ai) = ai {
+        let handled = StoredValue::new(false);
+        Effect::new(move |_| {
+            if ai.data.with(Option::is_none) || handled.get_value() {
+                return;
+            }
+            handled.set_value(true);
+            if window().location().hash().is_ok_and(|hash| hash == format!("#{SUGGESTIONS_ID}")) {
+                ai.show_suggestions();
+            }
+        });
+    }
     let suggestions = move |empty: bool| {
-        let count = suggested();
-        (count > 0).then(|| {
-            let text = match (count, empty) {
-                (1, true) => "1 to-do suggested from recent notes. It joins the list only after someone approves it.".to_string(),
-                (1, false) => "1 more to-do suggested from recent notes. It joins the list only after someone approves it.".to_string(),
-                (n, true) => format!("{n} to-dos suggested from recent notes. They join the list only after someone approves them."),
-                (n, false) => format!("{n} more to-dos suggested from recent notes. They join the list only after someone approves them."),
-            };
-            let spacing = if empty { "mt-3.5" } else { "mt-1.5 mb-3.5" };
-            view! {
-                <div class=format!("{AI_STRIP} {spacing}")>
+        let ai = ai?;
+        let (count, generating, has_plan) = ai.data.with(|data| {
+            let ov = data.as_ref()?;
+            let generating = ov.plan.as_ref().is_some_and(|p| p.status == AiRunStatus::Generating);
+            let shown = ov.plan_shown.as_ref();
+            let count = shown
+                .filter(|p| !p.restricted)
+                .map(|p| p.actions.iter().filter(|a| a.decision.is_none()).count())
+                .unwrap_or(0);
+            Some((count, generating, shown.is_some()))
+        })?;
+        let text = match (count, empty) {
+            (0, _) if generating => "AI is suggesting to-dos from this case's records. Nothing joins the list until someone approves it.".to_string(),
+            (0, _) if !has_plan => "AI can suggest to-dos from this case's records. They join the list only after someone approves them.".to_string(),
+            (0, _) => "No AI suggestions are waiting for review.".to_string(),
+            (1, true) => "1 to-do suggested from recent notes. It joins the list only after someone approves it.".to_string(),
+            (1, false) => "1 more to-do suggested from recent notes. It joins the list only after someone approves it.".to_string(),
+            (n, true) => format!("{n} to-dos suggested from recent notes. They join the list only after someone approves them."),
+            (n, false) => format!("{n} more to-dos suggested from recent notes. They join the list only after someone approves them."),
+        };
+        let open = ai.suggestions_open;
+        let spacing = if empty { "mt-3.5" } else { "mt-1.5 mb-3.5" };
+        Some(view! {
+            <div id=SUGGESTIONS_ID class=format!("scroll-mt-24 {spacing}")>
+                <div class=move || format!("{AI_STRIP} {}", if open.get() { "rounded-b-none" } else { "" })>
                     <AiBadge label="Suggested" />
                     <span class="flex-[1_1_240px] text-[14.5px] text-[#1a4f7d]">{text}</span>
-                    <a class=BTN_SOFT href="#ai-plan">"Review suggestions"</a>
+                    <button type="button" class=BTN_SOFT aria-expanded=move || open.get().to_string() aria-controls="ai-suggestions-panel" on:click=move |_| open.update(|o| *o = !*o)>
+                        {move || if open.get() { "Hide suggestions" } else { "Review suggestions" }}
+                    </button>
                 </div>
-            }
+                <Show when=move || open.get()>
+                    <div id="ai-suggestions-panel" aria-label="Suggested to-dos" role="region" class="rounded-b-[14px] border border-t-0 border-[#cfe3f5] bg-[#f8fbfe] px-4 py-3.5">
+                        <AiSuggestions ai=ai />
+                    </div>
+                </Show>
+            </div>
         })
     };
 
     let done_list = move || {
         (done_count() > 0).then(|| {
             view! {
-                <details class="border-t border-[#efe6d8] pt-3">
+                <details open class="border-t border-[#efe6d8] pt-3">
                     <summary class="flex min-h-10 cursor-pointer list-none items-center font-bold [&::-webkit-details-marker]:hidden">
                         {format!("Done ({})", done_count())}
                     </summary>
                     <ul>
                         <For each=move || rows.get().1 key=|row| row.clone() let:row>
-                            <DoneItem row=row client=client.get_value() />
+                            <DoneItem
+                                just_now=just_checked.with_untracked(|ids| ids.contains(&row.task.id))
+                                you=viewer_name.with_value(|name| *name == row.task.outcome_recorded_by)
+                                row=row
+                                client=client.get_value()
+                            />
                         </For>
                     </ul>
                 </details>
@@ -732,19 +778,24 @@ fn TodoItem(
 }
 
 #[component]
-fn DoneItem(row: TodoRow, client: Client) -> impl IntoView {
+fn DoneItem(row: TodoRow, client: Client, just_now: bool, you: bool) -> impl IntoView {
     let TodoRow { title, task, .. } = row;
     let completed = task.outcome == Some(TaskOutcome::Completed);
     let mut parts = Vec::new();
+    if just_now {
+        parts.push("Checked off just now".to_string());
+    }
     if let Some(outcome) = task.outcome.filter(|o| *o != TaskOutcome::Completed) {
         parts.push(outcome_choice(outcome, &client));
     }
-    for part in [&task.outcome_notes, &task.outcome_recorded_by] {
-        if !part.trim().is_empty() {
-            parts.push(part.trim().to_string());
-        }
+    if !task.outcome_notes.trim().is_empty() {
+        parts.push(task.outcome_notes.trim().to_string());
     }
-    if !task.outcome_recorded_on.is_empty() {
+    let by = task.outcome_recorded_by.trim();
+    if !by.is_empty() {
+        parts.push(if you { format!("{by} (you)") } else { by.to_string() });
+    }
+    if !just_now && !task.outcome_recorded_on.is_empty() {
         parts.push(month_day(&task.outcome_recorded_on));
     }
     let (box_tone, mark, title_tone) = if completed {

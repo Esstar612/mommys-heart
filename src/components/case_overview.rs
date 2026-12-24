@@ -3,10 +3,10 @@ use leptos::task::spawn_local;
 use leptos_router::components::A;
 
 use crate::components::admin_case_team::CaseTeam;
-use crate::components::ai_case::{AiNeedsYouItem, AiOverview, AiPlanCard, AiSummaryCard};
+use crate::components::ai_case::{AiNeedsYouItem, AiOverview, AiSummaryCard};
 use crate::components::case_contacts::CaseContactsPanel;
 use crate::components::case_needs_you::{
-    tasks_for, Due, SharedPlan, YourTasks, TILE, TILE_BUTTON, TILE_ICON, TILE_TEXT, TILE_TITLE,
+    SharedPlan, TILE, TILE_BUTTON, TILE_ICON, TILE_TEXT, TILE_TITLE,
 };
 use crate::components::case_plan::CasePlanCard;
 use crate::components::case_questionnaires::intake_status;
@@ -92,10 +92,15 @@ pub fn CaseOverview(
     let managing_people = RwSignal::new(false);
     let ai = show_plan.then(|| AiOverview::new(case_id.clone()));
     let plan = show_plan.then(|| SharedPlan::new(case_id.clone()));
-    let my_tasks = Memo::new(move |_| {
-        plan.filter(|_| accepts_changes)
-            .map(|plan| plan.actions.with(|a| tasks_for(a, &viewer_id.get_value())))
-            .unwrap_or_default()
+    let my_open_todos = Memo::new(move |_| {
+        plan.filter(|_| accepts_changes).is_some_and(|plan| {
+            plan.actions.with(|actions| {
+                actions
+                    .iter()
+                    .flat_map(|a| a.tasks.iter())
+                    .any(|t| t.outcome.is_none() && viewer_id.with_value(|v| *v == t.assignee_id))
+            })
+        })
     });
     let memo_drafts = RwSignal::new(Vec::<LegalMemoSummary>::new());
     let closing_drafts = RwSignal::new(Vec::<ClosingNoteSummary>::new());
@@ -452,29 +457,10 @@ pub fn CaseOverview(
     let other_count = move || {
         my_drafts.with(Vec::len) + usize::from(intake_waiting()) + usize::from(ai_waiting())
     };
-    let overdue_count =
-        move || my_tasks.with(|t| t.iter().filter(|t| matches!(t.due, Due::Overdue(_))).count());
-    let today_count = move || my_tasks.with(|t| t.iter().filter(|t| t.due == Due::Today).count());
-    let needs_count = move || other_count() + my_tasks.with(Vec::len);
-    let needs_summary = move || {
-        let mut parts = Vec::new();
-        let overdue = overdue_count();
-        if overdue > 0 {
-            parts.push(format!("{overdue} overdue"));
-        }
-        let today = today_count();
-        if today > 0 {
-            parts.push(format!("{today} due today"));
-        }
-        let rest = needs_count() - overdue - today;
-        if rest > 0 {
-            let word = if parts.is_empty() { "" } else { "other " };
-            parts.push(match rest {
-                1 => format!("1 {word}item"),
-                n => format!("{n} {word}items"),
-            });
-        }
-        parts.join(" \u{b7} ")
+    let needs_count = other_count;
+    let needs_summary = move || match needs_count() {
+        1 => "1 item".to_string(),
+        n => format!("{n} items"),
     };
 
     let needs_loading = move || {
@@ -507,7 +493,11 @@ pub fn CaseOverview(
                     } else if !needs_error().is_empty() {
                         needs_error()
                     } else {
-                        "Nothing needs you on this case right now.".to_string()
+                        if my_open_todos.get() {
+                            "Nothing else needs you right now. Your to-dos are in the list below.".to_string()
+                        } else {
+                            "Nothing needs you on this case right now.".to_string()
+                        }
                     };
                     view! { <p class="mt-1 text-sm text-slate-500">{message}</p> }
                 }
@@ -517,11 +507,6 @@ pub fn CaseOverview(
                     <p role="alert" class="mt-1 text-sm text-rose-300">{needs_error}</p>
                 </Show>
                 <div class="mt-3.5 space-y-3.5">
-                    {plan.map(|plan| view! {
-                        <Show when=move || my_tasks.with(|t| !t.is_empty())>
-                            <YourTasks tasks=my_tasks plan=plan can_complete={can_edit_plan || can_note_plan} />
-                        </Show>
-                    })}
                     <Show when=move || { other_count() > 0 }>
                         <div class="grid grid-cols-[repeat(auto-fit,minmax(min(220px,100%),1fr))] gap-3.5">
                             {intake_item}
@@ -817,10 +802,7 @@ pub fn CaseOverview(
             <div class="min-w-0 space-y-6">
                 {needs_you}
                 {plan.map(|plan| view! { <CasePlanCard case_id=case_sv.get_value() plan=plan ai=ai client_first_name=client_first_name.clone() can_edit=can_edit_plan can_note=can_note_plan /> })}
-                {ai.map(|ai| view! {
-                    <AiSummaryCard ai=ai />
-                    <AiPlanCard ai=ai />
-                })}
+                {ai.map(|ai| view! { <AiSummaryCard ai=ai /> })}
                 <Show when=move || managing_people.get()>
                     <CaseContactsPanel case_id=case_sv.get_value() can_edit=can_edit_people />
                 </Show>

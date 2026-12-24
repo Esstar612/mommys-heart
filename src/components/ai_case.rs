@@ -18,7 +18,7 @@ use crate::server_fns::ai_case::{
 };
 use crate::server_fns::err_text;
 
-pub use plan::{plan_history_href, title_key, AiPlanCard};
+pub use plan::{plan_history_href, title_key, AiSuggestions, SUGGESTIONS_ID};
 pub use summary::{summary_history_href, AiSummaryCard, UNVERIFIED_NOTE};
 
 pub const AI_CARD: &str = "scroll-mt-4 overflow-hidden rounded-card border border-info-200 bg-white shadow-[0_6px_18px_rgba(26,102,168,.06)]";
@@ -746,6 +746,7 @@ pub struct AiOverview {
     pub starting: RwSignal<bool>,
     pub start_error: RwSignal<String>,
     pub focus_status: RwSignal<Option<&'static str>>,
+    pub suggestions_open: RwSignal<bool>,
     generation: RwSignal<u32>,
 }
 
@@ -759,6 +760,7 @@ impl AiOverview {
             starting: RwSignal::new(false),
             start_error: RwSignal::new(String::new()),
             focus_status: RwSignal::new(None),
+            suggestions_open: RwSignal::new(false),
             generation: RwSignal::new(0),
         };
         this.reload();
@@ -870,6 +872,15 @@ impl AiOverview {
         });
     }
 
+    pub fn show_suggestions(self) {
+        self.suggestions_open.set(true);
+        request_animation_frame(|| {
+            if let Some(el) = document().get_element_by_id(SUGGESTIONS_ID) {
+                el.scroll_into_view();
+            }
+        });
+    }
+
     pub fn undecided(self) -> usize {
         self.data.with(|d| {
             d.as_ref()
@@ -904,9 +915,9 @@ pub fn AiNeedsYouItem(ai: AiOverview) -> impl IntoView {
         let count = ai.undecided();
         (count > 0).then(|| {
             let title = if count == 1 {
-                "1 proposed action waiting for review".to_string()
+                "1 suggested to-do waiting for review".to_string()
             } else {
-                format!("{count} proposed actions waiting for review")
+                format!("{count} suggested to-dos waiting for review")
             };
             view! {
                 <div class=format!("{TILE} border-[#8fc1ea] bg-[#f4f9fe]")>
@@ -915,9 +926,9 @@ pub fn AiNeedsYouItem(ai: AiOverview) -> impl IntoView {
                     </div>
                     <p class=TILE_TITLE>{title}</p>
                     <p class=format!("{TILE_TEXT} text-[#3c5470]")>
-                        "Nothing becomes a task until a reviewer approves it."
+                        "Nothing joins the to-do list until someone approves it."
                     </p>
-                    <a href="#ai-plan" class=format!("{TILE_BUTTON} {BTN_SOFT_MD}")>"Review plan"</a>
+                    <button type="button" class=format!("{TILE_BUTTON} {BTN_SOFT_MD}") on:click=move |_| ai.show_suggestions()>"Review suggestions"</button>
                 </div>
             }
         })
