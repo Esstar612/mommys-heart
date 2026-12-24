@@ -939,6 +939,7 @@ pub async fn export_message_transcript(
 pub struct CaseTeamMember {
     pub user_id: String,
     pub name: String,
+    pub role: crate::server_fns::users::AccountRole,
     pub capabilities: Vec<CaseCapability>,
 }
 

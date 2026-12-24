@@ -176,12 +176,12 @@ pub async fn admin_page(
 }
 
 pub async fn team(case_id: &str) -> Result<Vec<CaseTeamMember>, sqlx::Error> {
-    let rows: Vec<(String, String, Vec<String>)> = sqlx::query_as(&format!(
-        "SELECT u.id, btrim(u.first_name || ' ' || u.last_name), array_agg(ca.capability)
+    let rows: Vec<(String, String, String, Vec<String>)> = sqlx::query_as(&format!(
+        "SELECT u.id, btrim(u.first_name || ' ' || u.last_name), u.role, array_agg(ca.capability)
          FROM case_assignments ca
          JOIN users u ON u.id = ca.user_id
          WHERE ca.case_id = $1 AND u.role IN {}
-         GROUP BY u.id, u.first_name, u.last_name
+         GROUP BY u.id, u.first_name, u.last_name, u.role
          ORDER BY u.first_name, u.last_name",
         AccountRole::STAFF_ROLES_SQL
     ))
@@ -190,9 +190,10 @@ pub async fn team(case_id: &str) -> Result<Vec<CaseTeamMember>, sqlx::Error> {
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(user_id, name, slugs)| CaseTeamMember {
+        .map(|(user_id, name, role, slugs)| CaseTeamMember {
             user_id,
             name,
+            role: AccountRole::from_slug(&role).unwrap_or(AccountRole::Volunteer),
             capabilities: slugs
                 .iter()
                 .filter_map(|slug| CaseCapability::from_slug(slug))

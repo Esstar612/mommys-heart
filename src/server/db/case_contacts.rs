@@ -14,6 +14,7 @@ struct CaseContactRow {
     contact_id: String,
     contact_name: String,
     organization_name: Option<String>,
+    job_title: String,
     email: String,
     phone: String,
     role: String,
@@ -30,6 +31,7 @@ impl From<CaseContactRow> for CaseContact {
             contact_id: row.contact_id,
             contact_name: row.contact_name,
             organization_name: row.organization_name.unwrap_or_default(),
+            job_title: row.job_title,
             email: row.email,
             phone: row.phone,
             role: CaseContactRole::from_slug(&row.role).unwrap_or_default(),
@@ -80,7 +82,7 @@ pub async fn list(case_id: &str) -> Result<Vec<CaseContact>, sqlx::Error> {
         "SELECT cc.id, cc.case_id, cc.contact_id,
                 coalesce(nullif(btrim(coalesce(nullif(c.preferred_name, ''), c.first_name)
                     || ' ' || c.last_name), ''), nullif(o.name, ''), c.id) AS contact_name,
-                o.name AS organization_name,
+                o.name AS organization_name, c.job_title,
                 c.email, c.phone, cc.role, cc.note, cc.is_primary,
                 c.archived AS contact_archived
          FROM case_contacts cc
@@ -264,6 +266,70 @@ pub async fn add(
     audit::set_actor_in_transaction(&mut tx, actor_user_id).await?;
     add_in(&mut tx, case_id, contact_id, role, note, is_primary, actor).await?;
     tx.commit().await
+}
+
+pub async fn add_new(
+    case_id: &str,
+    input: &crate::server_fns::contacts::ContactInput,
+    role: CaseContactRole,
+    note: &str,
+    actor_user_id: &str,
+    actor: &str,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool().begin().await?;
+    audit::set_actor_in_transaction(&mut tx, actor_user_id).await?;
+    let contact_id = crate::server::db::contacts::create_in(&mut tx, input, actor).await?;
+    add_in(&mut tx, case_id, &contact_id, role, note, false, actor).await?;
+    tx.commit().await
+}
+
+#[derive(sqlx::FromRow)]
+struct AccountMatchRow {
+    user_id: String,
+    first_name: String,
+    name: String,
+    email: String,
+    role: String,
+    by_email: bool,
+    contact_id: Option<String>,
+}
+
+pub struct FoundAccount {
+    pub user_id: String,
+    pub first_name: String,
+    pub name: String,
+    pub email: String,
+    pub role: crate::server_fns::users::AccountRole,
+    pub by_email: bool,
+    pub contact_id: Option<String>,
+}
+
+pub async fn account_match(query: &str) -> Result<Option<FoundAccount>, sqlx::Error> {
+    use crate::server_fns::users::AccountRole;
+    let row = sqlx::query_as::<_, AccountMatchRow>(&format!(
+        "SELECT u.id AS user_id, u.first_name, btrim(u.first_name || ' ' || u.last_name) AS name,
+                u.email, u.role, lower(u.email) = lower($1) AS by_email,
+                (SELECT c.id FROM contacts c WHERE c.user_id = u.id AND NOT c.archived LIMIT 1) AS contact_id
+         FROM users u
+         WHERE u.role IN {}
+           AND (lower(u.email) = lower($1)
+                OR lower(btrim(u.first_name || ' ' || u.last_name)) = lower(regexp_replace($1, '\\s+', ' ', 'g')))
+         ORDER BY by_email DESC, u.id
+         LIMIT 1",
+        AccountRole::STAFF_ROLES_SQL
+    ))
+    .bind(query.trim())
+    .fetch_optional(pool())
+    .await?;
+    Ok(row.map(|row| FoundAccount {
+        role: AccountRole::from_slug(&row.role).unwrap_or(AccountRole::Volunteer),
+        user_id: row.user_id,
+        first_name: row.first_name,
+        name: row.name,
+        email: row.email,
+        by_email: row.by_email,
+        contact_id: row.contact_id,
+    }))
 }
 
 pub async fn update(

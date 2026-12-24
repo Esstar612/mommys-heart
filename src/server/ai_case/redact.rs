@@ -18,6 +18,8 @@ const TRAILING_PUNCTUATION: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', 
 pub fn role_mask(role: CaseContactRole) -> Option<&'static str> {
     match role {
         CaseContactRole::Client => Some(CLIENT),
+        CaseContactRole::Family => Some("[family member]"),
+        CaseContactRole::Referrer => Some("[referrer]"),
         CaseContactRole::HouseholdMember => Some("[household member]"),
         CaseContactRole::EmergencyContact => Some("[emergency contact]"),
         CaseContactRole::OpposingParty => Some(OTHER_PARTY),
