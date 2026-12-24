@@ -1,7 +1,12 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::components::ai_case::{focus_by_id, AiBadge, AiOverview, AiSuggestions, BTN_SOFT, SUGGESTIONS_ID};
+use leptos_router::components::A;
+
+use crate::components::ai_case::{
+    focus_by_id, nothing_new, plan_history_href, AiBadge, AiOverview, AiSuggestions, BTN_SOFT,
+    SUGGESTIONS_ID,
+};
 use crate::components::case_needs_you::{due_of, source_line, Due, SharedPlan};
 use crate::components::design::{icon, Icon, BTN_SM, FIELD, HINT, INPUT, LBL};
 use crate::helpers::format::month_day;
@@ -9,7 +14,7 @@ use crate::server_fns::case_plan::{
     add_plan_action, list_plan_assignees, log_task_attempt, record_task_outcome, AttemptResult,
     CasePlanAction, CaseTask, PlanAssignee, TaskOutcome,
 };
-use crate::server_fns::ai_case::AiRunStatus;
+use crate::server_fns::ai_case::{AiPart, AiRunStatus};
 use crate::server_fns::err_text;
 use crate::state::{now_stamp, AppState};
 
@@ -32,6 +37,18 @@ const CHOICE_OFF: &str = "border-[#d9ccb8]";
 const CHIP: &str = "inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-dashed border-[#d9b98f] bg-[#fffaf3] px-3.5 text-sm font-semibold text-[#7c3a0a] hover:bg-[#fdf0e1]";
 const AI_STRIP: &str = "flex flex-wrap items-center gap-x-3.5 gap-y-2.5 rounded-[14px] border border-[#cfe3f5] bg-[#f3f8fd] px-3.5 py-3";
 const ADD_TITLE_ID: &str = "todo-what";
+const QUIET_LINK: &str = "cursor-pointer text-[13.5px] font-semibold text-info-700 underline underline-offset-[3px] hover:text-info-600 disabled:cursor-default disabled:opacity-60";
+
+#[derive(Clone, Copy)]
+struct SuggestState {
+    count: usize,
+    generating: bool,
+    failed: bool,
+    has_plan: bool,
+    configured: bool,
+    can_start: bool,
+    has_news: bool,
+}
 
 #[derive(Clone)]
 struct Client(String);
@@ -328,19 +345,34 @@ pub fn CasePlanCard(
     }
     let suggestions = move |empty: bool| {
         let ai = ai?;
-        let (count, generating, has_plan) = ai.data.with(|data| {
+        let state = ai.data.with(|data| {
             let ov = data.as_ref()?;
-            let generating = ov.plan.as_ref().is_some_and(|p| p.status == AiRunStatus::Generating);
+            let latest = ov.plan.as_ref().map(|p| p.status);
             let shown = ov.plan_shown.as_ref();
             let count = shown
                 .filter(|p| !p.restricted)
                 .map(|p| p.actions.iter().filter(|a| a.decision.is_none()).count())
                 .unwrap_or(0);
-            Some((count, generating, shown.is_some()))
+            let can_start = ov.can_edit && ov.ai_configured && ov.summary_shown.is_some();
+            let summary_busy = ov.summary.as_ref().is_some_and(|s| s.status == AiRunStatus::Generating);
+            Some(SuggestState {
+                count,
+                generating: latest == Some(AiRunStatus::Generating),
+                failed: latest == Some(AiRunStatus::Failed),
+                has_plan: shown.is_some(),
+                configured: ov.ai_configured,
+                can_start: can_start && !summary_busy,
+                has_news: !nothing_new(ov, AiPart::Plan),
+            })
         })?;
+        if !state.has_plan && !state.generating && !state.configured {
+            return None;
+        }
+        let count = state.count;
         let text = match (count, empty) {
-            (0, _) if generating => "AI is suggesting to-dos from this case's records. Nothing joins the list until someone approves it.".to_string(),
-            (0, _) if !has_plan => "AI can suggest to-dos from this case's records. They join the list only after someone approves them.".to_string(),
+            (0, _) if state.generating => "AI is suggesting to-dos from this case's records. Nothing joins the list until someone approves it.".to_string(),
+            (0, _) if state.failed => "AI couldn't suggest to-dos this time.".to_string(),
+            (0, _) if !state.has_plan => "AI can suggest to-dos from this case's records. They join the list only after someone approves them.".to_string(),
             (0, _) => "No AI suggestions are waiting for review.".to_string(),
             (1, true) => "1 to-do suggested from recent notes. It joins the list only after someone approves it.".to_string(),
             (1, false) => "1 more to-do suggested from recent notes. It joins the list only after someone approves it.".to_string(),
@@ -348,17 +380,46 @@ pub fn CasePlanCard(
             (n, false) => format!("{n} more to-dos suggested from recent notes. They join the list only after someone approves them."),
         };
         let open = ai.suggestions_open;
+        let starting = ai.starting;
+        let quiet_start = (count == 0 && !state.generating && state.can_start)
+            .then_some(match (state.has_plan, state.failed, state.has_news) {
+                (_, true, _) => Some(("Try again", state.has_plan)),
+                (false, false, _) => Some(("Suggest to-dos", false)),
+                (true, false, true) => Some(("Refresh suggestions", true)),
+                (true, false, false) => None,
+            })
+            .flatten()
+            .map(|(label, refresh)| view! {
+                <button type="button" class=QUIET_LINK prop:disabled=move || starting.get() on:click=move |_| ai.start(AiPart::Plan, refresh)>
+                    {move || if starting.get() { "Starting\u{2026}" } else { label }}
+                </button>
+            });
+        let history = (count == 0 && state.has_plan).then(|| {
+            view! { <A href=plan_history_href(&case_sv.get_value()) attr:class=QUIET_LINK>"Past suggestions"</A> }
+        });
+        let start_error = move || {
+            let message = ai.start_error.get();
+            (!message.is_empty()).then(|| view! { <p role="alert" class="mt-2 text-[13.5px] text-rose-300">{message}</p> })
+        };
+        let toggle = (count > 0).then(|| view! {
+            <button type="button" class=BTN_SOFT aria-expanded=move || open.get().to_string() aria-controls="ai-suggestions-panel" on:click=move |_| open.update(|o| *o = !*o)>
+                {move || if open.get() { "Hide suggestions" } else { "Review suggestions" }}
+            </button>
+        });
+        let panel_open = move || open.get() && count > 0;
         let spacing = if empty { "mt-3.5" } else { "mt-1.5 mb-3.5" };
         Some(view! {
             <div id=SUGGESTIONS_ID class=format!("scroll-mt-24 {spacing}")>
-                <div class=move || format!("{AI_STRIP} {}", if open.get() { "rounded-b-none" } else { "" })>
+                <div class=move || format!("{AI_STRIP} {}", if panel_open() { "rounded-b-none" } else { "" })>
                     <AiBadge label="Suggested" />
                     <span class="flex-[1_1_240px] text-[14.5px] text-[#1a4f7d]">{text}</span>
-                    <button type="button" class=BTN_SOFT aria-expanded=move || open.get().to_string() aria-controls="ai-suggestions-panel" on:click=move |_| open.update(|o| *o = !*o)>
-                        {move || if open.get() { "Hide suggestions" } else { "Review suggestions" }}
-                    </button>
+                    {toggle}
+                    {(quiet_start.is_some() || history.is_some()).then(|| view! {
+                        <span class="flex flex-wrap items-center gap-3">{quiet_start}{history}</span>
+                    })}
                 </div>
-                <Show when=move || open.get()>
+                {start_error}
+                <Show when=panel_open>
                     <div id="ai-suggestions-panel" aria-label="Suggested to-dos" role="region" class="rounded-b-[14px] border border-t-0 border-[#cfe3f5] bg-[#f8fbfe] px-4 py-3.5">
                         <AiSuggestions ai=ai />
                     </div>
