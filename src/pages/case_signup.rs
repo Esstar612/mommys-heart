@@ -401,6 +401,36 @@ fn is_scrolled_to_end(pane: &leptos::web_sys::HtmlDivElement) -> bool {
 }
 
 #[component]
+pub fn AgreementWording() -> impl IntoView {
+    view! {
+        <h2 class="mt-2.5 font-serif text-[18px] font-semibold">
+            "Mommy's Heart service agreement"
+        </h2>
+        {TERMS_SECTIONS
+            .iter()
+            .map(|section| {
+                view! {
+                    {(!section.heading.is_empty())
+                        .then(|| view! { <h3 class="mt-4 font-sans text-[14.5px] font-bold">{section.heading}</h3> })}
+                    {section
+                        .paragraphs
+                        .iter()
+                        .map(|paragraph| view! { <p class="mt-2.5">{*paragraph}</p> })
+                        .collect_view()}
+                }
+            })
+            .collect_view()}
+        <p class="mt-2.5">{TERMS_ATTESTATION}</p>
+        <p class="mt-2.5">{TERMS_MINOR_NOTICE}</p>
+        <h3 class="mt-4 font-sans text-[14.5px] font-bold">{ELECTRONIC_CONSENT_HEADING}</h3>
+        <p class="mt-2.5">{ELECTRONIC_CONSENT}</p>
+        <h3 class="mt-4 font-sans text-[14.5px] font-bold">{ELECTRONIC_EXECUTION_HEADING}</h3>
+        <p class="mt-2.5">{ELECTRONIC_EXECUTION}</p>
+        <p class="mt-2.5">{format!("End of agreement. Version {TERMS_VERSION}.")}</p>
+    }
+}
+
+#[component]
 pub fn CaseSignupTermsPage() -> impl IntoView {
     let navigate = use_navigate();
     let accepted = RwSignal::new(false);
@@ -468,30 +498,7 @@ pub fn CaseSignupTermsPage() -> impl IntoView {
                         tabindex="0"
                         class="apply-agreement h-[260px] overflow-y-scroll rounded-[14px] border border-[#d9ccb8] bg-white pb-4 pl-[18px] pr-[22px] pt-1 text-[14.5px] leading-[1.6] sm:h-[300px]"
                     >
-                        <h2 class="mt-2.5 font-serif text-[18px] font-semibold">
-                            "Mommy's Heart service agreement"
-                        </h2>
-                        {TERMS_SECTIONS
-                            .iter()
-                            .map(|section| {
-                                view! {
-                                    {(!section.heading.is_empty())
-                                        .then(|| view! { <h3 class="mt-4 font-sans text-[14.5px] font-bold">{section.heading}</h3> })}
-                                    {section
-                                        .paragraphs
-                                        .iter()
-                                        .map(|paragraph| view! { <p class="mt-2.5">{*paragraph}</p> })
-                                        .collect_view()}
-                                }
-                            })
-                            .collect_view()}
-                        <p class="mt-2.5">{TERMS_ATTESTATION}</p>
-                        <p class="mt-2.5">{TERMS_MINOR_NOTICE}</p>
-                        <h3 class="mt-4 font-sans text-[14.5px] font-bold">{ELECTRONIC_CONSENT_HEADING}</h3>
-                        <p class="mt-2.5">{ELECTRONIC_CONSENT}</p>
-                        <h3 class="mt-4 font-sans text-[14.5px] font-bold">{ELECTRONIC_EXECUTION_HEADING}</h3>
-                        <p class="mt-2.5">{ELECTRONIC_EXECUTION}</p>
-                        <p class="mt-2.5">{format!("End of agreement. Version {TERMS_VERSION}.")}</p>
+                        <AgreementWording />
                     </div>
                     <Show when=move || !read_to_end.get()>
                         <span

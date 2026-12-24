@@ -31,6 +31,7 @@ use crate::pages::{
     reports::{NewReportPage, ReportsPage, SavedReportPage},
     reset_password::ResetPasswordPage,
     settings::SettingsPage,
+    sign_agreement::SignAgreementPage,
     verify_email::CaseSignupVerifyPage,
     volunteer_agreement::{VolunteerAgreementPage, VolunteerSignupPage},
     volunteer_setup::VolunteerSetupPage,
@@ -133,6 +134,7 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/mfa") view=MfaVerifyPage />
                 <Route path=path!("/forgot-password") view=ForgotPasswordPage />
                 <Route path=path!("/reset-password") view=ResetPasswordPage />
+                <Route path=path!("/sign-agreement") view=SignAgreementPage />
                 // The only two ways to create an account: a client opening a
                 // case, and a volunteer applying. There is deliberately no
                 // general registration route.

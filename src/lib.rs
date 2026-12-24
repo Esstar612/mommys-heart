@@ -63,6 +63,7 @@ pub mod pages {
     pub mod case_intake;
     pub mod case_notes;
     pub mod case_signup;
+    pub mod sign_agreement;
     pub mod cases;
     pub mod close_case;
     pub mod closing_note;
